@@ -1,0 +1,389 @@
+package store
+
+import (
+	"orbit/internal/model"
+)
+
+// AgentReplyKeepMs is how long a reply stays readable through get_replies
+// after it arrived.
+const AgentReplyKeepMs int64 = 60 * 60 * 1000
+
+const maxAgentMessages = 1000
+
+func cloneAgentMessage(m *model.AgentMessage) model.AgentMessage {
+	cp := *m
+	if len(m.Replies) > 0 {
+		cp.Replies = append([]model.AgentReply(nil), m.Replies...)
+	}
+	return cp
+}
+
+// Sessions returns copies of every known session.
+func (s *Store) Sessions() []model.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]model.Session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		if sess == nil || sess.IsInternal() {
+			continue
+		}
+		cp := *sess
+		if len(sess.HookPIDs) > 0 {
+			cp.HookPIDs = append([]int(nil), sess.HookPIDs...)
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+// EnsureAgentSession returns the session with the given agent and session id,
+// creating an idle MCP-sourced entry when Orbit has not seen it through hooks.
+func (s *Store) EnsureAgentSession(agent, sid string) model.Session {
+	key := agent + ":" + sid
+	now := s.now().UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[key]
+	if sess == nil {
+		sess = &model.Session{
+			Key:       key,
+			Agent:     agent,
+			SessionID: sid,
+			Status:    model.StatusIdle,
+			Source:    "mcp",
+			UpdatedAt: now,
+		}
+		s.sessions[key] = sess
+		s.changedLocked()
+	}
+	cp := *sess
+	if len(sess.HookPIDs) > 0 {
+		cp.HookPIDs = append([]int(nil), sess.HookPIDs...)
+	}
+	return cp
+}
+
+// AddAgentMessage records a cross-agent message.
+func (s *Store) AddAgentMessage(m model.AgentMessage) model.AgentMessage {
+	if m.ID == "" {
+		m.ID = NewID("am")
+	}
+	if m.SentAtMs == 0 {
+		m.SentAtMs = s.now().UnixMilli()
+	}
+	if m.State == "" {
+		m.State = "queued"
+	}
+	s.mu.Lock()
+	cp := m
+	s.agentMsgs = append(s.agentMsgs, &cp)
+	if len(s.agentMsgs) > maxAgentMessages {
+		s.agentMsgs = s.agentMsgs[len(s.agentMsgs)-maxAgentMessages:]
+	}
+	s.changedLocked()
+	out := cloneAgentMessage(&cp)
+	s.mu.Unlock()
+	return out
+}
+
+// GetAgentMessage returns a copy of one cross-agent message.
+func (s *Store) GetAgentMessage(id string) (model.AgentMessage, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.agentMsgs {
+		if m != nil && m.ID == id {
+			return cloneAgentMessage(m), true
+		}
+	}
+	return model.AgentMessage{}, false
+}
+
+// RecordAgentReply stores a reply, attaches it to its parent message and,
+// when dm.ID is set, queues the delivery message in the same atomic change.
+func (s *Store) RecordAgentReply(parentID string, reply model.AgentReply, replyMsg model.AgentMessage, dm *model.Message) (model.AgentMessage, bool) {
+	now := s.now().UnixMilli()
+	if reply.ID == "" {
+		reply.ID = replyMsg.ID
+	}
+	if reply.MessageID == "" {
+		reply.MessageID = parentID
+	}
+	if reply.SentAtMs == 0 {
+		reply.SentAtMs = now
+	}
+	if replyMsg.ID == "" {
+		replyMsg.ID = reply.ID
+	}
+	if replyMsg.SentAtMs == 0 {
+		replyMsg.SentAtMs = now
+	}
+	if replyMsg.State == "" {
+		replyMsg.State = "queued"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var parent *model.AgentMessage
+	for _, m := range s.agentMsgs {
+		if m != nil && m.ID == parentID {
+			parent = m
+			break
+		}
+	}
+	if parent == nil {
+		return model.AgentMessage{}, false
+	}
+	parent.Replies = append(parent.Replies, reply)
+	parent.Replied = true
+	cpMsg := replyMsg
+	s.agentMsgs = append(s.agentMsgs, &cpMsg)
+	if len(s.agentMsgs) > maxAgentMessages {
+		s.agentMsgs = s.agentMsgs[len(s.agentMsgs)-maxAgentMessages:]
+	}
+	if dm != nil && dm.ID != "" {
+		if dm.Status == "" {
+			dm.Status = "queued"
+		}
+		if dm.CreatedAt == 0 {
+			dm.CreatedAt = now
+		}
+		cpDM := *dm
+		s.messages = append(s.messages, &cpDM)
+		if len(s.messages) > 500 {
+			s.messages = s.messages[len(s.messages)-500:]
+		}
+	}
+	s.changedLocked()
+	return cloneAgentMessage(parent), true
+}
+
+// MarkAgentReplyPending marks replies carried by deliveryMsgID as being
+// handed to a client queue, so get_replies does not hand them out a second
+// time while that hand-off is in flight.
+func (s *Store) MarkAgentReplyPending(deliveryMsgID string) {
+	if deliveryMsgID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, m := range s.agentMsgs {
+		if m == nil {
+			continue
+		}
+		for i := range m.Replies {
+			r := &m.Replies[i]
+			if r.DeliveryMessageID == deliveryMsgID && !r.AutoDelivered && !r.Read && !r.AutoPending {
+				r.AutoPending = true
+				changed = true
+			}
+		}
+	}
+	if changed {
+		s.changedLocked()
+	}
+}
+
+// BeginDelivery atomically turns a still-queued delivery message into
+// "delivering" before handing it to ACP or codex queue. It returns false when
+// get_replies already consumed and cancelled the delivery, so the caller does
+// not inject it a second time.
+func (s *Store) BeginDelivery(deliveryMsgID, delivery string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.messages {
+		if m.ID != deliveryMsgID || m.Status != "queued" {
+			continue
+		}
+		m.Status = "delivering"
+		if delivery != "" {
+			m.Delivery = delivery
+		}
+		s.applyDeliveryLocked(deliveryMsgID, "delivering", "")
+		s.changedLocked()
+		return true
+	}
+	return false
+}
+
+// applyDeliveryLocked mirrors a delivery message status onto agent messages
+// and their attached replies. The caller holds s.mu.
+func (s *Store) applyDeliveryLocked(deliveryMsgID, status, errText string) bool {
+	if deliveryMsgID == "" {
+		return false
+	}
+	changed := false
+	for _, m := range s.agentMsgs {
+		if m == nil {
+			continue
+		}
+		if m.DeliveryMessageID == deliveryMsgID {
+			switch status {
+			case "delivered":
+				m.State = "delivered"
+				m.Reason = ""
+				changed = true
+			case "failed":
+				m.State = "failed"
+				m.Reason = errText
+				changed = true
+			case "cancelled":
+				m.State = "cancelled"
+				changed = true
+			case "delivering":
+				if m.State == "" || m.State == "queued" {
+					m.State = "delivering"
+					changed = true
+				}
+			}
+		}
+		for i := range m.Replies {
+			r := &m.Replies[i]
+			if r.DeliveryMessageID != deliveryMsgID {
+				continue
+			}
+			switch status {
+			case "delivering":
+				if !r.AutoDelivered && !r.Read && !r.AutoPending {
+					r.AutoPending = true
+					changed = true
+				}
+			case "delivered":
+				if !r.AutoDelivered || r.AutoPending {
+					r.AutoDelivered = true
+					r.AutoPending = false
+					changed = true
+				}
+			case "failed":
+				if r.AutoPending {
+					r.AutoPending = false
+					changed = true
+				}
+			case "cancelled":
+				if r.AutoPending {
+					r.AutoPending = false
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// DeliveryStatus returns the current status of a queued delivery message.
+func (s *Store) DeliveryStatus(id string) string {
+	if id == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.messages {
+		if m.ID == id {
+			return m.Status
+		}
+	}
+	return ""
+}
+
+// CancelAgentDelivery cancels a delivery message that is still queued, used
+// when the reply has already been handed to its sender through get_replies.
+func (s *Store) CancelAgentDelivery(deliveryMsgID string) bool {
+	if deliveryMsgID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.messages {
+		if m.ID != deliveryMsgID || m.Status != "queued" {
+			continue
+		}
+		m.Status = "cancelled"
+		m.Delivery = "get_replies"
+		m.Error = "已在 get_replies 中读取"
+		s.applyDeliveryLocked(deliveryMsgID, "cancelled", m.Error)
+		s.changedLocked()
+		return true
+	}
+	return false
+}
+
+// MarkAgentRepliesRead marks the given replies of a message as read and
+// cancels any still-queued delivery of them.
+func (s *Store) MarkAgentRepliesRead(parentID string, replyIDs []string) bool {
+	if len(replyIDs) == 0 {
+		return false
+	}
+	want := make(map[string]bool, len(replyIDs))
+	for _, id := range replyIDs {
+		want[id] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, m := range s.agentMsgs {
+		if m == nil || m.ID != parentID {
+			continue
+		}
+		for i := range m.Replies {
+			r := &m.Replies[i]
+			if !want[r.ID] || r.Read {
+				continue
+			}
+			r.Read = true
+			changed = true
+			if r.DeliveryMessageID != "" {
+				for _, dm := range s.messages {
+					if dm.ID == r.DeliveryMessageID && dm.Status == "queued" {
+						dm.Status = "cancelled"
+						dm.Delivery = "get_replies"
+						dm.Error = "已在 get_replies 中读取"
+						s.applyDeliveryLocked(dm.ID, "cancelled", dm.Error)
+						break
+					}
+				}
+			}
+		}
+	}
+	if changed {
+		s.changedLocked()
+	}
+	return changed
+}
+
+// PruneAgentReplies drops kept replies older than the keep window.
+func (s *Store) PruneAgentReplies(now int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cutoff := now - AgentReplyKeepMs
+	changed := false
+	for _, m := range s.agentMsgs {
+		if m == nil || len(m.Replies) == 0 {
+			continue
+		}
+		kept := m.Replies[:0]
+		for _, r := range m.Replies {
+			if r.SentAtMs >= cutoff {
+				kept = append(kept, r)
+			} else {
+				changed = true
+			}
+		}
+		m.Replies = kept
+	}
+	if changed {
+		s.changedLocked()
+	}
+	return changed
+}
+
+// AgentMessagesBySender returns copies of the messages sent from fromKey.
+func (s *Store) AgentMessagesBySender(fromKey string) []model.AgentMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]model.AgentMessage, 0)
+	for _, m := range s.agentMsgs {
+		if m != nil && m.FromKey == fromKey {
+			out = append(out, cloneAgentMessage(m))
+		}
+	}
+	return out
+}

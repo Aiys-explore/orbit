@@ -1,0 +1,434 @@
+//go:build windows
+
+package hud
+
+import (
+	"fmt"
+	"math"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"orbit/internal/model"
+)
+
+func (h *hudWindow) rebuildLayout() {
+	if h.te == nil {
+		return
+	}
+	h.lay = computeLayout(h.te, h.view, h.dock, h.work)
+	h.haveLayout = true
+}
+
+func viewFromSnapshot(snap model.Snapshot) hudView {
+	return hudView{
+		marks:     AggregateAgents(snap.Sessions),
+		sum:       Summarize(snap),
+		approvals: snap.Approvals,
+		sessions:  snap.Sessions,
+	}
+}
+
+func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
+	h.haveSnap = true
+	if h.talkUntil == nil {
+		h.talkUntil = make(map[string]time.Time)
+	}
+	for _, agent := range h.tracker.ingest(snap) {
+		h.talkUntil[agent] = now.Add(1700 * time.Millisecond)
+	}
+	if h.demoMode {
+		return
+	}
+	h.view = viewFromSnapshot(snap)
+	h.clampQuickIndex()
+	h.rebuildLayout()
+}
+
+func (h *hudWindow) pollSnapshot(now time.Time) {
+	if h.opts.Snapshot != nil {
+		snap := h.opts.Snapshot()
+		h.applySnapshot(now, snap)
+	} else if !h.haveLayout {
+		h.rebuildLayout()
+	}
+}
+
+func (h *hudWindow) applyDemoPhase(phase int, now time.Time) {
+	h.demoPhase = phase
+	h.view = demoViewForPhase(phase, now)
+	h.clampQuickIndex()
+	h.rebuildLayout()
+	if h.talkUntil == nil {
+		h.talkUntil = make(map[string]time.Time)
+	}
+	// Give each phase a small talking cue so the demo feels alive.
+	agent := ""
+	switch phase {
+	case 1:
+		agent = "codex"
+	case 2:
+		agent = "claude"
+	case 3:
+		agent = "zcode"
+	case 4:
+		agent = "deepseek"
+	}
+	if agent != "" {
+		h.talkUntil[agent] = now.Add(1200 * time.Millisecond)
+	}
+}
+
+func (h *hudWindow) updateDemo(now time.Time) {
+	if !h.demoMode {
+		return
+	}
+	phase := demoPhaseAt(now.Sub(h.demoStart))
+	if phase != h.demoPhase {
+		h.applyDemoPhase(phase, now)
+	}
+}
+
+func (h *hudWindow) setDemoMode(on bool, now time.Time) {
+	if on {
+		h.demoMode = true
+		h.demoStart = now
+		h.demoPhase = -1
+		h.applyDemoPhase(0, now)
+		h.setFlash("已开启演示模式", false, now)
+		return
+	}
+	h.demoMode = false
+	h.demoPhase = -1
+	if h.opts.Snapshot != nil {
+		h.pollSnapshot(now)
+	} else {
+		h.view = hudView{}
+		h.rebuildLayout()
+	}
+	h.setFlash("已退出演示模式", false, now)
+}
+
+var pokeMessages = [...]string{"在呢", "嗨", "嗯？", "收到"}
+
+func (h *hudWindow) triggerPoke(now time.Time, px, py float64) {
+	h.pokeAt = now
+	h.pokeX, h.pokeY = px, py
+	h.pokeMsg = pokeMessages[h.pokeCount%len(pokeMessages)]
+	h.pokeCount++
+	if h.talkUntil == nil {
+		h.talkUntil = make(map[string]time.Time)
+	}
+	for _, m := range h.view.marks {
+		h.talkUntil[m.Agent] = now.Add(950 * time.Millisecond)
+	}
+}
+
+func (h *hudWindow) refreshWork() {
+	w := queryWorkArea()
+	if w != h.work {
+		h.work = w
+		h.rebuildLayout()
+	}
+}
+
+func (h *hudWindow) talkingNow(now time.Time) map[string]bool {
+	var out map[string]bool
+	for agent, until := range h.talkUntil {
+		if now.Before(until) {
+			if out == nil {
+				out = make(map[string]bool, len(h.talkUntil))
+			}
+			out[agent] = true
+		}
+	}
+	return out
+}
+
+func (h *hudWindow) tick(now time.Time) {
+	if !h.haveLayout {
+		h.rebuildLayout()
+	}
+	if h.lastSnapTick.IsZero() || now.Sub(h.lastSnapTick) >= snapEvery {
+		h.lastSnapTick = now
+		h.refreshWork()
+		h.pollSnapshot(now)
+	}
+	h.updateDemo(now)
+
+	dt := now.Sub(h.lastTick).Seconds()
+	h.lastTick = now
+	if dt < 0 {
+		dt = 0
+	}
+	if dt > 0.1 {
+		dt = 0.1
+	}
+
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	h.mouseX, h.mouseY = pt.X, pt.Y
+
+	px := float64(pt.X) - h.lay.originX
+	py := float64(pt.Y) - h.lay.originY
+	overCap := h.lay.capsule.contains(px, py)
+	overPanel := h.open > 0.15 && h.lay.panel.contains(px, py)
+	overQuick := h.quickOn && h.lay.quick.contains(px, py)
+
+	if h.lmbDown && h.lmbDownOnCapsule {
+		if !h.dragging {
+			dx := float64(pt.X - h.downX)
+			dy := float64(pt.Y - h.downY)
+			if dx*dx+dy*dy > 16 {
+				h.dragging = true
+				h.hoverKey = ""
+			}
+		}
+		if h.dragging {
+			h.dock = h.dock.repositioned(DockFromPoint(float64(pt.X), float64(pt.Y), h.work))
+			h.rebuildLayout()
+			px = float64(pt.X) - h.lay.originX
+			py = float64(pt.Y) - h.lay.originY
+			overCap = h.lay.capsule.contains(px, py)
+			overPanel = false
+		}
+	}
+	h.overCapsule, h.overPanel = overCap, overPanel
+	h.setWheelCapture(overCap && !h.dragging && !h.inMenu, now)
+	inside := overCap || overPanel || overQuick
+
+	if h.suppress && !inside && !h.lmbDown {
+		h.suppress = false
+	}
+	if inside && !h.suppress && !h.dragging && !h.quickOn {
+		if h.hoverStart.IsZero() {
+			h.hoverStart = now
+		}
+		h.lastInside = now
+	} else if !inside {
+		h.hoverStart = time.Time{}
+	}
+
+	if h.quickOn {
+		if overCap || overQuick || h.lmbDown || h.dragging {
+			h.quickInside = now
+		} else if !h.quickInside.IsZero() && now.Sub(h.quickInside) >= closeDelay {
+			h.quickOn = false
+			h.hoverStart = time.Time{}
+		}
+	}
+	if h.quickOn {
+		h.quickVis += dt / 0.14
+	} else {
+		h.quickVis -= dt / 0.12
+	}
+	h.quickVis = clamp01(h.quickVis)
+
+	wantOpen := false
+	switch {
+	case h.inMenu || h.dragging || h.quickOn:
+		wantOpen = false
+	case h.pinned:
+		wantOpen = true
+	case h.suppress:
+		wantOpen = false
+	case inside && h.open > 0.02:
+		wantOpen = true
+	case inside && !h.hoverStart.IsZero() && now.Sub(h.hoverStart) >= hoverDelay:
+		wantOpen = true
+	case h.open > 0 && !inside && now.Sub(h.lastInside) < closeDelay:
+		wantOpen = true
+	}
+	if wantOpen {
+		h.open += dt / 0.18
+	} else {
+		h.open -= dt / 0.14
+	}
+	h.open = clamp01(h.open)
+
+	h.hoverKey = ""
+	h.pressKey = ""
+	if !h.dragging && h.quickOn && h.quickVis >= panelActiveAt {
+		if hit, ok := h.lay.quickHitAt(px, py); ok {
+			h.hoverKey = hit.key()
+		}
+	} else if !h.dragging && h.open >= panelActiveAt {
+		if hit, ok := h.lay.hitAt(px, py, true); ok {
+			h.hoverKey = hit.key()
+		}
+	}
+	if h.hasPressHit && h.lmbDown {
+		if hit, ok := h.lay.quickHitAt(px, py); ok && h.quickOn && hit.key() == h.pressHit.key() {
+			h.pressKey = hit.key()
+		} else if hit, ok := h.lay.hitAt(px, py, true); ok && hit.key() == h.pressHit.key() {
+			h.pressKey = hit.key()
+		}
+	}
+	h.refreshTheme(now)
+	h.render(now, px, py)
+}
+
+// refreshTheme resolves the configured appearance to a concrete palette.
+// In "system" mode the Windows light/dark setting is re-read at most once a
+// second so the HUD follows theme changes live.
+func (h *hudWindow) refreshTheme(now time.Time) {
+	choice := normalizeTheme(h.dock.Theme)
+	if choice != ThemeSystem {
+		h.themeKey = choice
+		return
+	}
+	if h.themeCheck.IsZero() || now.Sub(h.themeCheck) >= time.Second {
+		h.themeCheck = now
+		h.systemLight = systemPrefersLight()
+	}
+	h.themeKey = resolveTheme(choice, h.systemLight)
+}
+
+// setThemeChoice persists a new appearance from the right-click menu and
+// applies it immediately.
+func (h *hudWindow) setThemeChoice(key string, now time.Time) {
+	key = normalizeTheme(key)
+	h.dock.Theme = key
+	_ = SaveDock(h.opts.ConfigPath, h.dock)
+	h.themeCheck = time.Time{}
+	h.refreshTheme(now)
+	h.setFlash("已切换外观："+themeLabel(key), false, now)
+}
+
+func (h *hudWindow) render(now time.Time, px, py float64) {
+	sc := scene{
+		view:         h.view,
+		lay:          &h.lay,
+		theme:        h.themeKey,
+		themeChoice:  normalizeTheme(h.dock.Theme),
+		quick:        h.quickVis,
+		quickIdx:     h.quickIdx,
+		pokeStart:    h.pokeAt,
+		pokeX:        h.pokeX,
+		pokeY:        h.pokeY,
+		pokeMsg:      h.pokeMsg,
+		open:         h.open,
+		pinned:       h.pinned,
+		now:          now,
+		start:        h.start,
+		talking:      h.talkingNow(now),
+		hoverKey:     h.hoverKey,
+		pressKey:     h.pressKey,
+		flash:        h.flash,
+		flashBad:     h.flashBad,
+		flashUntil:   h.flashUntil,
+		dragging:     h.dragging,
+		pointerValid: true,
+		pointerX:     px,
+		pointerY:     py,
+	}
+	drawScene(h.cv, h.te, &sc)
+	h.present()
+}
+
+func (h *hudWindow) present() {
+	if h.hwnd == 0 || h.memDC == 0 {
+		return
+	}
+	dst := point{X: int32(math.Round(h.lay.originX)), Y: int32(math.Round(h.lay.originY))}
+	sz := size{SX: CanvasW, SY: CanvasH}
+	src := point{X: 0, Y: 0}
+	blend := blendFunction{BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: acSrcAlpha}
+	procGdiFlush.Call()
+	procUpdateLayeredWindow.Call(
+		h.hwnd,
+		0,
+		uintptr(unsafe.Pointer(&dst)),
+		uintptr(unsafe.Pointer(&sz)),
+		h.memDC,
+		uintptr(unsafe.Pointer(&src)),
+		0,
+		uintptr(unsafe.Pointer(&blend)),
+		ulwAlpha,
+	)
+}
+
+func (h *hudWindow) canvasPoint() (float64, float64, point) {
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	return float64(pt.X) - h.lay.originX, float64(pt.Y) - h.lay.originY, pt
+}
+
+func (h *hudWindow) onRButtonUp() {
+	if h.inMenu {
+		return
+	}
+	h.inMenu = true
+	defer func() {
+		h.inMenu = false
+		h.hoverStart = time.Time{}
+	}()
+	menu, _, _ := procCreatePopupMenu.Call()
+	if menu == 0 {
+		return
+	}
+	openText, _ := syscall.UTF16PtrFromString("打开面板")
+	resetText, _ := syscall.UTF16PtrFromString("重置位置")
+	resetScaleText, _ := syscall.UTF16PtrFromString(fmt.Sprintf("重置大小（当前 %d%%）",
+		int(math.Round(h.dock.Scale*100))))
+	quitText, _ := syscall.UTF16PtrFromString("退出 HUD")
+	procAppendMenuW.Call(menu, 0x0000, cmdOpen, uintptr(unsafe.Pointer(openText)))
+	procAppendMenuW.Call(menu, 0x0000, cmdReset, uintptr(unsafe.Pointer(resetText)))
+	procAppendMenuW.Call(menu, 0x0000, cmdResetScale, uintptr(unsafe.Pointer(resetScaleText)))
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	if sub, _, _ := procCreatePopupMenu.Call(); sub != 0 {
+		appearanceText, _ := syscall.UTF16PtrFromString("外观")
+		current := normalizeTheme(h.dock.Theme)
+		for _, opt := range themeChoices() {
+			flags := uintptr(0)
+			if opt.Key == current {
+				flags = mfChecked
+			}
+			label, _ := syscall.UTF16PtrFromString(opt.Label)
+			procAppendMenuW.Call(sub, flags, themeCommand(opt.Key), uintptr(unsafe.Pointer(label)))
+		}
+		procAppendMenuW.Call(menu, mfPopup, sub, uintptr(unsafe.Pointer(appearanceText)))
+	}
+	demoText, _ := syscall.UTF16PtrFromString("演示模式")
+	demoFlags := uintptr(0)
+	if h.demoMode {
+		demoFlags = mfChecked
+	}
+	procAppendMenuW.Call(menu, demoFlags, cmdDemo, uintptr(unsafe.Pointer(demoText)))
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	procAppendMenuW.Call(menu, 0x0000, cmdQuit, uintptr(unsafe.Pointer(quitText)))
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	procSetForegroundWindow.Call(h.hwnd)
+	cmd, _, _ := procTrackPopupMenu.Call(menu, 0x0100|0x0002, uintptr(pt.X), uintptr(pt.Y), 0, h.hwnd, 0)
+	procPostMessageW.Call(h.hwnd, wmNull, 0, 0)
+	procDestroyMenu.Call(menu)
+	now := time.Now()
+	switch cmd {
+	case cmdOpen:
+		if h.opts.OpenPanel != nil {
+			h.opts.OpenPanel()
+		}
+	case cmdReset:
+		h.dock = h.dock.repositioned(Dock{Edge: "top", Offset: 0.5})
+		_ = SaveDock(h.opts.ConfigPath, h.dock)
+		h.rebuildLayout()
+		h.setFlash("已重置到顶部居中", false, now)
+	case cmdResetScale:
+		h.dock.Scale = DefaultScale
+		_ = SaveDock(h.opts.ConfigPath, h.dock)
+		h.rebuildLayout()
+		h.setFlash("已恢复默认大小", false, now)
+	case cmdQuit:
+		if h.opts.OnQuit != nil {
+			h.opts.OnQuit()
+		}
+		procPostMessageW.Call(h.hwnd, wmClose, 0, 0)
+	case cmdDemo:
+		h.setDemoMode(!h.demoMode, now)
+	default:
+		if key, ok := themeKeyForCommand(cmd); ok {
+			h.setThemeChoice(key, now)
+		}
+	}
+}

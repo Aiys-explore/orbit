@@ -1,0 +1,335 @@
+package hooks
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf16"
+
+	"orbit/internal/model"
+)
+
+// SupportedAgents lists the integrations shown in the UI.
+var SupportedAgents = []string{"claude", "codex", "zcode", "minimax-code", "deepseek"}
+
+// DisplayName maps an agent id to its UI label.
+func DisplayName(agent string) string {
+	switch agent {
+	case "claude":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	case "zcode":
+		return "ZCode"
+	case "minimax-code":
+		return "MiniMax Code"
+	case "deepseek":
+		return "DeepSeek Harness"
+	default:
+		return agent
+	}
+}
+
+type eventSpec struct {
+	Name    string
+	Timeout int
+	Async   bool
+}
+
+var claudeEvents = []eventSpec{
+	{Name: "SessionStart", Timeout: 5},
+	{Name: "UserPromptSubmit", Timeout: 5},
+	{Name: "PreToolUse", Timeout: 5},
+	{Name: "PermissionRequest", Timeout: 86400},
+	{Name: "PostToolUse", Timeout: 5},
+	{Name: "Stop", Timeout: 10},
+	{Name: "SubagentStart", Timeout: 5},
+	{Name: "SubagentStop", Timeout: 5},
+	{Name: "PreCompact", Timeout: 5},
+	{Name: "SessionEnd", Timeout: 5},
+}
+
+// Codex runs hooks only after the user trusts them, and each trusted command
+// is reviewed again when it changes. Only the events that drive status,
+// approvals and Stop continuation are installed; per-tool hooks are skipped so
+// every tool call does not pay a PowerShell startup.
+var codexEvents = []eventSpec{
+	{Name: "PermissionRequest", Timeout: 86400},
+	{Name: "Stop", Timeout: 10},
+	{Name: "SessionStart", Timeout: 5, Async: true},
+	{Name: "UserPromptSubmit", Timeout: 5, Async: true},
+	// Codex caps SessionEnd at 3 seconds and always runs it synchronously, so
+	// it is registered synchronously with a 3 second timeout.
+	{Name: "SessionEnd", Timeout: 3},
+}
+
+var zcodeEvents = []eventSpec{
+	{Name: "PermissionRequest", Timeout: 86400},
+	{Name: "PostToolUse", Timeout: 5},
+	{Name: "Stop", Timeout: 10},
+	{Name: "UserPromptSubmit", Timeout: 5},
+}
+
+var minimaxEvents = []eventSpec{
+	{Name: "SessionStart", Timeout: 5},
+	{Name: "SessionEnd", Timeout: 3},
+	{Name: "UserPromptSubmit", Timeout: 5},
+	{Name: "PreToolUse", Timeout: 5},
+	{Name: "PermissionRequest", Timeout: 5},
+	{Name: "PostToolUse", Timeout: 5},
+	{Name: "SubagentStart", Timeout: 5},
+	{Name: "SubagentStop", Timeout: 5},
+	{Name: "Stop", Timeout: 5},
+	{Name: "PreCompact", Timeout: 5},
+	{Name: "PostCompact", Timeout: 5},
+}
+
+// EventNames returns the events hooked for an agent.
+func EventNames(agent string) []string {
+	var specs []eventSpec
+	switch agent {
+	case "claude":
+		specs = claudeEvents
+	case "codex":
+		specs = codexEvents
+	case "zcode":
+		specs = zcodeEvents
+	case "minimax-code":
+		specs = minimaxEvents
+	case "deepseek":
+		specs = deepseekEvents
+	default:
+		return nil
+	}
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// powershellEncoded builds a PowerShell -EncodedCommand that runs exe with args.
+func powershellEncoded(exe string, args ...string) string {
+	var b strings.Builder
+	b.WriteString("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); & ")
+	b.WriteString(psQuote(exe))
+	for _, a := range args {
+		b.WriteString(" ")
+		b.WriteString(psQuote(a))
+	}
+	units := utf16.Encode([]rune(b.String()))
+	raw := make([]byte, 0, len(units)*2)
+	for _, u := range units {
+		raw = append(raw, byte(u), byte(u>>8))
+	}
+	return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(raw)
+}
+
+// Install writes Orbit's handlers into the agent's hook config.
+func Install(agent, exe string) (string, error) {
+	if exe == "" {
+		return "", errors.New("executable path is empty")
+	}
+	switch agent {
+	case "claude":
+		return installClaude(exe)
+	case "codex":
+		return installCodex(exe)
+	case "zcode":
+		return installZCode(exe)
+	case "minimax-code":
+		return installMiniMax(exe)
+	case "deepseek":
+		return installDeepSeek(exe)
+	default:
+		return "", fmt.Errorf("不支持的 Agent: %s", agent)
+	}
+}
+
+// Uninstall removes only Orbit handlers from the agent's hook config.
+func Uninstall(agent string) (string, error) {
+	switch agent {
+	case "claude", "codex", "zcode", "minimax-code":
+		path := ConfigPath(agent)
+		root, err := readJSONObject(path)
+		if err != nil {
+			return path, err
+		}
+		removeOursFromRoot(root, agent, agent == "zcode")
+		if err := writeJSONObject(path, root); err != nil {
+			return path, err
+		}
+		return path, nil
+	case "deepseek":
+		return uninstallDeepSeek()
+	default:
+		return "", fmt.Errorf("不支持的 Agent: %s", agent)
+	}
+}
+
+func installClaude(exe string) (string, error) {
+	path := ClaudeConfigPath()
+	root, err := readJSONObject(path)
+	if err != nil {
+		return path, err
+	}
+	hooks := ensureObject(root, "hooks")
+	for _, ev := range claudeEvents {
+		handler := map[string]any{
+			"type":    "command",
+			"command": exe,
+			"args":    []any{"hook", "--agent", "claude"},
+			"timeout": ev.Timeout,
+		}
+		addGroupHandler(hooks, ev.Name, "claude", handler)
+	}
+	if err := writeJSONObject(path, root); err != nil {
+		return path, err
+	}
+	return path, nil
+}
+
+func installCodex(exe string) (string, error) {
+	path := CodexConfigPath()
+	root, err := readJSONObject(path)
+	if err != nil {
+		return path, err
+	}
+	hooks := ensureObject(root, "hooks")
+	args := []string{"hook", "--agent", "codex"}
+	for _, ev := range codexEvents {
+		handler := map[string]any{
+			"type":           "command",
+			"command":        fmt.Sprintf("'%s' hook --agent codex", strings.ReplaceAll(exe, "'", "'\\''")),
+			"commandWindows": powershellEncoded(exe, args...),
+			"timeout":        ev.Timeout,
+		}
+		if ev.Async {
+			handler["async"] = true
+		}
+		addGroupHandler(hooks, ev.Name, "codex", handler)
+	}
+	if err := writeJSONObject(path, root); err != nil {
+		return path, err
+	}
+	return path, nil
+}
+
+func installZCode(exe string) (string, error) {
+	path := ZCodeConfigPath()
+	root, err := readJSONObject(path)
+	if err != nil {
+		return path, err
+	}
+	hooks := ensureObject(root, "hooks")
+	hooks["enabled"] = true
+	events := ensureObject(hooks, "events")
+	for _, ev := range zcodeEvents {
+		handler := map[string]any{
+			"type":    "process",
+			"command": exe,
+			"args":    []any{"hook", "--agent", "zcode"},
+			"timeout": ev.Timeout,
+		}
+		addNestedHandler(events, ev.Name, "zcode", handler)
+	}
+	if err := writeJSONObject(path, root); err != nil {
+		return path, err
+	}
+	return path, nil
+}
+
+func installMiniMax(exe string) (string, error) {
+	path := MiniMaxConfigPath()
+	root, err := readJSONObject(path)
+	if err != nil {
+		return path, err
+	}
+	root["enabled"] = true
+	hooks := ensureObject(root, "hooks")
+	args := []string{"hook", "--agent", "minimax-code"}
+	for _, ev := range minimaxEvents {
+		handler := map[string]any{
+			"type":           "command",
+			"name":           "Orbit",
+			"command":        fmt.Sprintf("\"%s\" hook --agent minimax-code", strings.ReplaceAll(exe, "\"", "\\\"")),
+			"commandWindows": powershellEncoded(exe, args...),
+			"timeout":        ev.Timeout,
+		}
+		addGroupHandler(hooks, ev.Name, "minimax-code", handler)
+	}
+	if err := writeJSONObject(path, root); err != nil {
+		return path, err
+	}
+	return path, nil
+}
+
+// Status reports installation state for one agent.
+func Status(agent, exe string) model.ClientInfo {
+	if agent == "deepseek" {
+		return deepSeekStatus(exe)
+	}
+	info := model.ClientInfo{
+		Agent:         agent,
+		DisplayName:   DisplayName(agent),
+		SupportsHook:  true,
+		SupportsBlock: true,
+	}
+	switch agent {
+	case "claude":
+		info.ConfigPath = ClaudeConfigPath()
+		info.Note = "使用官方文档确认的 exec form 与输出格式；本机未安装 Claude Code，尚未真机实测"
+	case "codex":
+		info.ConfigPath = CodexConfigPath()
+		info.Note = "需在 Codex 中 Review hooks → Allow all；支持审批、Stop 完成态与消息续跑；空闲会话通过 codex queue 投递"
+	case "zcode":
+		info.ConfigPath = ZCodeConfigPath()
+		info.Note = "ZCode 使用 process runner；消息在 Stop hook 时注入"
+	case "minimax-code":
+		info.ConfigPath = MiniMaxConfigPath()
+		info.Note = "hooks 提供状态跟踪（人工审批仍在 MiniMax Code 内）；ACP 模式可提供完整审批/回复"
+	default:
+		info.SupportsHook = false
+		info.SupportsBlock = false
+	}
+	if info.ConfigPath == "" {
+		return info
+	}
+	if dirExists(filepath.Dir(info.ConfigPath)) {
+		info.Installed = true
+	}
+	root, err := readJSONObject(info.ConfigPath)
+	if err == nil {
+		info.HooksInstalled = containsOurs(root, agent)
+	}
+	info.Events = EventNames(agent)
+	return info
+}
+
+// AllStatus returns status rows in display order.
+func AllStatus(exe string) []model.ClientInfo {
+	out := make([]model.ClientInfo, 0, len(SupportedAgents))
+	for _, a := range SupportedAgents {
+		out = append(out, Status(a, exe))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return indexOf(SupportedAgents, out[i].Agent) < indexOf(SupportedAgents, out[j].Agent)
+	})
+	return out
+}
+
+func indexOf(list []string, s string) int {
+	for i, v := range list {
+		if v == s {
+			return i
+		}
+	}
+	return len(list)
+}

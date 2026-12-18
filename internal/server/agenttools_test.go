@@ -1,0 +1,402 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"orbit/internal/hooks"
+)
+
+func hookCallWithChain(t *testing.T, e *testEnv, agent, payload, chain string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, e.ts.URL+"/api/hooks/"+agent, strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Orbit-Token", e.token)
+	if chain != "" {
+		req.Header.Set("X-Orbit-Process-Chain", chain)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data := make([]byte, 0, 1024)
+	buf := make([]byte, 1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		data = append(data, buf[:n]...)
+		if rerr != nil {
+			break
+		}
+	}
+	return resp.StatusCode, string(data)
+}
+
+func callAgentTool(t *testing.T, e *testEnv, name string, caller, args map[string]any) (int, map[string]any) {
+	t.Helper()
+	body := map[string]any{"arguments": args}
+	if caller != nil {
+		body["caller"] = caller
+	}
+	code, raw := e.do(t, http.MethodPost, "/api/agent-tools/"+name, body)
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode %s response %q: %v", name, raw, err)
+	}
+	return code, out
+}
+
+func installAgentHooks(t *testing.T, e *testEnv, agents ...string) {
+	t.Helper()
+	for _, agent := range agents {
+		if _, err := hooks.Install(agent, e.srv.Exe); err != nil {
+			t.Fatalf("install %s hooks: %v", agent, err)
+		}
+	}
+}
+
+func TestAgentListSessionsAndCallerResolution(t *testing.T) {
+	e := newTestEnv(t)
+	installAgentHooks(t, e, "codex", "zcode")
+
+	if code, body := hookCallWithChain(t, e, "codex",
+		`{"hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"codex task","cwd":"C:\\work\\a"}`, "500,400"); code != 200 {
+		t.Fatalf("codex prompt = %d %s", code, body)
+	}
+	if code, body := hookCallWithChain(t, e, "zcode",
+		`{"hook_event_name":"UserPromptSubmit","session_id":"z1","prompt":"zcode task"}`, "700"); code != 200 {
+		t.Fatalf("zcode prompt = %d %s", code, body)
+	}
+
+	_, out := callAgentTool(t, e, "list_sessions", map[string]any{"client": "codex", "metaSessionId": "c1"}, map[string]any{})
+	rows, _ := out["sessions"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("list_sessions rows = %+v", out)
+	}
+	var sawCodex, sawZCode bool
+	for _, r := range rows {
+		row := r.(map[string]any)
+		switch row["client"] {
+		case "codex":
+			sawCodex = true
+			if row["id"] != "c1" || row["self"] != true || row["state"] != "running" || row["reachable"] != true {
+				t.Fatalf("codex row = %+v", row)
+			}
+			if !strings.Contains(row["reason"].(string), "Stop hook") {
+				t.Fatalf("codex reason = %v", row["reason"])
+			}
+		case "zcode":
+			sawZCode = true
+			if row["id"] != "z1" || row["self"] != false || row["state"] != "running" || row["reachable"] != true {
+				t.Fatalf("zcode row = %+v", row)
+			}
+		}
+	}
+	if !sawCodex || !sawZCode {
+		t.Fatalf("missing sessions in %+v", rows)
+	}
+
+	// Process-chain caller resolution for ZCode (no _meta thread id).
+	_, out = callAgentTool(t, e, "list_sessions", map[string]any{"client": "zcode", "ancestors": []int{999, 700, 1}}, map[string]any{})
+	for _, r := range out["sessions"].([]any) {
+		row := r.(map[string]any)
+		if row["client"] == "zcode" && row["self"] != true {
+			t.Fatalf("zcode should resolve self via process chain: %+v", row)
+		}
+		if row["client"] == "codex" && row["self"] != false {
+			t.Fatalf("codex should not be self for zcode: %+v", row)
+		}
+	}
+
+	// Idle ZCode is reachable=null (only at next turn end), self is false without caller.
+	if code, body := hookCallWithChain(t, e, "zcode", `{"hook_event_name":"Stop","session_id":"z1"}`, "700"); code != 200 {
+		t.Fatalf("zcode stop = %d %s", code, body)
+	}
+	_, out = callAgentTool(t, e, "list_sessions", nil, map[string]any{})
+	for _, r := range out["sessions"].([]any) {
+		row := r.(map[string]any)
+		if row["client"] == "zcode" {
+			if row["reachable"] != nil || row["self"] != false {
+				t.Fatalf("idle zcode row = %+v", row)
+			}
+			if !strings.Contains(row["reason"].(string), "下一回合") {
+				t.Fatalf("idle zcode reason = %v", row["reason"])
+			}
+		}
+	}
+
+	// MiniMax hooks-only sessions cannot receive messages.
+	if code, body := hookCallWithChain(t, e, "minimax-code", `{"hook_event_name":"UserPromptSubmit","session_id":"m1","prompt":"mm"}`, ""); code != 200 {
+		t.Fatalf("minimax prompt = %d %s", code, body)
+	}
+	_, out = callAgentTool(t, e, "list_sessions", map[string]any{"client": "codex", "metaSessionId": "c1"}, map[string]any{})
+	foundMM := false
+	for _, r := range out["sessions"].([]any) {
+		row := r.(map[string]any)
+		if row["client"] == "minimax-code" {
+			foundMM = true
+			if row["reachable"] != false || !strings.Contains(row["reason"].(string), "MiniMax") {
+				t.Fatalf("minimax row = %+v", row)
+			}
+		}
+	}
+	if !foundMM {
+		t.Fatal("minimax session missing")
+	}
+}
+
+func TestCallerChainDoesNotCrossClients(t *testing.T) {
+	e := newTestEnv(t)
+	hookCallWithChain(t, e, "minimax-code", `{"hook_event_name":"UserPromptSubmit","session_id":"m1","prompt":"mm"}`, "900,800")
+
+	// Without a client flag the chain resolves the MiniMax session.
+	_, out := callAgentTool(t, e, "list_sessions", map[string]any{"ancestors": []int{800}}, map[string]any{})
+	for _, r := range out["sessions"].([]any) {
+		row := r.(map[string]any)
+		if row["client"] == "minimax-code" && row["self"] != true {
+			t.Fatalf("minimax should be self without client flag: %+v", row)
+		}
+	}
+
+	// A caller started with --client=codex is never attributed to another
+	// client's session even when they share a process ancestor.
+	_, out = callAgentTool(t, e, "list_sessions", map[string]any{"client": "codex", "ancestors": []int{800}}, map[string]any{})
+	for _, r := range out["sessions"].([]any) {
+		row := r.(map[string]any)
+		if row["self"] == true {
+			t.Fatalf("client=codex must not match another client's session: %+v", row)
+		}
+	}
+	_, out = callAgentTool(t, e, "send_message", map[string]any{"client": "codex", "ancestors": []int{800}}, map[string]any{"to": "m1", "text": "hi"})
+	if out["delivered"] != false || !strings.Contains(out["reason"].(string), "无法判断") {
+		t.Fatalf("send with foreign chain should be refused: %+v", out)
+	}
+}
+
+func TestSendMessageAndBidirectionalReply(t *testing.T) {
+	e := newTestEnv(t)
+	installAgentHooks(t, e, "codex", "zcode")
+	hookCallWithChain(t, e, "codex", `{"hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"codex"}`, "500")
+	hookCallWithChain(t, e, "zcode", `{"hook_event_name":"UserPromptSubmit","session_id":"z1","prompt":"zcode"}`, "700")
+	codexCaller := map[string]any{"client": "codex", "metaSessionId": "c1"}
+	zcodeCaller := map[string]any{"client": "zcode", "ancestors": []int{700}}
+
+	code, out := callAgentTool(t, e, "send_message", codexCaller, map[string]any{"to": "z1", "text": "请检查 X"})
+	if code != 200 || out["delivered"] != true || out["state"] != "queued" || out["expectReply"] != true {
+		t.Fatalf("send_message = %d %+v", code, out)
+	}
+	msgID, _ := out["id"].(string)
+	if msgID == "" {
+		t.Fatalf("missing message id: %+v", out)
+	}
+	to, _ := out["to"].(map[string]any)
+	if to["client"] != "zcode" || to["sessionId"] != "z1" {
+		t.Fatalf("to = %+v", to)
+	}
+	snap := e.state(t)
+	last := snap.Messages[0]
+	if last.From != "agent:codex" || last.SessionKey != "zcode:z1" || last.Status != "queued" {
+		t.Fatalf("queued message = %+v", last)
+	}
+	if !strings.Contains(last.Text, "[Orbit · 来自 Codex · "+msgID+" · 会话 c1]") ||
+		!strings.Contains(last.Text, "请检查 X") ||
+		!strings.Contains(last.Text, "reply_to: "+msgID) ||
+		!strings.Contains(last.Text, "mcp__agent-hud__send_message") ||
+		!strings.Contains(last.Text, "你的回复会回到发送方的会话") {
+		t.Fatalf("delivered text = %q", last.Text)
+	}
+
+	// ZCode's Stop hook picks the message up as a continuation prompt.
+	code, body := hookCallWithChain(t, e, "zcode", `{"hook_event_name":"Stop","session_id":"z1"}`, "700")
+	var stopOut map[string]any
+	if err := json.Unmarshal([]byte(body), &stopOut); err != nil || code != 200 {
+		t.Fatalf("zcode stop = %d %s", code, body)
+	}
+	if stopOut["decision"] != "block" || stopOut["reason"] != last.Text {
+		t.Fatalf("zcode stop response = %s", body)
+	}
+
+	// ZCode replies with reply_to; it goes back to Codex's active turn queue.
+	code, out = callAgentTool(t, e, "send_message", zcodeCaller, map[string]any{"reply_to": msgID, "text": "检查完了，没问题"})
+	if code != 200 || out["delivered"] != true || out["expectReply"] != false {
+		t.Fatalf("reply send = %d %+v", code, out)
+	}
+	replyID, _ := out["id"].(string)
+	if replyID == "" || replyID == msgID {
+		t.Fatalf("reply id = %+v", out)
+	}
+	snap = e.state(t)
+	replyQueued := snap.Messages[0]
+	if replyQueued.SessionKey != "codex:c1" || replyQueued.From != "agent:zcode" {
+		t.Fatalf("reply queued message = %+v", replyQueued)
+	}
+	if !strings.Contains(replyQueued.Text, "[Orbit · 来自 ZCode · "+replyID+" · 会话 z1 · 回复 "+msgID+"]") ||
+		!strings.Contains(replyQueued.Text, "检查完了，没问题") || strings.Contains(replyQueued.Text, "reply_to:") {
+		t.Fatalf("reply delivered text = %q", replyQueued.Text)
+	}
+
+	// Before Codex's Stop hook claims it, get_replies returns the reply and
+	// cancels the queued duplicate.
+	code, out = callAgentTool(t, e, "get_replies", codexCaller, map[string]any{"id": msgID})
+	if code != 200 || out["count"] != float64(1) {
+		t.Fatalf("get_replies = %d %+v", code, out)
+	}
+	row := out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "replied" {
+		t.Fatalf("reply row = %+v", row)
+	}
+	replies := row["replies"].([]any)
+	first := replies[0].(map[string]any)
+	if first["id"] != replyID || first["text"] != "检查完了，没问题" {
+		t.Fatalf("reply item = %+v", first)
+	}
+	if from := first["from"].(map[string]any); from["client"] != "zcode" || from["sessionId"] != "z1" {
+		t.Fatalf("reply from = %+v", from)
+	}
+	// The cancelled copy must not be injected by Codex's Stop hook.
+	_, stopBody := hookCallWithChain(t, e, "codex", `{"hook_event_name":"Stop","session_id":"c1"}`, "500")
+	if strings.TrimSpace(stopBody) != "{}" {
+		t.Fatalf("codex stop after get_replies = %s", stopBody)
+	}
+	// Given once.
+	_, out = callAgentTool(t, e, "get_replies", codexCaller, map[string]any{"id": msgID})
+	row = out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "read" || row["readBefore"] != float64(1) {
+		t.Fatalf("reply row after read = %+v", row)
+	}
+	_, out = callAgentTool(t, e, "get_replies", codexCaller, map[string]any{"id": msgID, "again": true})
+	row = out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "replied" || len(row["replies"].([]any)) != 1 {
+		t.Fatalf("reply row again = %+v", row)
+	}
+
+	// Second round: auto-delivery via Codex Stop hook wins before get_replies.
+	hookCallWithChain(t, e, "codex", `{"hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"again"}`, "500")
+	_, out = callAgentTool(t, e, "send_message", codexCaller, map[string]any{"to": "z1", "text": "再确认一下"})
+	msgID2 := out["id"].(string)
+	hookCallWithChain(t, e, "zcode", `{"hook_event_name":"Stop","session_id":"z1"}`, "700")
+	_, out = callAgentTool(t, e, "send_message", zcodeCaller, map[string]any{"reply_to": msgID2, "text": "确认无误"})
+	replyID2 := out["id"].(string)
+	_, stopBody = hookCallWithChain(t, e, "codex", `{"hook_event_name":"Stop","session_id":"c1"}`, "500")
+	var stopOut2 map[string]any
+	if err := json.Unmarshal([]byte(stopBody), &stopOut2); err != nil {
+		t.Fatalf("codex stop2: %v %s", err, stopBody)
+	}
+	if stopOut2["decision"] != "block" || !strings.Contains(stopOut2["reason"].(string), "确认无误") ||
+		!strings.Contains(stopOut2["reason"].(string), replyID2) {
+		t.Fatalf("codex stop2 response = %s", stopBody)
+	}
+	_, out = callAgentTool(t, e, "get_replies", codexCaller, map[string]any{"id": msgID2})
+	row = out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "read" || row["readBefore"] != float64(1) || row["replies"] != nil {
+		t.Fatalf("auto delivered row = %+v", row)
+	}
+}
+
+func TestGetRepliesWaitPickUpAndRefusals(t *testing.T) {
+	e := newTestEnv(t)
+	installAgentHooks(t, e, "codex", "zcode")
+	hookCallWithChain(t, e, "codex", `{"hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"codex"}`, "500")
+	hookCallWithChain(t, e, "zcode", `{"hook_event_name":"UserPromptSubmit","session_id":"z2","prompt":"zcode"}`, "800")
+	hookCallWithChain(t, e, "zcode", `{"hook_event_name":"Stop","session_id":"z2"}`, "800")
+	codexCaller := map[string]any{"client": "codex", "metaSessionId": "c1"}
+	zcodeCaller := map[string]any{"client": "zcode", "ancestors": []int{800}}
+
+	// zcode z2 is idle; sending to active Codex is allowed and queued.
+	code, out := callAgentTool(t, e, "send_message", zcodeCaller, map[string]any{"to": "c1", "text": "帮我算一下"})
+	if code != 200 || out["delivered"] != true {
+		t.Fatalf("zcode send = %d %+v", code, out)
+	}
+	msgID := out["id"].(string)
+	_, stopBody := hookCallWithChain(t, e, "codex", `{"hook_event_name":"Stop","session_id":"c1"}`, "500")
+	if !strings.Contains(stopBody, "帮我算一下") {
+		t.Fatalf("codex stop = %s", stopBody)
+	}
+
+	// Long-poll get_replies starts while there is no reply yet.
+	type result struct {
+		out map[string]any
+		dur time.Duration
+	}
+	ch := make(chan result, 1)
+	go func() {
+		start := time.Now()
+		_, res := callAgentTool(t, e, "get_replies", zcodeCaller, map[string]any{"id": msgID, "wait": 3})
+		ch <- result{out: res, dur: time.Since(start)}
+	}()
+	time.Sleep(150 * time.Millisecond)
+	code, out = callAgentTool(t, e, "send_message", codexCaller, map[string]any{"reply_to": msgID, "text": "结果是 42"})
+	if code != 200 || out["delivered"] != true {
+		t.Fatalf("codex reply = %d %+v", code, out)
+	}
+	select {
+	case res := <-ch:
+		if res.dur > 2*time.Second {
+			t.Fatalf("get_replies wait took too long: %v", res.dur)
+		}
+		row := res.out["messages"].([]any)[0].(map[string]any)
+		if row["state"] != "replied" {
+			t.Fatalf("long poll row = %+v", row)
+		}
+		if row["replies"].([]any)[0].(map[string]any)["text"] != "结果是 42" {
+			t.Fatalf("long poll replies = %+v", row)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("get_replies wait did not return after reply")
+	}
+	// The queued delivery into idle ZCode was cancelled by reading it.
+	_, stopBody = hookCallWithChain(t, e, "zcode", `{"hook_event_name":"Stop","session_id":"z2"}`, "800")
+	if strings.TrimSpace(stopBody) != "{}" {
+		t.Fatalf("zcode stop after get_replies = %s", stopBody)
+	}
+
+	// Waiting for a message that stays unanswered times out with state waiting.
+	_, out = callAgentTool(t, e, "send_message", zcodeCaller, map[string]any{"to": "c1", "text": "没有回复的测试"})
+	msgID2 := out["id"].(string)
+	hookCallWithChain(t, e, "codex", `{"hook_event_name":"Stop","session_id":"c1"}`, "500")
+	// Codex is now working again after claiming the message.
+	start := time.Now()
+	_, out = callAgentTool(t, e, "get_replies", zcodeCaller, map[string]any{"id": msgID2, "wait": 1})
+	if time.Since(start) < 700*time.Millisecond {
+		t.Fatalf("get_replies returned too early: %v", time.Since(start))
+	}
+	row := out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "waiting" {
+		t.Fatalf("timed-out row = %+v", row)
+	}
+
+	// Refusals: unknown caller, bogus reply_to, self send, unreachable target.
+	_, out = callAgentTool(t, e, "send_message", map[string]any{}, map[string]any{"to": "c1", "text": "hi"})
+	if out["delivered"] != false || !strings.Contains(out["reason"].(string), "无法判断") {
+		t.Fatalf("unknown caller = %+v", out)
+	}
+	_, out = callAgentTool(t, e, "send_message", codexCaller, map[string]any{"reply_to": "am-missing", "text": "hi"})
+	if out["delivered"] != false || !strings.Contains(out["reason"].(string), "reply_to") {
+		t.Fatalf("bogus reply_to = %+v", out)
+	}
+	_, out = callAgentTool(t, e, "send_message", codexCaller, map[string]any{"to": "c1", "text": "hi"})
+	if out["delivered"] != false || !strings.Contains(out["reason"].(string), "自己") {
+		t.Fatalf("self send = %+v", out)
+	}
+	hookCallWithChain(t, e, "minimax-code", `{"hook_event_name":"UserPromptSubmit","session_id":"m1","prompt":"mm"}`, "")
+	_, out = callAgentTool(t, e, "send_message", codexCaller, map[string]any{"to": "m1", "text": "hi"})
+	if out["delivered"] != false || !strings.Contains(out["reason"].(string), "MiniMax") {
+		t.Fatalf("minimax target = %+v", out)
+	}
+	// get_replies without caller is refused.
+	_, out = callAgentTool(t, e, "get_replies", nil, map[string]any{})
+	if len(out["messages"].([]any)) != 0 || !strings.Contains(out["reason"].(string), "无法判断") {
+		t.Fatalf("get_replies unknown caller = %+v", out)
+	}
+	// Unknown id reports an empty list with a reason.
+	_, out = callAgentTool(t, e, "get_replies", zcodeCaller, map[string]any{"id": "am-nope"})
+	if len(out["messages"].([]any)) != 0 || !strings.Contains(out["reason"].(string), "没有找到") {
+		t.Fatalf("get_replies unknown id = %+v", out)
+	}
+}

@@ -1,0 +1,309 @@
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"orbit/internal/model"
+)
+
+// Store is the in-memory state with JSON persistence and change notifications.
+type Store struct {
+	mu          sync.Mutex
+	sessions    map[string]*model.Session
+	approvals   map[string]*model.Approval
+	waits       map[string]chan string
+	messages    []*model.Message
+	agentMsgs   []*model.AgentMessage
+	timeline    map[string][]*model.TimelineEvent
+	subs        map[chan struct{}]struct{}
+	path        string
+	now         func() time.Time
+	timelineSeq uint64
+}
+
+type persisted struct {
+	Sessions      map[string]*model.Session         `json:"sessions"`
+	Messages      []*model.Message                  `json:"messages"`
+	AgentMessages []*model.AgentMessage             `json:"agentMessages,omitempty"`
+	Timeline      map[string][]*model.TimelineEvent `json:"timeline,omitempty"`
+}
+
+// New creates a store, loading persisted sessions/messages when present.
+func New(path string) *Store {
+	s := &Store{
+		sessions:  map[string]*model.Session{},
+		approvals: map[string]*model.Approval{},
+		waits:     map[string]chan string{},
+		timeline:  map[string][]*model.TimelineEvent{},
+		subs:      map[chan struct{}]struct{}{},
+		path:      path,
+		now:       time.Now,
+	}
+	s.load()
+	return s
+}
+
+func (s *Store) load() {
+	if s.path == "" {
+		return
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return
+	}
+	var p persisted
+	if json.Unmarshal(data, &p) != nil {
+		return
+	}
+	for k, v := range p.Sessions {
+		if v != nil {
+			if v.Status == model.StatusWorking || v.Status == model.StatusWaitingApproval {
+				v.Status = model.StatusIdle
+			}
+			v.ExternalWait = false
+			v.CurrentTool = ""
+			v.HookPIDs = nil
+			if v.IsInternal() {
+				v.Internal = true
+			}
+			s.sessions[k] = v
+		}
+	}
+	s.messages = p.Messages
+	s.agentMsgs = p.AgentMessages
+	// A queued Codex hand-off from the previous run is no longer in flight;
+	// let its reply become readable through get_replies again.
+	for _, m := range s.agentMsgs {
+		if m == nil {
+			continue
+		}
+		for i := range m.Replies {
+			m.Replies[i].AutoPending = false
+		}
+	}
+	s.loadTimeline(p.Timeline)
+}
+
+func (s *Store) saveLocked() {
+	if s.path == "" {
+		return
+	}
+	p := persisted{Sessions: s.sessions, Messages: s.messages, AgentMessages: s.agentMsgs, Timeline: s.timeline}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+func (s *Store) notifyLocked() {
+	for ch := range s.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Store) changedLocked() {
+	s.saveLocked()
+	s.notifyLocked()
+}
+
+// Subscribe registers for change notifications.
+func (s *Store) Subscribe() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	s.mu.Lock()
+	s.subs[ch] = struct{}{}
+	s.mu.Unlock()
+	return ch, func() {
+		s.mu.Lock()
+		delete(s.subs, ch)
+		s.mu.Unlock()
+	}
+}
+
+func NewID(prefix string) string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	}
+	return prefix + "-" + hex.EncodeToString(b)
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r", ""))
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return s
+}
+
+// ApplyHookEvent updates session state from a normalized hook payload.
+// It returns the composite session key and, for PermissionRequest, an approval id.
+func (s *Store) ApplyHookEvent(ev model.HookEvent) (string, string) {
+	now := s.now().UnixMilli()
+	sid := strings.TrimSpace(ev.SessionID)
+	if sid == "" {
+		sid = "unknown"
+	}
+	key := ev.Agent + ":" + sid
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess := s.sessions[key]
+	if sess == nil {
+		sess = &model.Session{
+			Key:       key,
+			Agent:     ev.Agent,
+			SessionID: sid,
+			Status:    model.StatusIdle,
+			Source:    "hook",
+		}
+		s.sessions[key] = sess
+	}
+	if ev.CWD != "" {
+		sess.CWD = ev.CWD
+	}
+	if ev.Model != "" {
+		sess.Model = ev.Model
+	}
+	if ev.Name == "UserPromptSubmit" && model.IsCodexAppGeneratedPrompt(ev.Agent, ev.Prompt) {
+		sess.Internal = true
+	}
+	sess.LastEvent = ev.Name
+	sess.LastEventAt = now
+	sess.UpdatedAt = now
+	if len(ev.ProcessChain) > 0 {
+		sess.HookPIDs = append([]int(nil), ev.ProcessChain...)
+	}
+
+	var approvalID string
+
+	clearExternal := func() {
+		for id, a := range s.approvals {
+			if a.SessionKey == key && a.Status == "pending" && !a.Resolvable {
+				a.Status = "cancelled"
+				a.ResolvedAt = now
+				delete(s.approvals, id)
+			}
+		}
+		sess.ExternalWait = false
+	}
+	cancelPending := func() {
+		for id, a := range s.approvals {
+			if a.SessionKey == key && a.Status == "pending" && a.Resolvable {
+				a.Status = "cancelled"
+				a.ResolvedAt = now
+				if ch := s.waits[id]; ch != nil {
+					select {
+					case ch <- "deny":
+					default:
+					}
+				}
+				delete(s.approvals, id)
+			}
+		}
+	}
+
+	switch ev.Name {
+	case "SessionStart":
+		sess.Status = model.StatusIdle
+		sess.CurrentTool = ""
+		clearExternal()
+	case "UserPromptSubmit":
+		cancelPending()
+		clearExternal()
+		sess.Status = model.StatusWorking
+		sess.CurrentTool = ""
+		if text := model.Truncate(ev.Prompt, 500); text != "" {
+			sess.LastMessage = text
+			if sess.Title == "" {
+				sess.Title = model.Truncate(firstLine(ev.Prompt), 64)
+			}
+		}
+	case "PreToolUse":
+		clearExternal()
+		sess.Status = model.StatusWorking
+		sess.CurrentTool = ev.ToolName
+	case "PermissionRequest":
+		clearExternal()
+		sess.Status = model.StatusWaitingApproval
+		sess.CurrentTool = ev.ToolName
+		resolvable := ev.Agent != "minimax-code"
+		a := &model.Approval{
+			ID:          NewID("apr"),
+			Agent:       ev.Agent,
+			SessionKey:  key,
+			SessionID:   sid,
+			RequestID:   ev.ToolUseID,
+			ToolName:    ev.ToolName,
+			ToolInput:   ev.ToolInput,
+			Description: "工具调用需要授权",
+			Resolvable:  resolvable,
+			Status:      "pending",
+			CreatedAt:   now,
+		}
+		if resolvable {
+			a.Options = []model.ApprovalOption{
+				{ID: "allow_once", Name: "允许一次", Kind: "allow_once"},
+				{ID: "allow_always", Name: "始终允许", Kind: "allow_always"},
+				{ID: "deny", Name: "拒绝", Kind: "reject_once"},
+			}
+			s.waits[a.ID] = make(chan string, 1)
+		} else {
+			sess.ExternalWait = true
+			a.Description = "等待 MiniMax Code 内审批"
+		}
+		s.approvals[a.ID] = a
+		approvalID = a.ID
+	case "PostToolUse":
+		clearExternal()
+		sess.Status = model.StatusWorking
+		sess.CurrentTool = ""
+	case "Stop", "SubagentStop":
+		cancelPending()
+		clearExternal()
+		sess.Status = model.StatusDone
+		sess.CurrentTool = ""
+		if ev.LastMessage != "" {
+			sess.LastMessage = model.Truncate(ev.LastMessage, 500)
+		}
+	case "SessionEnd":
+		cancelPending()
+		clearExternal()
+		sess.Status = model.StatusIdle
+		sess.CurrentTool = ""
+	case "SubagentStart":
+		clearExternal()
+		if sess.Status == model.StatusIdle {
+			sess.Status = model.StatusWorking
+		}
+	case "PreCompact", "PostCompact":
+		sess.Status = model.StatusWorking
+	default:
+		clearExternal()
+	}
+	s.appendHookTimelineLocked(sess, ev, approvalID, now)
+	s.changedLocked()
+	return key, approvalID
+}

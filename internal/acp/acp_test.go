@@ -1,0 +1,375 @@
+package acp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"orbit/internal/model"
+	"orbit/internal/store"
+)
+
+func TestConnRequestResponseAndCallbacks(t *testing.T) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+
+	notifCh := make(chan string, 1)
+	var conn *Conn
+	conn = NewConn(c2sW,
+		func(method string, params json.RawMessage) (any, *RPCError) {
+			if method == "client/ping" {
+				return map[string]any{"pong": true}, nil
+			}
+			return nil, &RPCError{Code: -32601, Message: "no method"}
+		},
+		func(method string, params json.RawMessage) {
+			notifCh <- method
+		})
+	conn.Start(s2cR)
+	defer conn.Close(io.EOF)
+
+	// Both the test goroutine and the fake server goroutine write to the same
+	// buffered writer, so every write+flush pair must hold a shared lock.
+	// Without it a Flush that has not reset its buffer yet races with the next
+	// WriteString and corrupts the buffered JSON line.
+	serverOut := bufio.NewWriter(s2cW)
+	var serverOutMu sync.Mutex
+	writeServer := func(line string) {
+		serverOutMu.Lock()
+		defer serverOutMu.Unlock()
+		_, _ = serverOut.WriteString(line)
+		_ = serverOut.Flush()
+	}
+	serverLines := make(chan string, 4)
+	go func() {
+		scanner := bufio.NewScanner(c2sR)
+		for scanner.Scan() {
+			line := scanner.Text()
+			var msg rpcMessage
+			if err := json.Unmarshal([]byte(line), &msg); err != nil {
+				continue
+			}
+			switch msg.Method {
+			case "test/echo":
+				writeServer(`{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"result":{"ok":true}}` + "\n")
+			case "test/fail":
+				writeServer(`{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"error":{"code":-32000,"message":"boom"}}` + "\n")
+			case "":
+				serverLines <- line
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	raw, err := conn.Request(ctx, "test/echo", map[string]any{"x": 1})
+	if err != nil {
+		t.Fatalf("echo request: %v", err)
+	}
+	if !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("echo result = %s", raw)
+	}
+	if _, err := conn.Request(ctx, "test/fail", nil); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("fail request error = %v", err)
+	}
+
+	// Server-initiated request.
+	writeServer(`{"jsonrpc":"2.0","id":"srv1","method":"client/ping","params":{"a":1}}` + "\n")
+	select {
+	case line := <-serverLines:
+		if !strings.Contains(line, `"id":"srv1"`) || !strings.Contains(line, `"pong":true`) {
+			t.Fatalf("server got response = %s", line)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response to server request")
+	}
+
+	if err := conn.Notify("test/notify", map[string]any{"n": 1}); err != nil {
+		t.Fatalf("notify: %v", err)
+	}
+	writeServer(`{"jsonrpc":"2.0","method":"session/update","params":{"x":1}}` + "\n")
+	select {
+	case method := <-notifCh:
+		if method != "session/update" {
+			t.Fatalf("notification method = %q", method)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("notification handler not called")
+	}
+
+	conn.Close(errorsNew("closed"))
+	if _, err := conn.Request(ctx, "test/echo", nil); err == nil {
+		t.Fatal("request after close should fail")
+	}
+}
+
+func errorsNew(s string) error { return &RPCError{Code: 1, Message: s} }
+
+func hasArg(arg string) bool {
+	for _, a := range os.Args[1:] {
+		if a == arg {
+			return true
+		}
+	}
+	return false
+}
+
+// TestACPHelperProcess is the fake ACP server used by TestManagerACPFlow.
+func TestACPHelperProcess(t *testing.T) {
+	if !hasArg("--helper") {
+		return
+	}
+	helperMain()
+	os.Exit(0)
+}
+
+func helperSend(out *bufio.Writer, v any) {
+	data, _ := json.Marshal(v)
+	_, _ = out.Write(data)
+	_ = out.WriteByte('\n')
+	_ = out.Flush()
+}
+
+func helperMain() {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 64*1024), 1024*1024)
+	out := bufio.NewWriter(os.Stdout)
+	var promptID json.RawMessage
+	var promptSession string
+	sessionCount := 0
+	chunk := func(text string) map[string]any {
+		return map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "session/update",
+			"params": map[string]any{
+				"sessionId": promptSession,
+				"update": map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"content":       map[string]any{"type": "text", "text": text},
+				},
+			},
+		}
+	}
+	for in.Scan() {
+		line := bytes.TrimSpace(in.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var msg struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(line, &msg) != nil {
+			continue
+		}
+		if msg.Method == "" && len(msg.ID) > 0 {
+			if string(bytes.TrimSpace(msg.ID)) == `"srv-perm-1"` {
+				var resp struct {
+					Outcome struct {
+						Outcome  string `json:"outcome"`
+						OptionID string `json:"optionId"`
+					} `json:"outcome"`
+				}
+				_ = json.Unmarshal(msg.Result, &resp)
+				helperSend(out, chunk("你好，来自模拟 ACP"))
+				if resp.Outcome.Outcome == "selected" && resp.Outcome.OptionID == "allow-once" {
+					helperSend(out, chunk("审批通过"))
+				}
+				helperSend(out, map[string]any{
+					"jsonrpc": "2.0",
+					"id":      promptID,
+					"result":  map[string]any{"stopReason": "end_turn"},
+				})
+			}
+			continue
+		}
+		switch msg.Method {
+		case "initialize":
+			helperSend(out, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"protocolVersion":   1,
+					"agentCapabilities": map[string]any{"loadSession": false},
+					"authMethods":       []any{},
+				},
+			})
+		case "session/new":
+			sessionCount++
+			helperSend(out, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result":  map[string]any{"sessionId": fmt.Sprintf("acp-fake-%d", sessionCount)},
+			})
+		case "session/prompt":
+			promptID = msg.ID
+			var params struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(msg.Params, &params)
+			promptSession = params.SessionID
+			helperSend(out, map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": promptSession,
+					"update": map[string]any{
+						"sessionUpdate": "tool_call",
+						"title":         "运行命令",
+						"name":          "bash",
+						"toolCallId":    "tc-1",
+						"status":        "pending",
+						"rawInput":      map[string]any{"command": "echo hi"},
+					},
+				},
+			})
+			helperSend(out, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "srv-perm-1",
+				"method":  "session/request_permission",
+				"params": map[string]any{
+					"sessionId": promptSession,
+					"toolCall": map[string]any{
+						"toolCallId": "tc-1",
+						"title":      "运行命令",
+						"name":       "bash",
+						"kind":       "execute",
+						"rawInput":   map[string]any{"command": "echo hi"},
+					},
+					"options": []any{
+						map[string]any{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+						map[string]any{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+					},
+				},
+			})
+		}
+	}
+}
+
+func TestManagerACPFlow(t *testing.T) {
+	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := []string{exe, "-test.run=^TestACPHelperProcess$", "--", "--helper"}
+	cwd := t.TempDir()
+
+	st := store.New(filepath.Join(t.TempDir(), "state.json"))
+	mgr := NewManager(st)
+	defer mgr.Stop()
+
+	if status := mgr.Status([]string{"definitely-missing-acp-xyz", "acp"}); status.Available || status.Hint == "" {
+		t.Fatalf("missing command status = %+v", status)
+	}
+	if _, err := mgr.Start(filepath.Join(t.TempDir(), "missing"), fields); err == nil || !strings.Contains(err.Error(), "工作目录不存在") {
+		t.Fatalf("bad cwd error = %v", err)
+	}
+
+	key, err := mgr.Start(cwd, fields)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if key != "minimax-code:acp-fake-1" {
+		t.Fatalf("session key = %q", key)
+	}
+	sess, ok := st.GetSession(key)
+	if !ok || !sess.ACPManaged || sess.Status != model.StatusIdle || sess.CWD != cwd {
+		t.Fatalf("session after start = %+v ok=%v", sess, ok)
+	}
+	status := mgr.Status(fields)
+	if !status.Available || !status.Running || status.Sessions != 1 || status.Error != "" {
+		t.Fatalf("status = %+v", status)
+	}
+
+	// A second Start reuses the process and creates another session.
+	key2, err := mgr.Start(cwd, fields)
+	if err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	if key2 != "minimax-code:acp-fake-2" {
+		t.Fatalf("second key = %q", key2)
+	}
+	if status := mgr.Status(fields); status.Sessions != 2 {
+		t.Fatalf("sessions after second start = %d", status.Sessions)
+	}
+
+	msg := st.AddMessage(model.Message{Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1", Text: "执行一下"})
+	if err := mgr.SendPrompt(key, msg.ID, msg.Text); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+
+	var approval model.Approval
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := st.Snapshot(nil, model.ACPStatus{})
+		if len(snap.Approvals) > 0 {
+			approval = snap.Approvals[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if approval.ID == "" {
+		t.Fatal("ACP permission request never appeared")
+	}
+	if !approval.Resolvable || approval.ToolName != "bash" || approval.RequestID != "tc-1" || len(approval.Options) != 2 {
+		t.Fatalf("approval = %+v", approval)
+	}
+	if approval.Description != "运行命令" || !strings.Contains(string(approval.ToolInput), "echo hi") {
+		t.Fatalf("approval details = %+v", approval)
+	}
+	if sess, _ := st.GetSession(key); sess.Status != model.StatusWaitingApproval {
+		t.Fatalf("status while waiting = %q", sess.Status)
+	}
+
+	if _, err := st.ResolveApproval(approval.ID, "allow-once", ""); err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	var finalSess model.Session
+	var finalMsg model.Message
+	for time.Now().Before(deadline) {
+		snap := st.Snapshot(nil, model.ACPStatus{})
+		finalSess, _ = st.GetSession(key)
+		finalMsg = snap.Messages[len(snap.Messages)-1]
+		if finalSess.Status == model.StatusIdle && strings.Contains(finalSess.LastMessage, "审批通过") &&
+			finalMsg.Status == "delivered" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if finalSess.Status != model.StatusIdle || finalSess.CurrentTool != "" {
+		t.Fatalf("final session = %+v", finalSess)
+	}
+	if !strings.Contains(finalSess.LastMessage, "你好，来自模拟 ACP") || !strings.Contains(finalSess.LastMessage, "审批通过") {
+		t.Fatalf("last message = %q", finalSess.LastMessage)
+	}
+	if finalMsg.Status != "delivered" || finalMsg.Delivery != "acp:prompt" {
+		t.Fatalf("final message = %+v", finalMsg)
+	}
+
+	mgr.Stop()
+	if status := mgr.Status(fields); status.Running || status.Sessions != 0 {
+		t.Fatalf("status after stop = %+v", status)
+	}
+	sess, _ = st.GetSession(key)
+	if sess.Status != model.StatusIdle || sess.LastMessage != "ACP 会话已停止" {
+		t.Fatalf("session after stop = %+v", sess)
+	}
+	if err := mgr.SendPrompt(key, "msg-x", "hi"); err == nil {
+		t.Fatal("SendPrompt after stop should fail")
+	}
+}

@@ -1,0 +1,191 @@
+package model
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// Status is the coarse state shown for a session.
+type Status string
+
+const (
+	StatusIdle            Status = "idle"
+	StatusWorking         Status = "working"
+	StatusWaitingApproval Status = "waiting_approval"
+	StatusError           Status = "error"
+	StatusDone            Status = "done"
+)
+
+// Session is one agent conversation tracked by the daemon.
+type Session struct {
+	Key       string `json:"key"`
+	Agent     string `json:"agent"`
+	SessionID string `json:"sessionId"`
+	Title     string `json:"title,omitempty"`
+	// AppTitle is the conversation title shown in the agent's own app. It is
+	// never derived from prompt text, so surfaces that must not reveal
+	// conversation content can show it instead of Title.
+	AppTitle     string `json:"appTitle,omitempty"`
+	CWD          string `json:"cwd,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Status       Status `json:"status"`
+	CurrentTool  string `json:"currentTool,omitempty"`
+	LastMessage  string `json:"lastMessage,omitempty"`
+	LastEvent    string `json:"lastEvent,omitempty"`
+	LastEventAt  int64  `json:"lastEventAt"`
+	Source       string `json:"source,omitempty"`
+	ACPManaged   bool   `json:"acpManaged,omitempty"`
+	UpdatedAt    int64  `json:"updatedAt"`
+	ExternalWait bool   `json:"externalWait,omitempty"`
+	// HookPIDs are the ancestor process ids of the process that last ran this
+	// session's hooks. They are kept in memory only and used to match MCP
+	// callers that do not name their session.
+	HookPIDs []int `json:"hookPids,omitempty"`
+	// Internal marks agent-internal background threads (for example the Codex
+	// desktop app's "suggested next user message" generator). They stay in the
+	// store for status tracking and pruning but are hidden from session lists.
+	Internal bool `json:"internal,omitempty"`
+}
+
+const codexAppGeneratedMarker = "this is an app-generated request"
+
+func hasFoldPrefix(s, prefix string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < len(prefix) {
+		return false
+	}
+	return strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// IsCodexAppGeneratedPrompt reports whether a Codex hook prompt came from the
+// desktop app itself (for example the suggested-next-message generator)
+// rather than from the user.
+func IsCodexAppGeneratedPrompt(agent, prompt string) bool {
+	return agent == "codex" && hasFoldPrefix(prompt, codexAppGeneratedMarker)
+}
+
+// IsInternal reports whether the session is an agent-internal background
+// thread that should not appear in session lists or be reachable over MCP.
+func (s Session) IsInternal() bool {
+	if s.Internal {
+		return true
+	}
+	if s.Agent != "codex" {
+		return false
+	}
+	return hasFoldPrefix(s.Title, codexAppGeneratedMarker) || hasFoldPrefix(s.LastMessage, codexAppGeneratedMarker)
+}
+
+// ApprovalOption is one selectable answer for an approval or question.
+type ApprovalOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind,omitempty"`
+}
+
+// Approval is a pending permission request or questionnaire prompt.
+type Approval struct {
+	ID          string           `json:"id"`
+	Agent       string           `json:"agent"`
+	SessionKey  string           `json:"sessionKey"`
+	SessionID   string           `json:"sessionId"`
+	RequestID   string           `json:"requestId,omitempty"`
+	ToolName    string           `json:"toolName,omitempty"`
+	ToolInput   json.RawMessage  `json:"toolInput,omitempty"`
+	Description string           `json:"description,omitempty"`
+	Options     []ApprovalOption `json:"options,omitempty"`
+	Resolvable  bool             `json:"resolvable"`
+	Status      string           `json:"status"` // pending | allowed | denied | cancelled | expired
+	Decision    string           `json:"decision,omitempty"`
+	Message     string           `json:"message,omitempty"`
+	CreatedAt   int64            `json:"createdAt"`
+	ResolvedAt  int64            `json:"resolvedAt,omitempty"`
+}
+
+// Message is a user/agent message queued for delivery to a session.
+type Message struct {
+	ID          string `json:"id"`
+	Agent       string `json:"agent"`
+	SessionKey  string `json:"sessionKey"`
+	SessionID   string `json:"sessionId,omitempty"`
+	From        string `json:"from"`
+	Text        string `json:"text"`
+	Status      string `json:"status"` // queued | delivering | delivered | failed
+	Delivery    string `json:"delivery,omitempty"`
+	Error       string `json:"error,omitempty"`
+	CreatedAt   int64  `json:"createdAt"`
+	DeliveredAt int64  `json:"deliveredAt,omitempty"`
+}
+
+// HookEvent is the normalized hook input used by the store.
+type HookEvent struct {
+	Agent       string
+	Name        string
+	SessionID   string
+	TurnID      string
+	CWD         string
+	Model       string
+	Prompt      string
+	ToolName    string
+	ToolInput   json.RawMessage
+	ToolUseID   string
+	LastMessage string
+	Source      string
+	// ProcessChain is the ancestor chain of the hook process, nearest first.
+	ProcessChain []int
+	Raw          map[string]any
+}
+
+// ClientInfo describes a supported agent integration.
+type ClientInfo struct {
+	Agent          string   `json:"agent"`
+	DisplayName    string   `json:"displayName"`
+	Installed      bool     `json:"installed"`
+	HooksInstalled bool     `json:"hooksInstalled"`
+	ConfigPath     string   `json:"configPath"`
+	Note           string   `json:"note,omitempty"`
+	Events         []string `json:"events,omitempty"`
+	SupportsHook   bool     `json:"supportsHook"`
+	SupportsBlock  bool     `json:"supportsBlock"`
+}
+
+// ACPStatus reports the MiniMax Code ACP bridge state.
+type ACPStatus struct {
+	Available bool   `json:"available"`
+	Running   bool   `json:"running"`
+	Command   string `json:"command,omitempty"`
+	Sessions  int    `json:"sessions"`
+	Error     string `json:"error,omitempty"`
+	Hint      string `json:"hint,omitempty"`
+}
+
+// DaemonInfo is written to daemon.json for hook shims.
+type DaemonInfo struct {
+	PID       int    `json:"pid"`
+	Port      int    `json:"port"`
+	Token     string `json:"token"`
+	URL       string `json:"url"`
+	StartedAt int64  `json:"startedAt"`
+}
+
+// Snapshot is the complete view returned to the web UI.
+type Snapshot struct {
+	Now           int64           `json:"now"`
+	Sessions      []Session       `json:"sessions"`
+	Approvals     []Approval      `json:"approvals"`
+	Messages      []Message       `json:"messages"`
+	AgentMessages []AgentMessage  `json:"agentMessages"`
+	Timeline      []TimelineEvent `json:"timeline"`
+	Clients       []ClientInfo    `json:"clients"`
+	ACP           ACPStatus       `json:"acp"`
+}
+
+// Truncate shortens text for compact previews.
+func Truncate(s string, max int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r", ""))
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}

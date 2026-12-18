@@ -1,0 +1,88 @@
+package server
+
+import (
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"orbit/internal/hooks"
+	"orbit/internal/model"
+)
+
+const maxHookBody = 8 << 20
+
+func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
+	agent := r.PathValue("agent")
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHookBody))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "cannot read hook body")
+		return
+	}
+	ev, err := hooks.ParseInput(agent, body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ev.ProcessChain = parsePIDList(r.Header.Get("X-Orbit-Process-Chain"))
+	// ACP-managed MiniMax Code sessions receive their events over ACP; the same
+	// runtime also fires user hooks, so ignore those duplicates here.
+	if agent == "minimax-code" && ev.SessionID != "" && s.Store.IsACPManaged(agent, ev.SessionID) {
+		writeRawJSON(w, hooks.EmptyResponse())
+		return
+	}
+	sessionKey, approvalID := s.Store.ApplyHookEvent(ev)
+
+	switch ev.Name {
+	case "PermissionRequest":
+		if approvalID != "" {
+			if approval, ok := s.Store.GetApproval(approvalID); ok && approval.Resolvable {
+				decision, resolved := s.Store.WaitApproval(r.Context(), approvalID, 30*time.Minute)
+				if !resolved {
+					writeRawJSON(w, hooks.EmptyResponse())
+					return
+				}
+				writeRawJSON(w, hooks.PermissionResponse(agent, decision, ""))
+				return
+			}
+		}
+		// MiniMax Code hooks have a 1-10 second limit; human approval stays in MCode.
+		writeRawJSON(w, hooks.EmptyResponse())
+	case "Stop", "SubagentStop":
+		if msg, ok := s.Store.ClaimMessage(agent, sessionKey); ok {
+			s.Store.MarkMessage(msg.ID, "delivered", "hook:stop", "")
+			s.Store.UpdateSession(sessionKey, func(sess *model.Session) {
+				sess.Status = model.StatusWorking
+				sess.LastMessage = "已注入消息: " + msg.Text
+			})
+			writeRawJSON(w, hooks.StopContinuationResponse(msg.Text))
+			return
+		}
+		writeRawJSON(w, hooks.EmptyResponse())
+	default:
+		writeRawJSON(w, hooks.EmptyResponse())
+	}
+}
+
+func writeRawJSON(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+func parsePIDList(raw string) []int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		pid, err := strconv.Atoi(strings.TrimSpace(p))
+		if err == nil && pid > 0 {
+			out = append(out, pid)
+		}
+	}
+	return out
+}

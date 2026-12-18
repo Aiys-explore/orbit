@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit</title>
+<link rel="icon" type="image/png" href="/brand-icon.png?v=2">
+<link rel="icon" href="/favicon.ico?v=2" sizes="any">
+<script>
+(function () {
+  try {
+    var choice = localStorage.getItem('orbit.theme') || 'system';
+    var resolved = choice;
+    if (choice === 'system') {
+      resolved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+    }
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themeChoice = choice;
+  } catch (err) { /* keep default dark */ }
+})();
+</script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="ambient" aria-hidden="true">
+  <div class="aurora a1"></div>
+  <div class="aurora a2"></div>
+  <div class="aurora a3"></div>
+  <div class="gridlines"></div>
+  <div class="vignette"></div>
+</div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo-wrap" aria-hidden="true">
+      <svg class="logo" viewBox="0 0 64 64" focusable="false" aria-hidden="true">
+        <defs>
+          <linearGradient id="orbit-logo-grad" gradientUnits="userSpaceOnUse" x1="8" y1="32" x2="56" y2="32">
+            <stop offset="0" class="logo-stop-0"/>
+            <stop offset="0.38" class="logo-stop-1"/>
+            <stop offset="0.68" class="logo-stop-2"/>
+            <stop offset="1" class="logo-stop-3"/>
+          </linearGradient>
+        </defs>
+        <path d="M54.64 30.82 A26 14 -24 1 1 48.02 15.96" fill="none" stroke="url(#orbit-logo-grad)" stroke-width="3.8" stroke-linecap="round"/>
+        <path d="M18 32 L22.8 32 L26 37.4 L29.8 24.6 L34.2 40 L38.2 24 L41.8 32 L46 32" fill="none" stroke="url(#orbit-logo-grad)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="55.75" cy="21.42" r="4.8" fill="url(#orbit-logo-grad)"/>
+      </svg>
+    </span>
+    <div class="brand-text">
+      <h1>Orbit</h1>
+      <p class="subtitle">本地会话、审批与消息流转</p>
+    </div>
+  </div>
+  <nav class="view-nav" id="view-nav" aria-label="界面切换">
+    <span class="nav-glider" id="nav-glider" aria-hidden="true"></span>
+    <button class="nav-tab is-active" type="button" data-view="workbench">工作台<span class="nav-badge" id="nav-approvals"></span></button>
+    <button class="nav-tab" type="button" data-view="roadmap">路线图</button>
+    <button class="nav-tab" type="button" data-view="setup">接入与设置</button>
+  </nav>
+  <div class="topbar-right">
+    <div class="theme-picker" id="theme-picker">
+      <button class="theme-btn" id="theme-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="切换外观主题">
+        <span class="theme-swatch" id="theme-btn-swatch" data-theme-swatch="system" aria-hidden="true"></span>
+        <span class="theme-btn-label" id="theme-btn-label">跟随系统</span>
+        <svg class="theme-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+      </button>
+      <div class="theme-pop hidden" id="theme-pop" role="menu" aria-label="外观主题">
+        <button class="theme-option" type="button" role="menuitemradio" data-theme-choice="system">
+          <span class="theme-swatch" data-theme-swatch="system" aria-hidden="true"></span>
+          <span class="theme-option-text"><strong>跟随系统</strong><small>随系统亮暗自动切换</small></span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </button>
+        <button class="theme-option" type="button" role="menuitemradio" data-theme-choice="dark">
+          <span class="theme-swatch" data-theme-swatch="dark" aria-hidden="true"></span>
+          <span class="theme-option-text"><strong>暗夜</strong><small>深色霓虹面板</small></span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </button>
+        <button class="theme-option" type="button" role="menuitemradio" data-theme-choice="light">
+          <span class="theme-swatch" data-theme-swatch="light" aria-hidden="true"></span>
+          <span class="theme-option-text"><strong>日光</strong><small>明亮清爽的白天界面</small></span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </button>
+        <button class="theme-option" type="button" role="menuitemradio" data-theme-choice="warm">
+          <span class="theme-swatch" data-theme-swatch="warm" aria-hidden="true"></span>
+          <span class="theme-option-text"><strong>暖纸</strong><small>柔和的米色纸感</small></span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </button>
+      </div>
+    </div>
+    <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">连接中…</span></div>
+  </div>
+</header>
+
+<main>
+  <div id="gate" class="gate hidden">
+    <div class="gate-card card">
+      <div class="gate-bot" id="gate-bot"></div>
+      <strong class="gate-title">需要访问令牌</strong>
+      <p class="meta-line">请从托盘菜单重新打开面板，或粘贴面板地址中的 token。</p>
+      <div class="gate-row">
+        <input id="token-input" type="password" placeholder="访问令牌" autocomplete="off" aria-label="访问令牌">
+        <button id="token-btn" class="btn primary" type="button">连接</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dashboard" class="dashboard hidden">
+    <div class="view is-active" id="view-workbench">
+      <section id="approvals" aria-label="待审批">
+        <div class="section-head">
+          <h2>待审批</h2>
+          <span class="count" id="count-approvals">0 项</span>
+          <span class="desc">需要你决定的工具调用</span>
+        </div>
+        <div id="approvals-list" class="stack"></div>
+      </section>
+
+      <div class="workspace" id="workspace">
+        <section id="sessions" class="sessions-pane" aria-label="会话">
+          <div class="section-head">
+            <h2>会话</h2>
+            <span class="count" id="count-sessions">0 个</span>
+            <span class="desc">默认只显示标题 · 点击展开详情</span>
+          </div>
+          <div id="sessions-list" class="session-groups"></div>
+        </section>
+        <aside id="detail-pane" class="detail-pane" aria-label="会话详情">
+          <div id="detail-empty" class="detail-empty">
+            <div class="detail-orb" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="core"></span></div>
+            <strong>选择一个会话</strong>
+            <p>点击左侧任意会话，在这里展开文件夹、模型、会话 ID、最近消息与回复框。</p>
+            <ul class="detail-peek">
+              <li><span class="dot"></span>会话默认只显示标题与状态</li>
+              <li><span class="dot"></span>与其他会话的引用和回复在详情底部</li>
+            </ul>
+          </div>
+          <div id="detail-body" class="detail-body hidden"></div>
+        </aside>
+      </div>
+
+      <section id="messages" aria-label="消息流转">
+        <div class="section-head">
+          <h2>消息流转</h2>
+          <span class="count" id="count-flows">0 条</span>
+          <span class="desc">会话之间的引用与回复 · 点击节点跳到对应会话</span>
+        </div>
+        <div class="flow-legend" aria-hidden="true">
+          <span class="legend-item"><i class="legend-line is-flying"></i>发送中</span>
+          <span class="legend-item"><i class="legend-line"></i>已送达</span>
+          <span class="legend-item"><i class="legend-dot is-ask"></i>待回复</span>
+          <span class="legend-item"><i class="legend-dot is-reply"></i>已回复</span>
+        </div>
+        <div id="flow-list" class="flow-list"></div>
+      </section>
+    </div>
+
+    <div class="view" id="view-roadmap">
+      <section id="roadmap" aria-label="路线图">
+        <div class="section-head">
+          <h2>路线图</h2>
+          <span class="count" id="count-roadmap">0 条泳道</span>
+          <span class="desc">每个会话一条泳道 · hooks 事件、审批与 Agent 消息的时间轴 · 每会话保留最近 60 条</span>
+        </div>
+        <div class="roadmap-card" id="roadmap-card">
+          <div class="roadmap-toolbar">
+            <div class="roadmap-ranges" id="roadmap-ranges" role="group" aria-label="时间范围">
+              <button class="roadmap-range is-active" type="button" data-range="auto" aria-pressed="true">自动</button>
+              <button class="roadmap-range" type="button" data-range="30m" aria-pressed="false">30 分钟</button>
+              <button class="roadmap-range" type="button" data-range="2h" aria-pressed="false">2 小时</button>
+              <button class="roadmap-range" type="button" data-range="24h" aria-pressed="false">24 小时</button>
+              <button class="roadmap-range" type="button" data-range="all" aria-pressed="false">全部</button>
+            </div>
+            <span class="roadmap-range-note" id="roadmap-range-note"></span>
+            <div class="roadmap-legend" aria-hidden="true">
+              <span class="legend-item"><i class="rm-key rm-key-work"></i>工作中</span>
+              <span class="legend-item"><i class="rm-key rm-key-wait"></i>等待审批</span>
+              <span class="legend-item"><i class="rm-key rm-key-dot rm-key-tool"></i>工具</span>
+              <span class="legend-item"><i class="rm-key rm-key-dot rm-key-done"></i>完成</span>
+              <span class="legend-item"><i class="rm-key rm-key-dot rm-key-sub"></i>子任务</span>
+              <span class="legend-item"><i class="rm-key rm-key-msg"></i>消息</span>
+            </div>
+          </div>
+          <div class="roadmap-scroll" id="roadmap-scroll">
+            <div class="roadmap-body" id="roadmap-body"></div>
+          </div>
+          <div class="roadmap-detail" id="roadmap-detail"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="view" id="view-setup">
+      <section id="agents" aria-label="Agent 接入">
+        <div class="section-head">
+          <h2>Agent 接入</h2>
+          <span class="count" id="count-agents">0 个已接入</span>
+          <span class="desc">只增删本应用的 hooks 配置，不影响其他设置</span>
+        </div>
+        <div id="agents-list" class="grid"></div>
+      </section>
+      <section id="acp" aria-label="MiniMax Code ACP 托管会话">
+        <div class="section-head">
+          <h2>MiniMax Code · ACP 托管会话</h2>
+          <span class="desc">由 Orbit 自己启动并托管会话，可在面板中直接审批与回复</span>
+        </div>
+        <article class="card acp-card" id="acp-card">
+          <div class="card-head">
+            <span class="bot-slot" id="acp-bot"></span>
+            <strong class="title">托管会话</strong>
+            <span class="pill error" id="acp-cmd-pill">未找到命令</span>
+            <span class="pill" id="acp-run-pill">未运行</span>
+            <span class="pill accent hidden" id="acp-sessions-pill"></span>
+          </div>
+          <div class="acp-explain">
+            <p><strong>ACP</strong> 是 <strong>Agent Client Protocol</strong>（Agent 客户端协议）：外部客户端可以按这套协议启动并驱动一个代码 Agent，接管它的对话和工具调用审批。</p>
+            <p>Orbit 作为客户端运行 <code>mcode acp</code> 后，新会话就由 Orbit 托管，消息和审批都会直接出现在本面板里。</p>
+            <p class="acp-vs">和上面的「安装 hooks」不冲突：<strong>hooks</strong> 是旁观你在 MiniMax Code 应用里已有的会话；<strong>ACP 托管</strong>是让 Orbit 自己新开一个会话。平时在 MiniMax Code 应用里聊天，不需要启动这里。</p>
+          </div>
+          <div class="meta mono" id="acp-command"></div>
+          <div class="notice error hidden" id="acp-error"></div>
+          <div class="notice info hidden" id="acp-hint"></div>
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">工作目录</span>
+              <input id="acp-cwd" type="text" placeholder="留空则使用用户主目录" aria-label="工作目录" autocomplete="off">
+            </label>
+            <label class="field">
+              <span class="field-label">启动命令</span>
+              <input id="acp-command-input" type="text" placeholder="默认：mcode acp" aria-label="ACP 启动命令" autocomplete="off">
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn primary" id="acp-start" type="button">启动托管会话</button>
+            <button class="btn danger" id="acp-stop" type="button" disabled>停止托管进程</button>
+          </div>
+        </article>
+      </section>
+    </div>
+  </div>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/bot.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

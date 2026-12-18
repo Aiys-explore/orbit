@@ -1,0 +1,14 @@
+# Local build outputs (build to ./orbit.exe from ./cmd/orbit)
+*.exe
+*.exe~*
+*.test
+*.out
+*.log
+*.tmp
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+/.idea/
+/.vscode/

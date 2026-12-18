@@ -1,0 +1,182 @@
+package server
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"os"
+	"strings"
+
+	"orbit/internal/acp"
+	"orbit/internal/agentlogo"
+	"orbit/internal/brand"
+	"orbit/internal/config"
+	"orbit/internal/hooks"
+	"orbit/internal/model"
+	"orbit/internal/openapp"
+	"orbit/internal/store"
+	"orbit/internal/web"
+)
+
+// Server exposes the local HTTP API and web UI.
+type Server struct {
+	Store     *store.Store
+	Token     string
+	Exe       string
+	ACP       *acp.Manager
+	Version   string
+	OpenURL   func(string) error
+	FocusApp  func(string) openapp.FocusResult
+	OpenPanel func()
+	mux       *http.ServeMux
+	titles    externalTitleCache
+}
+
+// New builds the HTTP handler.
+func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Server {
+	s := &Server{
+		Store:    st,
+		Token:    token,
+		Exe:      exe,
+		ACP:      acpMgr,
+		Version:  version,
+		OpenURL:  openapp.OpenURL,
+		FocusApp: openapp.FocusAgent,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", s.handleIndex)
+	mux.HandleFunc("GET /app.js", s.handleAsset("app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /bot.js", s.handleAsset("bot.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /style.css", s.handleAsset("style.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /logo/{agent}", s.handleLogo)
+	mux.HandleFunc("GET /brand-icon.png", s.handleBrandIcon)
+	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/state", s.auth(s.handleState))
+	mux.HandleFunc("GET /api/events", s.auth(s.handleEvents))
+	mux.HandleFunc("POST /api/hooks/{agent}", s.auth(s.handleHook))
+	mux.HandleFunc("POST /api/approvals/{id}/resolve", s.auth(s.handleResolveApproval))
+	mux.HandleFunc("POST /api/messages", s.auth(s.handleMessage))
+	mux.HandleFunc("POST /api/sessions/open", s.auth(s.handleOpenSession))
+	mux.HandleFunc("POST /api/panel/open", s.auth(s.handlePanelOpen))
+	mux.HandleFunc("POST /api/agent-tools/{name}", s.auth(s.handleAgentTool))
+	mux.HandleFunc("POST /api/clients/{agent}/install", s.auth(s.handleInstall))
+	mux.HandleFunc("POST /api/clients/{agent}/uninstall", s.auth(s.handleUninstall))
+	mux.HandleFunc("POST /api/acp/start", s.auth(s.handleACPStart))
+	mux.HandleFunc("POST /api/acp/stop", s.auth(s.handleACPStop))
+	mux.HandleFunc("GET /api/settings", s.auth(s.handleGetSettings))
+	mux.HandleFunc("POST /api/settings", s.auth(s.handleSaveSettings))
+	s.mux = mux
+	return s
+}
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorized(r) {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	token := r.Header.Get("X-Orbit-Token")
+	if token == "" {
+		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+			token = strings.TrimPrefix(auth, "Bearer ")
+		}
+	}
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	if token == "" || s.Token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.Token)) == 1
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	s.serveAsset(w, r, "index.html", "text/html; charset=utf-8")
+}
+
+func (s *Server) handleAsset(name, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.serveAsset(w, r, name, contentType)
+	}
+}
+
+func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
+	data, ok := agentlogo.PNG(r.PathValue("agent"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleBrandIcon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(brand.PNG())
+}
+
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(brand.ICO())
+}
+
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	data, err := fs.ReadFile(web.Assets(), name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"version": s.Version,
+		"pid":     os.Getpid(),
+	})
+}
+
+func (s *Server) snapshot() model.Snapshot {
+	settings := config.LoadSettings()
+	clients := hooks.AllStatus(s.Exe)
+	acpStatus := s.ACP.Status(settings.ACPCommand)
+	snap := s.Store.Snapshot(clients, acpStatus)
+	s.ApplyTitles(snap.Sessions)
+	return snap
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.snapshot())
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}

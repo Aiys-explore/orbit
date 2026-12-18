@@ -1,0 +1,472 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"orbit/internal/acp"
+	"orbit/internal/config"
+	"orbit/internal/hookcmd"
+	"orbit/internal/hooks"
+	"orbit/internal/hud"
+	"orbit/internal/mcp"
+	"orbit/internal/mcpconfig"
+	"orbit/internal/model"
+	"orbit/internal/server"
+	"orbit/internal/store"
+	"orbit/internal/tray"
+	"orbit/internal/webview2"
+)
+
+const version = "0.1.0"
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		return serve(nil)
+	}
+	switch args[0] {
+	case "serve":
+		return serve(args[1:])
+	case "hook":
+		return hookCommand(args[1:])
+	case "mcp", "--mcp":
+		return mcpCommand(args[1:])
+	case "install":
+		return installCommand(args[1:], false)
+	case "uninstall":
+		return installCommand(args[1:], true)
+	case "status":
+		return statusCommand()
+	case "version", "--version", "-v":
+		fmt.Println("orbit " + version)
+		return 0
+	case "help", "--help", "-h":
+		usage()
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "未知命令: %s\n\n", args[0])
+		usage()
+		return 2
+	}
+}
+
+func usage() {
+	fmt.Println(`Orbit - 本地 Agent 会话、审批与回复面板（含悬浮灵动岛 HUD）
+
+用法:
+  orbit [serve] [--no-hud] [--no-tray] [--no-browser] [--port N]
+  orbit hook --agent <claude|codex|zcode|minimax-code|deepseek>
+  orbit mcp [--client=<agent>]
+  orbit install [--agent <agent>]
+  orbit uninstall [--agent <agent>]
+  orbit status
+  orbit version`)
+}
+
+func mcpCommand(args []string) int {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	client := fs.String("client", "", "agent client id")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(os.Stderr, "mcp 参数无效:", err)
+		return 2
+	}
+	return mcp.Run(mcp.Options{Client: strings.TrimSpace(*client), Version: version})
+}
+
+func hookCommand(args []string) int {
+	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	agent := fs.String("agent", "", "agent id")
+	if err := fs.Parse(args); err != nil {
+		fmt.Print("{}")
+		return 0
+	}
+	agentID := strings.TrimSpace(*agent)
+	if agentID == "" {
+		fmt.Print("{}")
+		return 0
+	}
+	return hookcmd.Run(agentID)
+}
+
+func executablePath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return exe, nil
+}
+
+func installCommand(args []string, uninstall bool) int {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	agent := fs.String("agent", "", "agent id")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	exe, err := executablePath()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法获取程序路径:", err)
+		return 1
+	}
+	var targets []string
+	if v := strings.TrimSpace(*agent); v != "" {
+		targets = []string{v}
+	} else {
+		targets = hooks.SupportedAgents
+	}
+	failed := 0
+	for _, a := range targets {
+		if uninstall {
+			path, err := hooks.Uninstall(a)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", hooks.DisplayName(a), err)
+				failed++
+			} else {
+				fmt.Printf("✓ %s: 已移除 hooks (%s)\n", hooks.DisplayName(a), path)
+			}
+			if mcpconfig.Supported(a) {
+				mpath, removed, merr := mcpconfig.Uninstall(a, exe)
+				if merr != nil {
+					fmt.Fprintf(os.Stderr, "✗ %s MCP: %v\n", hooks.DisplayName(a), merr)
+					failed++
+				} else if removed {
+					fmt.Printf("✓ %s: 已移除 MCP 配置 (%s)\n", hooks.DisplayName(a), mpath)
+				}
+			}
+			continue
+		}
+		path, err := hooks.Install(a, exe)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "✗ %s: %v\n", hooks.DisplayName(a), err)
+			failed++
+		} else {
+			fmt.Printf("✓ %s: hooks 已安装 (%s)\n", hooks.DisplayName(a), path)
+		}
+		if mcpconfig.Supported(a) {
+			mpath, merr := mcpconfig.Install(a, exe)
+			if merr != nil {
+				fmt.Fprintf(os.Stderr, "✗ %s MCP: %v\n", hooks.DisplayName(a), merr)
+				failed++
+			} else {
+				fmt.Printf("✓ %s: 跨 Agent MCP 已安装 (%s)\n", hooks.DisplayName(a), mpath)
+			}
+		}
+	}
+	if failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+func statusCommand() int {
+	exe, _ := executablePath()
+	list := hooks.AllStatus(exe)
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
+}
+
+func probeExistingDaemon() *model.DaemonInfo {
+	info, err := config.ReadDaemonInfo()
+	if err != nil || info.URL == "" {
+		return nil
+	}
+	client := &http.Client{Timeout: 700 * time.Millisecond}
+	resp, err := client.Get(info.URL + "/api/health")
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var health struct {
+		OK bool `json:"ok"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&health) != nil || !health.OK {
+		return nil
+	}
+	return &info
+}
+
+func serve(args []string) int {
+	hud.EnableDPIAwareness()
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	noHUD := fs.Bool("no-hud", false, "不显示悬浮灵动岛 HUD")
+	noTray := fs.Bool("no-tray", false, "不显示托盘图标")
+	noBrowser := fs.Bool("no-browser", false, "启动时不打开面板窗口")
+	port := fs.Int("port", 0, "监听端口（默认随机）")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if os.Getenv("ORBIT_NO_HUD") == "1" {
+		*noHUD = true
+	}
+	if os.Getenv("ORBIT_NO_TRAY") == "1" {
+		*noTray = true
+	}
+	if os.Getenv("ORBIT_NO_BROWSER") == "1" {
+		*noBrowser = true
+	}
+	if _, err := config.EnsureDataDir(); err != nil {
+		fmt.Fprintln(os.Stderr, "无法创建数据目录:", err)
+		return 1
+	}
+	if existing := probeExistingDaemon(); existing != nil {
+		panelURL := existing.URL + "/?token=" + existing.Token
+		fmt.Printf("Orbit 已在运行: %s (PID %d)\n", existing.URL, existing.PID)
+		if !*noBrowser {
+			if err := requestPanelOpen(existing); err != nil {
+				// Older daemons have no panel endpoint; keep the previous
+				// external-window fallback so this short-lived process does
+				// not own the window.
+				if err := startPanel(panelURL); err != nil {
+					_ = startBrowser(panelURL)
+				}
+			}
+		}
+		return 0
+	}
+	exe, err := executablePath()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法获取程序路径:", err)
+		return 1
+	}
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "监听失败:", err)
+		return 1
+	}
+	actualPort := listener.Addr().(*net.TCPAddr).Port
+	token := config.Token()
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", actualPort)
+	panelURL := baseURL + "/?token=" + token
+
+	st := store.New(config.StateFile())
+	if n := st.PruneInactiveSessions(time.Now().UnixMilli(), store.SessionRetentionMs); n > 0 {
+		fmt.Printf("已清理 %d 个超过 30 天的非活跃会话\n", n)
+	}
+	acpMgr := acp.NewManager(st)
+	handler := server.New(st, token, exe, version, acpMgr)
+	panelHost = webview2.New(config.DataDir(), panelEdgeFlags)
+	handler.OpenPanel = func() { go openPanel(panelURL) }
+	httpSrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+
+	info := model.DaemonInfo{
+		PID:       os.Getpid(),
+		Port:      actualPort,
+		Token:     token,
+		URL:       baseURL,
+		StartedAt: time.Now().UnixMilli(),
+	}
+	if err := config.WriteDaemonInfo(info); err != nil {
+		fmt.Fprintln(os.Stderr, "写入 daemon.json 失败:", err)
+		_ = listener.Close()
+		return 1
+	}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.Serve(listener) }()
+
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, cancel := context.WithCancel(signalCtx)
+	defer cancel()
+
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				st.PruneInactiveSessions(time.Now().UnixMilli(), store.SessionRetentionMs)
+			}
+		}
+	}()
+
+	fmt.Printf("Orbit 面板: %s\n", panelURL)
+	fmt.Printf("数据目录: %s\n", config.DataDir())
+
+	hudDone := make(chan struct{})
+	hudStarted := false
+	if !*noHUD {
+		hudStarted = true
+		// Keep the agent-app title cache warm off the HUD thread; the HUD
+		// snapshot callback only reads the cached maps.
+		go func() {
+			handler.RefreshTitles()
+			ticker := time.NewTicker(server.TitleRefreshInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					handler.RefreshTitles()
+				}
+			}
+		}()
+		hudOpts := hud.Options{
+			Snapshot: func() model.Snapshot {
+				snap := st.Snapshot(nil, model.ACPStatus{})
+				handler.ApplyCachedTitles(snap.Sessions)
+				return snap
+			},
+			Resolve: func(id, decision string) error {
+				_, err := st.ResolveApproval(id, decision, "")
+				return err
+			},
+			OpenPanel:  func() { go openPanel(panelURL) },
+			OnQuit:     cancel,
+			ConfigPath: filepath.Join(config.DataDir(), "hud.json"),
+		}
+		go func() {
+			defer close(hudDone)
+			if err := hud.Run(hudOpts); err != nil {
+				fmt.Fprintln(os.Stderr, "悬浮 HUD 不可用，继续在后台运行:", err)
+			}
+		}()
+	}
+
+	trayDone := make(chan struct{})
+	trayStarted := false
+	if !*noTray {
+		trayStarted = true
+		go func() {
+			defer close(trayDone)
+			runErr := tray.Run(tray.Options{
+				Tooltip: "Orbit · 点击打开面板",
+				OnOpen:  func() { go openPanel(panelURL) },
+				OnExit:  cancel,
+			})
+			if runErr != nil {
+				fmt.Fprintln(os.Stderr, "托盘不可用，继续在后台运行:", runErr)
+			}
+		}()
+	}
+	if !*noBrowser {
+		go openPanel(panelURL)
+	}
+
+	select {
+	case <-ctx.Done():
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintln(os.Stderr, "服务异常退出:", err)
+		}
+		cancel()
+	}
+
+	if panelHost != nil {
+		panelHost.Close()
+	}
+	if trayStarted {
+		tray.Quit()
+	}
+	if hudStarted {
+		hud.Quit()
+	}
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer shutdownCancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
+	_ = httpSrv.Close()
+	acpMgr.Stop()
+	if trayStarted {
+		select {
+		case <-trayDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if hudStarted {
+		select {
+		case <-hudDone:
+		case <-time.After(700 * time.Millisecond):
+		}
+	}
+	config.RemoveDaemonInfo(actualPort)
+	return 0
+}
+
+var panelHost *webview2.Host
+
+// requestPanelOpen asks the already-running daemon to show or focus its
+// WebView2 panel window.
+func requestPanelOpen(info *model.DaemonInfo) error {
+	if info == nil || info.URL == "" {
+		return errors.New("daemon 地址为空")
+	}
+	req, err := http.NewRequest(http.MethodPost, info.URL+"/api/panel/open", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Orbit-Token", info.Token)
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("打开面板失败: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// openPanel shows the web panel in the in-process WebView2 window; if the
+// runtime or platform is unavailable it falls back to the Edge app window and
+// then to the default browser.
+func openPanel(rawURL string) {
+	engine := strings.ToLower(strings.TrimSpace(os.Getenv("ORBIT_PANEL_ENGINE")))
+	if (engine == "" || engine == "webview2") && panelHost != nil {
+		if err := panelHost.Open(rawURL); err == nil {
+			return
+		}
+	}
+	if engine != "browser" {
+		if err := startPanel(rawURL); err == nil {
+			return
+		}
+	}
+	if err := startBrowser(rawURL); err != nil {
+		fmt.Fprintln(os.Stderr, "无法自动打开面板，请手动访问:", rawURL)
+	}
+}
+
+func startBrowser(rawURL string) error {
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL).Start()
+	case "darwin":
+		return exec.Command("open", rawURL).Start()
+	default:
+		return exec.Command("xdg-open", rawURL).Start()
+	}
+}
