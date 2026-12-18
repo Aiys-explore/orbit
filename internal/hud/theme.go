@@ -79,21 +79,33 @@ func resolveTheme(choice string, systemLight bool) string {
 	}
 }
 
-// hudPalette holds every theme-dependent color used by the HUD renderer.
-// Status/accent hues (amber/green/red/cyan and agent brand colors) stay
-// semantic; surfaces, text and control backgrounds come from here.
-type hudPalette struct {
-	capsuleBody       []gradStop
-	capsuleSheenAlpha float64
-	capsuleGlowScale  float64
-	capsuleShadow     float64
-	sweepAlpha        float64
+// flat keeps the two-stop surface shape while painting one solid colour, so
+// every surface reads as flat manga colour with no gradient or sheen.
+func flat(c color, a float64) []gradStop {
+	return []gradStop{{0, c, a}, {1, c, a}}
+}
 
-	panelBody       []gradStop
-	panelShadow     float64
-	panelSheenAlpha float64
-	panelGlowScale  float64
-	cardBody        []gradStop
+// hudPalette holds every theme-dependent color used by the HUD renderer.
+// The HUD shares the web panel's rounded manga vocabulary: blue paper
+// surfaces, deep-blue ink outlines, soft offset shadows and red/yellow
+// satellite accents. Status colours stay semantic.
+type hudPalette struct {
+	capsuleBody []gradStop
+	panelBody   []gradStop
+	cardBody    []gradStop
+
+	outline      color
+	outlineAlpha float64
+	shadow       color
+	shadowAlpha  float64
+
+	accent     color
+	accentSoft color
+	accentDeep color
+	onAccent   color
+	pop        color
+	yellow     color
+	onYellow   color
 
 	text  color
 	muted color
@@ -118,178 +130,116 @@ type hudPalette struct {
 	pillAlpha float64
 	pillText  color
 
-	logoStops    []gradStop
-	logoGlow     color
-	logoGlowSize float64
+	logoStops []gradStop
 }
 
 var (
 	darkPalette = hudPalette{
-		capsuleBody: []gradStop{
-			{0, rgb(22, 29, 56), 0.97},
-			{0.55, rgb(13, 18, 38), 0.97},
-			{1, rgb(8, 12, 26), 0.97},
-		},
-		capsuleSheenAlpha: 0.11,
-		capsuleGlowScale:  1,
-		capsuleShadow:     0.34,
-		sweepAlpha:        0.13,
-		panelBody: []gradStop{
-			{0, rgb(18, 25, 50), 0.96},
-			{0.55, rgb(12, 18, 36), 0.965},
-			{1, rgb(8, 12, 25), 0.97},
-		},
-		panelShadow:     0.42,
-		panelSheenAlpha: 0.07,
-		panelGlowScale:  1,
-		cardBody: []gradStop{
-			{0, rgb(30, 34, 62), 0.88},
-			{1, rgb(16, 21, 43), 0.88},
-		},
-		text:          rgb(236, 242, 255),
-		muted:         rgb(168, 182, 214),
-		dim:           rgb(147, 161, 192),
-		ink:           rgb(11, 16, 32),
-		divider:       rgb(255, 255, 255),
-		dividerAlpha:  0.08,
-		rowHover:      rgb(255, 255, 255),
-		rowHoverAlpha: 0.085,
-		amberText:     colAmber,
-		cyanText:      colCyan,
-		greenText:     colGreen,
-		redText:       rgb(248, 113, 113),
-		denyBG: []gradStop{
-			{0, rgb(46, 26, 38), 0.92},
-			{1, rgb(30, 18, 30), 0.92},
-		},
-		denyHoverBG: []gradStop{
-			{0, rgb(72, 32, 48), 0.96},
-			{1, rgb(50, 24, 38), 0.96},
-		},
-		denyText:  rgb(255, 190, 190),
-		pillBG:    rgb(66, 45, 12),
-		pillAlpha: 0.72,
-		pillText:  colAmber,
-		logoStops: []gradStop{
-			{0, rgb(34, 211, 238), 1},
-			{0.38, rgb(59, 130, 246), 1},
-			{0.68, rgb(139, 92, 246), 1},
-			{1, rgb(236, 72, 153), 1},
-		},
-		logoGlow:     colViolet,
-		logoGlowSize: 0.28,
+		capsuleBody:   flat(rgb(19, 37, 60), 1),
+		panelBody:     flat(rgb(14, 27, 45), 1),
+		cardBody:      flat(rgb(26, 48, 73), 1),
+		outline:       rgb(92, 184, 240),
+		outlineAlpha:  0.95,
+		shadow:        rgb(5, 13, 24),
+		shadowAlpha:   0.55,
+		accent:        rgb(69, 182, 255),
+		accentSoft:    rgb(28, 61, 90),
+		accentDeep:    rgb(116, 201, 255),
+		onAccent:      rgb(8, 24, 42),
+		pop:           rgb(255, 111, 101),
+		yellow:        rgb(255, 211, 92),
+		onYellow:      rgb(20, 35, 58),
+		text:          rgb(230, 242, 255),
+		muted:         rgb(169, 193, 222),
+		dim:           rgb(151, 176, 207),
+		ink:           rgb(11, 22, 38),
+		divider:       rgb(146, 190, 232),
+		dividerAlpha:  0.22,
+		rowHover:      rgb(69, 182, 255),
+		rowHoverAlpha: 0.16,
+		amberText:     rgb(255, 207, 122),
+		cyanText:      rgb(143, 211, 255),
+		greenText:     rgb(134, 227, 176),
+		redText:       rgb(255, 157, 157),
+		denyBG:        flat(rgb(58, 31, 42), 1),
+		denyHoverBG:   flat(rgb(80, 42, 55), 1),
+		denyText:      rgb(255, 194, 194),
+		pillBG:        rgb(59, 49, 18),
+		pillAlpha:     0.95,
+		pillText:      rgb(255, 224, 138),
+		logoStops:     flat(rgb(69, 182, 255), 1),
 	}
 
 	lightPalette = hudPalette{
-		capsuleBody: []gradStop{
-			{0, rgb(255, 255, 255), 0.975},
-			{0.55, rgb(244, 247, 255), 0.975},
-			{1, rgb(230, 237, 252), 0.985},
-		},
-		capsuleSheenAlpha: 0.55,
-		capsuleGlowScale:  0.72,
-		capsuleShadow:     0.18,
-		sweepAlpha:        0.60,
-		panelBody: []gradStop{
-			{0, rgb(255, 255, 255), 0.975},
-			{0.55, rgb(246, 248, 255), 0.98},
-			{1, rgb(236, 241, 253), 0.985},
-		},
-		panelShadow:     0.20,
-		panelSheenAlpha: 0.40,
-		panelGlowScale:  0.72,
-		cardBody: []gradStop{
-			{0, rgb(255, 255, 255), 0.95},
-			{1, rgb(239, 244, 253), 0.95},
-		},
-		text:          rgb(29, 38, 66),
-		muted:         rgb(70, 84, 111),
-		dim:           rgb(75, 88, 115),
-		ink:           rgb(15, 23, 42),
-		divider:       rgb(29, 38, 66),
-		dividerAlpha:  0.10,
-		rowHover:      rgb(29, 38, 66),
-		rowHoverAlpha: 0.055,
-		amberText:     rgb(150, 68, 10),
-		cyanText:      rgb(11, 102, 128),
-		greenText:     rgb(17, 107, 51),
-		redText:       rgb(184, 28, 28),
-		denyBG: []gradStop{
-			{0, rgb(254, 226, 226), 0.92},
-			{1, rgb(254, 215, 215), 0.92},
-		},
-		denyHoverBG: []gradStop{
-			{0, rgb(254, 202, 202), 0.96},
-			{1, rgb(252, 165, 165), 0.96},
-		},
-		denyText:  rgb(127, 29, 29),
-		pillBG:    rgb(254, 243, 199),
-		pillAlpha: 0.88,
-		pillText:  rgb(146, 64, 14),
-		logoStops: []gradStop{
-			{0, rgb(8, 145, 178), 1},
-			{0.38, rgb(37, 99, 235), 1},
-			{0.68, rgb(124, 58, 237), 1},
-			{1, rgb(219, 39, 119), 1},
-		},
-		logoGlow:     rgb(37, 99, 235),
-		logoGlowSize: 0.10,
+		capsuleBody:   flat(rgb(255, 255, 255), 1),
+		panelBody:     flat(rgb(234, 244, 252), 1),
+		cardBody:      flat(rgb(255, 255, 255), 1),
+		outline:       rgb(27, 90, 143),
+		outlineAlpha:  1,
+		shadow:        rgb(174, 210, 236),
+		shadowAlpha:   1,
+		accent:        rgb(15, 117, 184),
+		accentSoft:    rgb(191, 230, 251),
+		accentDeep:    rgb(11, 95, 153),
+		onAccent:      rgb(255, 255, 255),
+		pop:           rgb(207, 61, 53),
+		yellow:        rgb(255, 207, 63),
+		onYellow:      rgb(20, 35, 58),
+		text:          rgb(22, 38, 61),
+		muted:         rgb(66, 83, 110),
+		dim:           rgb(70, 89, 120),
+		ink:           rgb(15, 27, 46),
+		divider:       rgb(27, 90, 143),
+		dividerAlpha:  0.16,
+		rowHover:      rgb(15, 117, 184),
+		rowHoverAlpha: 0.12,
+		amberText:     rgb(138, 74, 8),
+		cyanText:      rgb(10, 95, 142),
+		greenText:     rgb(12, 94, 51),
+		redText:       rgb(179, 38, 30),
+		denyBG:        flat(rgb(253, 226, 222), 1),
+		denyHoverBG:   flat(rgb(249, 205, 199), 1),
+		denyText:      rgb(143, 29, 23),
+		pillBG:        rgb(253, 233, 184),
+		pillAlpha:     0.95,
+		pillText:      rgb(122, 63, 10),
+		logoStops:     flat(rgb(15, 117, 184), 1),
 	}
 
 	warmPalette = hudPalette{
-		capsuleBody: []gradStop{
-			{0, rgb(255, 250, 240), 0.975},
-			{0.55, rgb(247, 238, 222), 0.975},
-			{1, rgb(236, 224, 203), 0.985},
-		},
-		capsuleSheenAlpha: 0.45,
-		capsuleGlowScale:  0.82,
-		capsuleShadow:     0.22,
-		sweepAlpha:        0.52,
-		panelBody: []gradStop{
-			{0, rgb(255, 251, 243), 0.975},
-			{0.55, rgb(249, 241, 227), 0.98},
-			{1, rgb(241, 230, 211), 0.985},
-		},
-		panelShadow:     0.22,
-		panelSheenAlpha: 0.35,
-		panelGlowScale:  0.82,
-		cardBody: []gradStop{
-			{0, rgb(255, 252, 246), 0.95},
-			{1, rgb(244, 235, 219), 0.95},
-		},
-		text:          rgb(45, 35, 24),
-		muted:         rgb(87, 74, 57),
-		dim:           rgb(91, 78, 60),
+		capsuleBody:   flat(rgb(251, 243, 223), 1),
+		panelBody:     flat(rgb(241, 230, 203), 1),
+		cardBody:      flat(rgb(255, 250, 240), 1),
+		outline:       rgb(36, 87, 125),
+		outlineAlpha:  1,
+		shadow:        rgb(213, 192, 150),
+		shadowAlpha:   1,
+		accent:        rgb(27, 120, 181),
+		accentSoft:    rgb(201, 224, 236),
+		accentDeep:    rgb(21, 95, 148),
+		onAccent:      rgb(255, 255, 255),
+		pop:           rgb(191, 58, 46),
+		yellow:        rgb(255, 207, 63),
+		onYellow:      rgb(20, 35, 58),
+		text:          rgb(51, 41, 28),
+		muted:         rgb(87, 72, 56),
+		dim:           rgb(92, 77, 59),
 		ink:           rgb(34, 26, 17),
-		divider:       rgb(45, 35, 24),
-		dividerAlpha:  0.11,
-		rowHover:      rgb(45, 35, 24),
-		rowHoverAlpha: 0.06,
-		amberText:     rgb(143, 63, 7),
-		cyanText:      rgb(9, 92, 115),
-		greenText:     rgb(15, 95, 45),
-		redText:       rgb(173, 28, 28),
-		denyBG: []gradStop{
-			{0, rgb(251, 231, 222), 0.92},
-			{1, rgb(245, 220, 209), 0.92},
-		},
-		denyHoverBG: []gradStop{
-			{0, rgb(247, 214, 202), 0.96},
-			{1, rgb(242, 201, 187), 0.96},
-		},
-		denyText:  rgb(153, 42, 30),
-		pillBG:    rgb(249, 231, 190),
-		pillAlpha: 0.90,
-		pillText:  rgb(124, 64, 20),
-		logoStops: []gradStop{
-			{0, rgb(15, 118, 110), 1},
-			{0.38, rgb(180, 83, 9), 1},
-			{0.68, rgb(154, 91, 47), 1},
-			{1, rgb(176, 80, 106), 1},
-		},
-		logoGlow:     rgb(180, 83, 9),
-		logoGlowSize: 0.12,
+		divider:       rgb(36, 87, 125),
+		dividerAlpha:  0.18,
+		rowHover:      rgb(27, 120, 181),
+		rowHoverAlpha: 0.12,
+		amberText:     rgb(138, 67, 7),
+		cyanText:      rgb(10, 92, 130),
+		greenText:     rgb(13, 99, 55),
+		redText:       rgb(165, 40, 29),
+		denyBG:        flat(rgb(248, 221, 210), 1),
+		denyHoverBG:   flat(rgb(243, 201, 188), 1),
+		denyText:      rgb(138, 30, 22),
+		pillBG:        rgb(249, 227, 176),
+		pillAlpha:     0.95,
+		pillText:      rgb(110, 58, 14),
+		logoStops:     flat(rgb(27, 120, 181), 1),
 	}
 )
 

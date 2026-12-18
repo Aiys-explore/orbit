@@ -1,11 +1,9 @@
 (() => {
   'use strict';
 
-  // Each agent is a head-only mascot whose logo is fused into a solid colour
-  // block with grokbot-style pill/arch eyes painted straight onto it. Status
-  // drives the aura, block motion, eye expression and badge around the mark;
-  // clicking a mascot plays a short poke reaction (hop, block wiggle, happy
-  // eyes).
+  // Each agent is a head-only mascot drawn as an ink-outlined mark with
+  // pill-shaped eyes. Status is shown with static symbols only: eye
+  // expression, badge and the orbit dots. No motion or glow is applied.
   const META = {
     'claude': { color: '#d97757', accent: '#f9d6c8', deep: '#b75a3e', label: 'Claude Code' },
     'codex': { color: '#10a37f', accent: '#b4ecd9', deep: '#0b785e', label: 'Codex' },
@@ -118,7 +116,6 @@
     el.style.setProperty('--bot-deep', meta.deep);
     el.setAttribute('aria-hidden', 'true');
     el.innerHTML =
-      '<span class="bot-aura"></span>' +
       '<span class="bot-frame">' +
         '<span class="bot-art">' + charMarkup(agent) + '</span>' +
         '<svg class="bot-overlay" viewBox="0 0 72 72" aria-hidden="true">' +
@@ -155,9 +152,6 @@
 
   function talk(el, ms) {
     if (!el) return;
-    el.classList.remove('is-talking');
-    // Force the class change to be observed so repeated messages retrigger the animation.
-    void el.offsetWidth;
     el.classList.add('is-talking');
     if (el._talkTimer) clearTimeout(el._talkTimer);
     el._talkTimer = setTimeout(() => {
@@ -168,9 +162,6 @@
 
   function poke(el, ms) {
     if (!el) return;
-    el.classList.remove('is-poked');
-    // Restart the reaction even when clicked repeatedly while it is playing.
-    void el.offsetWidth;
     el.classList.add('is-poked');
     if (el._pokeTimer) clearTimeout(el._pokeTimer);
     el._pokeTimer = setTimeout(() => {
@@ -178,21 +169,6 @@
       el._pokeTimer = null;
     }, ms || 660);
   }
-
-  let lookRaf = null;
-  let lastPointer = null;
-  window.addEventListener('pointermove', (e) => {
-    lastPointer = e;
-    if (lookRaf) return;
-    lookRaf = requestAnimationFrame(() => {
-      lookRaf = null;
-      if (!lastPointer) return;
-      const x = Math.max(-1, Math.min(1, (lastPointer.clientX / Math.max(1, window.innerWidth)) * 2 - 1));
-      const y = Math.max(-1, Math.min(1, (lastPointer.clientY / Math.max(1, window.innerHeight)) * 2 - 1));
-      document.documentElement.style.setProperty('--look-x', x.toFixed(2));
-      document.documentElement.style.setProperty('--look-y', y.toFixed(2));
-    });
-  }, { passive: true });
 
   window.HudBot = { META: META, create: create, setState: setState, talk: talk, poke: poke };
 })();

@@ -111,14 +111,27 @@ func TestRoadmapTimelineAPI(t *testing.T) {
 		t.Fatalf("approval refs = %q / %q, want %q", snap.Timeline[2].Ref, snap.Timeline[3].Ref, approval.ID)
 	}
 
-	// The web panel ships the roadmap tab, renderer and styles.
+	// The web panel ships the per-session roadmap timeline, its renderer and styles.
 	for _, tc := range []struct {
-		path  string
-		wants []string
+		path   string
+		wants  []string
+		avoids []string
 	}{
-		{"/", []string{`data-view="roadmap"`, `id="view-roadmap"`, `id="roadmap-body"`, "路线图"}},
-		{"/app.js", []string{"renderRoadmap", "roadmap-lane-btn", "rm-arc"}},
-		{"/style.css", []string{".roadmap-card", ".rm-bar-work", ".rm-pt-approval"}},
+		{
+			"/",
+			[]string{`data-view="roadmap"`, `id="view-roadmap"`, `id="roadmap-body"`, `id="roadmap-sessions"`, `id="roadmap-filters"`, "路线图"},
+			[]string{`id="roadmap-ranges"`, `id="roadmap-detail"`, `data-range=`},
+		},
+		{
+			"/app.js",
+			[]string{"renderRoadmap", "roadmap-session-btn", "rt-timeline", "查看原消息"},
+			[]string{"roadmap-lane-btn", "rm-arc", "roadmapSelected", "setRoadmapRange"},
+		},
+		{
+			"/style.css",
+			[]string{".roadmap-card", ".rt-timeline", ".rt-row.is-branch", ".rt-original"},
+			[]string{".rm-bar-work", ".rm-pt-approval", ".roadmap-lane-btn"},
+		},
 	} {
 		req, _ := http.NewRequest(http.MethodGet, e.ts.URL+tc.path, nil)
 		resp, err := http.DefaultClient.Do(req)
@@ -130,6 +143,11 @@ func TestRoadmapTimelineAPI(t *testing.T) {
 		for _, wantText := range tc.wants {
 			if !strings.Contains(string(data), wantText) {
 				t.Fatalf("GET %s missing %q", tc.path, wantText)
+			}
+		}
+		for _, avoidText := range tc.avoids {
+			if strings.Contains(string(data), avoidText) {
+				t.Fatalf("GET %s still contains legacy %q", tc.path, avoidText)
 			}
 		}
 	}

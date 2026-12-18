@@ -23,11 +23,7 @@
 </head>
 <body>
 <div class="ambient" aria-hidden="true">
-  <div class="aurora a1"></div>
-  <div class="aurora a2"></div>
-  <div class="aurora a3"></div>
   <div class="gridlines"></div>
-  <div class="vignette"></div>
 </div>
 
 <header class="topbar">
@@ -73,17 +69,17 @@
         </button>
         <button class="theme-option" type="button" role="menuitemradio" data-theme-choice="dark">
           <span class="theme-swatch" data-theme-swatch="dark" aria-hidden="true"></span>
-          <span class="theme-option-text"><strong>暗夜</strong><small>深色霓虹面板</small></span>
+          <span class="theme-option-text"><strong>暗夜</strong><small>夜空蓝调的圆润漫画</small></span>
           <span class="theme-check" aria-hidden="true">✓</span>
         </button>
         <button class="theme-option" type="button" role="menuitemradio" data-theme-choice="light">
           <span class="theme-swatch" data-theme-swatch="light" aria-hidden="true"></span>
-          <span class="theme-option-text"><strong>日光</strong><small>明亮清爽的白天界面</small></span>
+          <span class="theme-option-text"><strong>日光</strong><small>蓝天白云的元气原稿</small></span>
           <span class="theme-check" aria-hidden="true">✓</span>
         </button>
         <button class="theme-option" type="button" role="menuitemradio" data-theme-choice="warm">
           <span class="theme-swatch" data-theme-swatch="warm" aria-hidden="true"></span>
-          <span class="theme-option-text"><strong>暖纸</strong><small>柔和的米色纸感</small></span>
+          <span class="theme-option-text"><strong>暖纸</strong><small>泛黄旧纸的怀旧连载</small></span>
           <span class="theme-check" aria-hidden="true">✓</span>
         </button>
       </div>
@@ -127,7 +123,7 @@
         </section>
         <aside id="detail-pane" class="detail-pane" aria-label="会话详情">
           <div id="detail-empty" class="detail-empty">
-            <div class="detail-orb" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="core"></span></div>
+            <div class="detail-orb" aria-hidden="true"><span class="planet"></span><span class="orbit"></span><span class="moon"></span></div>
             <strong>选择一个会话</strong>
             <p>点击左侧任意会话，在这里展开文件夹、模型、会话 ID、最近消息与回复框。</p>
             <ul class="detail-peek">
@@ -159,32 +155,36 @@
       <section id="roadmap" aria-label="路线图">
         <div class="section-head">
           <h2>路线图</h2>
-          <span class="count" id="count-roadmap">0 条泳道</span>
-          <span class="desc">每个会话一条泳道 · hooks 事件、审批与 Agent 消息的时间轴 · 每会话保留最近 60 条</span>
+          <span class="count" id="count-roadmap">0 个会话</span>
+          <span class="desc">按会话查看每一轮时间线 · 跨 Agent 互发消息从主线分出</span>
         </div>
         <div class="roadmap-card" id="roadmap-card">
-          <div class="roadmap-toolbar">
-            <div class="roadmap-ranges" id="roadmap-ranges" role="group" aria-label="时间范围">
-              <button class="roadmap-range is-active" type="button" data-range="auto" aria-pressed="true">自动</button>
-              <button class="roadmap-range" type="button" data-range="30m" aria-pressed="false">30 分钟</button>
-              <button class="roadmap-range" type="button" data-range="2h" aria-pressed="false">2 小时</button>
-              <button class="roadmap-range" type="button" data-range="24h" aria-pressed="false">24 小时</button>
-              <button class="roadmap-range" type="button" data-range="all" aria-pressed="false">全部</button>
+          <aside class="roadmap-sessions" aria-label="选择会话">
+            <div class="roadmap-sessions-head">
+              <span class="roadmap-sessions-title">会话</span>
+              <span class="roadmap-sessions-hint" id="roadmap-sessions-hint"></span>
             </div>
-            <span class="roadmap-range-note" id="roadmap-range-note"></span>
-            <div class="roadmap-legend" aria-hidden="true">
-              <span class="legend-item"><i class="rm-key rm-key-work"></i>工作中</span>
-              <span class="legend-item"><i class="rm-key rm-key-wait"></i>等待审批</span>
-              <span class="legend-item"><i class="rm-key rm-key-dot rm-key-tool"></i>工具</span>
-              <span class="legend-item"><i class="rm-key rm-key-dot rm-key-done"></i>完成</span>
-              <span class="legend-item"><i class="rm-key rm-key-dot rm-key-sub"></i>子任务</span>
-              <span class="legend-item"><i class="rm-key rm-key-msg"></i>消息</span>
+            <div class="roadmap-session-list" id="roadmap-sessions"></div>
+          </aside>
+          <div class="roadmap-main">
+            <div class="roadmap-session-head" id="roadmap-session-head"></div>
+            <div class="roadmap-toolbar" id="roadmap-toolbar">
+              <div class="roadmap-filters" id="roadmap-filters" role="group" aria-label="筛选时间线">
+                <button class="roadmap-filter is-active" type="button" data-filter="all" aria-pressed="true">全部 <span class="rm-filter-count" id="rm-count-all">0</span></button>
+                <button class="roadmap-filter" type="button" data-filter="messages" aria-pressed="false">互发 <span class="rm-filter-count" id="rm-count-messages">0</span></button>
+                <button class="roadmap-filter" type="button" data-filter="errors" aria-pressed="false">出错 <span class="rm-filter-count" id="rm-count-errors">0</span></button>
+              </div>
+              <div class="roadmap-legend" aria-hidden="true">
+                <span class="legend-item"><i class="rm-key rm-key-turn"></i>会话轮次</span>
+                <span class="legend-item"><i class="rm-key rm-key-msg"></i>互发消息</span>
+                <span class="legend-item"><i class="rm-key rm-key-reply"></i>回复</span>
+                <span class="legend-item"><i class="rm-key rm-key-user"></i>你的消息</span>
+              </div>
+            </div>
+            <div class="roadmap-scroll" id="roadmap-scroll">
+              <div class="roadmap-body" id="roadmap-body"></div>
             </div>
           </div>
-          <div class="roadmap-scroll" id="roadmap-scroll">
-            <div class="roadmap-body" id="roadmap-body"></div>
-          </div>
-          <div class="roadmap-detail" id="roadmap-detail"></div>
         </div>
       </section>
     </div>

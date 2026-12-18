@@ -507,3 +507,99 @@ func TestCapsuleStatusWidthUsesMinFontAtMinScale(t *testing.T) {
 		t.Fatalf("status width at %dpx (%.0f) should exceed 9px width (%.0f)", minStatusFontPx, statusW, smallW)
 	}
 }
+
+func TestPokeReactionIsStaticForEverySlot(t *testing.T) {
+	if got := pokeReactionPhase(-1); got != -1 {
+		t.Fatalf("inactive poke phase = %v, want -1", got)
+	}
+	for _, elapsed := range []float64{0, 0.02, pokeDurSecs} {
+		phase := pokeReactionPhase(elapsed)
+		for i := 0; i < len(AgentOrder); i++ {
+			if got := (botAnim{poke: phase, index: i}).reaction(); got < 0 {
+				t.Fatalf("elapsed %.2f slot %d reaction = %v, want active", elapsed, i, got)
+			}
+		}
+	}
+}
+
+func TestApplySnapshotOnlyMarksDirtyOnChange(t *testing.T) {
+	snap := model.Snapshot{Sessions: []model.Session{
+		{Key: "codex:1", Agent: "codex", Status: model.StatusWorking, UpdatedAt: 10},
+	}}
+	h := &hudWindow{opts: Options{Snapshot: func() model.Snapshot { return snap }}, dock: DefaultDock()}
+	now := time.Unix(500, 0)
+	h.pollSnapshot(now)
+	if h.viewGen != 1 || !h.renderDirty {
+		t.Fatalf("first snapshot: viewGen=%d dirty=%v", h.viewGen, h.renderDirty)
+	}
+	h.renderDirty = false
+	h.haveLayout = true // as after the first real render, so pollSnapshot skips rebuildLayout
+	h.pollSnapshot(now.Add(100 * time.Millisecond))
+	if h.viewGen != 1 || h.renderDirty {
+		t.Fatalf("unchanged snapshot should not mark dirty: viewGen=%d dirty=%v", h.viewGen, h.renderDirty)
+	}
+	// Snapshot.Now changing alone must not count as a visual change.
+	changed := snap
+	changed.Now = now.Add(time.Hour).Unix()
+	h.opts.Snapshot = func() model.Snapshot { return changed }
+	h.pollSnapshot(now.Add(200 * time.Millisecond))
+	if h.viewGen != 1 || h.renderDirty {
+		t.Fatalf("Now-only snapshot should not mark dirty: viewGen=%d dirty=%v", h.viewGen, h.renderDirty)
+	}
+	changed.Sessions = []model.Session{{Key: "codex:1", Agent: "codex", Status: model.StatusDone, UpdatedAt: 20}}
+	h.opts.Snapshot = func() model.Snapshot { return changed }
+	h.pollSnapshot(now.Add(300 * time.Millisecond))
+	if h.viewGen != 2 || !h.renderDirty {
+		t.Fatalf("changed snapshot: viewGen=%d dirty=%v", h.viewGen, h.renderDirty)
+	}
+}
+
+func TestSceneKeyTracksVisualState(t *testing.T) {
+	now := time.Unix(600, 0)
+	h := &hudWindow{dock: DefaultDock(), themeKey: ThemeDark, viewGen: 1}
+	base := h.sceneKey(now)
+	if got := h.sceneKey(now.Add(50 * time.Millisecond)); got != base {
+		t.Fatalf("sceneKey changed while idle: %q -> %q", base, got)
+	}
+	h.setFlash("已复制最近回复", false, now)
+	flashed := h.sceneKey(now)
+	if flashed == base {
+		t.Fatal("flash should change sceneKey")
+	}
+	if got := h.sceneKey(now.Add(2 * time.Second)); got != base {
+		t.Fatalf("expired flash key = %q, want %q", got, base)
+	}
+
+	pokeNow := now.Add(5 * time.Second) // after the flash has expired
+	h.triggerPoke(pokeNow, 10, 10)
+	duringPoke := h.sceneKey(pokeNow.Add(500 * time.Millisecond))
+	if duringPoke == base {
+		t.Fatal("active poke should change sceneKey")
+	}
+	if got := h.sceneKey(pokeNow.Add(700 * time.Millisecond)); got != duringPoke {
+		t.Fatalf("poke key should stay stable while active: %q -> %q", duringPoke, got)
+	}
+	if got := h.sceneKey(pokeNow.Add(time.Duration(pokeDurSecs*float64(time.Second)) + 100*time.Millisecond)); got != base {
+		t.Fatalf("expired poke key = %q, want %q", got, base)
+	}
+	h.pokeAt = time.Time{}
+
+	h.talkUntil = map[string]time.Time{"codex": pokeNow.Add(1700 * time.Millisecond)}
+	talking := h.sceneKey(pokeNow)
+	if talking == base {
+		t.Fatal("talking agent should change sceneKey")
+	}
+	if got := h.sceneKey(pokeNow.Add(2 * time.Second)); got != base {
+		t.Fatalf("expired bubble key = %q, want %q", got, base)
+	}
+
+	h.hoverKey = "session:codex:1"
+	if got := h.sceneKey(pokeNow); got == base {
+		t.Fatal("hover target should change sceneKey")
+	}
+	h.hoverKey = ""
+	h.open = 1
+	if got := h.sceneKey(pokeNow); got == base {
+		t.Fatal("open panel should change sceneKey")
+	}
+}

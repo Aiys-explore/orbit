@@ -71,7 +71,7 @@ const (
 	idcHand          = 32649
 	maNoActivate     = 3
 	hudTimerID       = 1
-	hudTimerMS       = 33
+	hudTimerMS       = 50
 
 	hoverDelay    = 140 * time.Millisecond
 	closeDelay    = 280 * time.Millisecond
@@ -194,9 +194,14 @@ type hudWindow struct {
 	hasPressHit      bool
 	hoverStart       time.Time
 	lastInside       time.Time
-	lastTick         time.Time
 	hoverKey         string
 	pressKey         string
+
+	// On-demand redraw state: the scene is only repainted when its visual
+	// signature changes (or the layout is rebuilt).
+	viewGen     int
+	renderDirty bool
+	lastKey     string
 
 	flash      string
 	flashBad   bool
@@ -292,7 +297,6 @@ func Run(o Options) error {
 		dibOld:    dibOld,
 		bits:      bits,
 		talkUntil: make(map[string]time.Time),
-		lastTick:  now,
 	}
 	cleanup := func() {
 		te.close()

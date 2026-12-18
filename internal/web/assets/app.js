@@ -49,9 +49,11 @@
   let detail = null;
   let detailRelatedKey = '';
   let flowCountMap = new Map();
-  let roadmapRange = 'auto';
-  let roadmapSelected = null;
+  let roadmapFilter = 'all';
+  let roadmapSessionKey = '';
+  let roadmapScrollKey = '';
   let roadmapRenderQueued = false;
+  const roadmapOpenDetails = new Set();
   let themeChoice = 'system';
   const drafts = new Map();
   const busy = new Set();
@@ -339,23 +341,17 @@
   function setCount(id, text) {
     const node = $(id);
     if (!node) return;
-    if (node.textContent !== text) {
-      node.textContent = text;
-      node.classList.remove('pop');
-      void node.offsetWidth;
-      node.classList.add('pop');
-    }
+    if (node.textContent !== text) node.textContent = text;
   }
 
   function ensureEmpty(container, show, text) {
     const cur = container.querySelector(':scope > .empty-state');
     if (show) {
       if (!cur) {
-        const node = el('div', { class: 'empty-state enter' },
+        const node = el('div', { class: 'empty-state' },
           el('span', { class: 'empty-orb' }),
           el('span', { class: 'empty-text', text })
         );
-        node.addEventListener('animationend', () => node.classList.remove('enter'), { once: true });
         container.append(node);
       } else {
         setText(cur.querySelector('.empty-text'), text);
@@ -372,24 +368,13 @@
       if (k) existing.set(k, child);
     }
     const seen = new Set();
-    let added = 0;
     items.forEach((item, index) => {
       const k = String(keyOf(item));
       seen.add(k);
       let node = existing.get(k);
-      if (node) {
-        if (node.classList.contains('leaving')) {
-          node.classList.remove('leaving');
-          if (node._leaveTimer) { clearTimeout(node._leaveTimer); node._leaveTimer = null; }
-        }
-      } else {
+      if (!node) {
         node = create(item);
         node.dataset.key = k;
-        node.classList.add('enter');
-        node.style.setProperty('--enter-delay', Math.min(added++, 6) * 45 + 'ms');
-        node.addEventListener('animationend', (e) => {
-          if (e.target === node) node.classList.remove('enter');
-        });
       }
       update(node, item);
       const current = container.children[index];
@@ -400,10 +385,7 @@
     for (const [, node] of existing) {
       const k = node.dataset.key;
       if (seen.has(k)) continue;
-      if (!node.classList.contains('leaving')) {
-        node.classList.add('leaving');
-        node._leaveTimer = setTimeout(() => { node.remove(); node._leaveTimer = null; }, 260);
-      }
+      node.remove();
     }
   }
 
@@ -412,10 +394,6 @@
     for (const bot of document.querySelectorAll('.bot')) {
       if (bot.dataset.agent === agent) HudBot.talk(bot, 2000);
     }
-  }
-
-  function prefersReducedMotion() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   }
 
   function collectAgentIds(snap) {
@@ -472,80 +450,19 @@
   }
 
   function scheduleFlights(flights) {
-    if (prefersReducedMotion()) return;
-    const seen = new Set();
-    let idx = 0;
     for (const f of flights) {
       const flowEl = Array.from(document.querySelectorAll('.flow-card')).find(n => n.dataset.key === 'am:' + f.flowId) || null;
       if (flowEl) {
-        flowEl.classList.remove('is-fresh');
-        void flowEl.offsetWidth;
         flowEl.classList.add('is-fresh');
+        if (flowEl._freshTimer) clearTimeout(flowEl._freshTimer);
+        flowEl._freshTimer = setTimeout(() => {
+          flowEl.classList.remove('is-fresh');
+          flowEl._freshTimer = null;
+        }, 2400);
       }
       triggerTalk(f.fromAgent);
       triggerTalk(f.toAgent);
-      const key = f.flowId + '|' + f.fromAgent + '|' + f.toAgent;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const delay = idx++ * 220;
-      setTimeout(() => launchFlight(f.fromAgent, f.toAgent, flowEl), delay);
     }
-  }
-
-  function visibleRect(node) {
-    if (!node) return null;
-    const r = node.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) return null;
-    return r;
-  }
-
-  function onScreenRect(node) {
-    const r = visibleRect(node);
-    if (!r) return null;
-    if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return null;
-    return r;
-  }
-
-  function findFlowBot(flowEl, dirClass, agent) {
-    if (flowEl) {
-      const node = flowEl.querySelector('.flow-node.' + dirClass + ' .bot');
-      if (node && onScreenRect(node)) return node;
-    }
-    for (const bot of document.querySelectorAll('.bot')) {
-      if (bot.dataset.agent === agent && onScreenRect(bot)) return bot;
-    }
-    return null;
-  }
-
-  function launchFlight(fromAgent, toAgent, flowEl) {
-    const a = findFlowBot(flowEl, 'flow-from', fromAgent);
-    const b = findFlowBot(flowEl, 'flow-to', toAgent);
-    const ra = onScreenRect(a);
-    const rb = onScreenRect(b);
-    if (!ra || !rb) return;
-    const x0 = ra.left + ra.width / 2;
-    const y0 = ra.top + ra.height / 2;
-    const x1 = rb.left + rb.width / 2;
-    const y1 = rb.top + rb.height / 2;
-    const meta = (window.HudBot && HudBot.META[fromAgent]) || {};
-    const color = meta.color || '#4f8cff';
-    const particle = el('span', { class: 'flight-particle' });
-    particle.style.setProperty('--flight-color', color);
-    document.body.append(particle);
-    const midX = (x0 + x1) / 2;
-    const midY = Math.min(y0, y1) - 26;
-    const anim = particle.animate([
-      { transform: 'translate(' + x0 + 'px,' + y0 + 'px) scale(.55)', opacity: 0 },
-      { offset: .18, opacity: 1 },
-      { offset: .58, transform: 'translate(' + midX + 'px,' + midY + 'px) scale(1.15)', opacity: 1 },
-      { transform: 'translate(' + x1 + 'px,' + y1 + 'px) scale(.35)', opacity: 0 }
-    ], { duration: 920, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'forwards' });
-    const cleanup = () => {
-      particle.remove();
-      if (b) HudBot.talk(b, 1500);
-    };
-    if (anim && anim.finished && anim.finished.then) anim.finished.then(cleanup, cleanup);
-    else setTimeout(cleanup, 960);
   }
 
   /* ---------- render ---------- */
@@ -1586,24 +1503,22 @@
     }
   }
 
-  /* ---------- roadmap ---------- */
+  /* ---------- roadmap: per-session timeline ---------- */
 
-  const RM_AXIS_H = 30;
-  const RM_ROW_H = 54;
-  const RM_RANGES = { '30m': 30 * 60 * 1000, '2h': 2 * 60 * 60 * 1000, '24h': 24 * 60 * 60 * 1000 };
-  const RM_RANGE_LABEL = { '30m': '最近 30 分钟', '2h': '最近 2 小时', '24h': '最近 24 小时', 'all': '全部记录' };
+  const RM_FILTERS = ['all', 'messages', 'errors'];
+  const RM_ACTIVE = { working: true, waiting_approval: true };
   const RM_KIND = {
-    prompt: { label: '收到提示', color: 'cyan' },
-    tool: { label: '工具调用', color: 'cyan' },
-    tool_done: { label: '工具完成', color: 'dim' },
-    approval: { label: '等待审批', color: 'amber' },
-    approval_resolved: { label: '审批结果', color: 'green' },
-    stop: { label: '本轮完成', color: 'green' },
-    subagent_start: { label: '子任务开始', color: 'violet' },
-    subagent_stop: { label: '子任务结束', color: 'violet' },
-    session_start: { label: '会话开始', color: 'dim' },
-    session_end: { label: '会话结束', color: 'dim' },
-    compact: { label: '压缩上下文', color: 'violet' }
+    prompt: { label: '收到提示', short: '提示' },
+    tool: { label: '调用工具', short: '工具' },
+    tool_done: { label: '工具完成', short: '工具完成' },
+    approval: { label: '等待审批', short: '待审批' },
+    approval_resolved: { label: '审批结果', short: '审批结果' },
+    stop: { label: '本轮结束', short: '结束' },
+    subagent_start: { label: '子任务开始', short: '子任务' },
+    subagent_stop: { label: '子任务结束', short: '子任务' },
+    session_start: { label: '会话开始', short: '会话开始' },
+    session_end: { label: '会话结束', short: '会话结束' },
+    compact: { label: '压缩上下文', short: '压缩' }
   };
 
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
@@ -1615,12 +1530,29 @@
     return withSeconds ? hm + ':' + pad2(d.getSeconds()) : hm;
   }
 
-  function rmTickLabel(ts, spanMs) {
+  function rmDateTag(ts, now) {
+    if (!ts) return '';
     const d = new Date(ts);
-    const hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-    if (spanMs > 20 * 3600 * 1000) return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
-    if (spanMs <= 5 * 60 * 1000) return hm + ':' + pad2(d.getSeconds());
-    return hm;
+    const n = new Date(now || Date.now());
+    if (d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()) return '';
+    const md = (d.getMonth() + 1) + '/' + d.getDate();
+    return d.getFullYear() === n.getFullYear() ? md : (d.getFullYear() + '/' + md);
+  }
+
+  function rmDuration(ms) {
+    if (!(ms > 0)) return '';
+    const sec = ms / 1000;
+    if (sec < 60) return Math.max(1, Math.round(sec)) + ' 秒';
+    const totalMin = Math.round(sec / 60);
+    if (totalMin < 60) return Math.max(1, totalMin) + ' 分钟';
+    const totalH = Math.floor(totalMin / 60);
+    if (totalH < 24) {
+      const m = totalMin % 60;
+      return m ? (totalH + ' 小时 ' + m + ' 分钟') : (totalH + ' 小时');
+    }
+    const d = Math.floor(totalH / 24);
+    const h = totalH % 24;
+    return h ? (d + ' 天 ' + h + ' 小时') : (d + ' 天');
   }
 
   function rmResolvedLabel(status) {
@@ -1631,432 +1563,919 @@
     return status || '已处理';
   }
 
-  function rmResolvedClass(status) {
-    if (status === 'allowed') return 'is-allow';
-    if (status === 'denied') return 'is-deny';
-    return 'is-cancel';
+  function rmAgentColor(agent) {
+    const meta = (window.HudBot && HudBot.META && HudBot.META[agent]) || null;
+    return (meta && meta.color) || '#7c8aa5';
   }
 
-  function rmComputeSpans(events, session, now) {
-    const spans = [];
-    let workStart = null;
-    let wait = null;
-    let lastEv = null;
-    const closeWait = (end, status) => {
-      if (!wait) return;
-      spans.push({ type: 'wait', start: wait.start, end: Math.max(end, wait.start), status, label: wait.label });
-      wait = null;
-    };
-    const closeWork = (end) => {
-      if (workStart == null) return;
-      spans.push({ type: 'work', start: workStart, end: Math.max(end, workStart) });
-      workStart = null;
-    };
+  function rmToneCls(tone) {
+    if (tone === 'ok') return 'is-ok';
+    if (tone === 'wait') return 'is-wait';
+    if (tone === 'working') return 'is-working';
+    if (tone === 'err') return 'is-err';
+    return 'is-idle';
+  }
+
+  function rmBotNode(agent, status, cls) {
+    const host = el('span', { class: 'rt-bot ' + (cls || '') });
+    try {
+      host.append(HudBot.create(agent || 'generic', status || 'idle'));
+    } catch (err) { /* keep empty slot */ }
+    return host;
+  }
+
+  function rmTurnStatusMeta(status) {
+    switch (status) {
+      case 'done': return { label: '本轮完成', cls: 'done' };
+      case 'error': return { label: '出错', cls: 'error' };
+      case 'working': return { label: '进行中', cls: 'working' };
+      case 'waiting_approval': return { label: '等待审批', cls: 'waiting_approval' };
+      case 'ended': return { label: '已结束', cls: 'idle' };
+      case 'open': return { label: '未记录结束', cls: 'idle' };
+      default: return { label: '活动', cls: 'idle' };
+    }
+  }
+
+  function rmTurnCounts(events) {
+    const counts = {};
     for (const ev of events) {
-      const at = ev.at || 0;
-      lastEv = ev;
-      switch (ev.kind) {
-        case 'prompt':
-          closeWait(at, 'cancelled');
-          if (workStart == null) workStart = at;
-          break;
-        case 'tool':
-        case 'tool_done':
-        case 'subagent_start':
-        case 'subagent_stop':
-        case 'compact':
-          if (workStart == null) workStart = at;
-          break;
-        case 'approval':
-          if (workStart == null) workStart = at;
-          closeWait(at, 'cancelled');
-          wait = { start: at, label: ev.label || '' };
-          break;
-        case 'approval_resolved':
-          if (workStart == null) workStart = at;
-          closeWait(at, ev.status || 'allowed');
-          break;
-        case 'stop':
-        case 'session_end':
-          closeWait(at, 'cancelled');
-          closeWork(at);
-          break;
-        default:
-          break;
+      if (!ev || !ev.kind) continue;
+      counts[ev.kind] = (counts[ev.kind] || 0) + 1;
+    }
+    return counts;
+  }
+
+  function rmTurnChips(turn) {
+    const c = turn.counts || {};
+    const chips = [];
+    if (turn.synthetic) {
+      const order = ['tool', 'tool_done', 'approval', 'approval_resolved', 'subagent_start', 'subagent_stop', 'compact', 'session_start', 'session_end'];
+      for (const kind of order) {
+        if (!c[kind]) continue;
+        const meta = RM_KIND[kind] || { short: kind, label: kind };
+        chips.push({ label: meta.short + ' ' + c[kind], title: meta.label + ' × ' + c[kind] });
+      }
+      if (!chips.length) chips.push({ label: '事件 ' + turn.events.length, title: '记录的事件' });
+      return chips;
+    }
+    if (c.tool > 0) {
+      chips.push({
+        label: '工具 ' + c.tool,
+        title: '调用工具 ' + c.tool + ' 次 · 完成 ' + (c.tool_done || 0) + ' 次'
+      });
+    } else if (c.tool_done > 0) {
+      chips.push({ label: '工具完成 ' + c.tool_done, title: '工具完成 ' + c.tool_done + ' 次' });
+    }
+    if (c.approval > 0) {
+      chips.push({
+        label: '审批 ' + c.approval,
+        title: '等待审批 ' + c.approval + ' 次 · 已处理 ' + (c.approval_resolved || 0) + ' 次'
+      });
+    } else if (c.approval_resolved > 0) {
+      chips.push({ label: '审批 ' + c.approval_resolved, title: '审批结果 ' + c.approval_resolved + ' 条' });
+    }
+    if (c.subagent_start > 0) {
+      chips.push({ label: '子任务 ' + c.subagent_start, title: '子任务开始 ' + c.subagent_start + ' 次' });
+    }
+    if (c.compact > 0) {
+      chips.push({ label: '压缩上下文 ' + c.compact, title: '压缩上下文 ' + c.compact + ' 次' });
+    }
+    return chips;
+  }
+
+  function rmBuildTurns(events, session, now) {
+    const turns = [];
+    let current = null;
+    let pending = [];
+
+    const makeTurn = (promptEv) => {
+      const t = {
+        kind: 'turn',
+        id: '',
+        synthetic: false,
+        prompt: promptEv || null,
+        stop: null,
+        sessionEnd: null,
+        events: [],
+        startAt: 0,
+        endAt: 0,
+        status: 'open',
+        live: false,
+        counts: {},
+        chips: [],
+        number: 0,
+        error: false,
+        foldable: false
+      };
+      if (pending.length) {
+        t.events.push(...pending);
+        pending = [];
+      }
+      if (promptEv) t.events.push(promptEv);
+      t.startAt = promptEv && promptEv.at ? promptEv.at : ((t.events[0] && t.events[0].at) || 0);
+      return t;
+    };
+
+    for (const ev of events) {
+      if (!ev || !ev.kind) continue;
+      if (ev.kind === 'prompt') {
+        if (current) {
+          turns.push(current);
+          current = null;
+        }
+        current = makeTurn(ev);
+      } else if (ev.kind === 'stop') {
+        if (current) {
+          current.events.push(ev);
+          current.stop = ev;
+          current.endAt = ev.at || current.startAt;
+          turns.push(current);
+          current = null;
+        } else {
+          const t = makeTurn(null);
+          t.events.push(ev);
+          t.stop = ev;
+          t.startAt = (t.events[0] && t.events[0].at) || ev.at || 0;
+          t.endAt = ev.at || t.startAt;
+          turns.push(t);
+        }
+      } else if (ev.kind === 'session_end') {
+        if (current) {
+          current.events.push(ev);
+          current.sessionEnd = ev;
+          if (!current.stop) current.endAt = ev.at || current.startAt;
+          turns.push(current);
+          current = null;
+        } else if (turns.length && !pending.length) {
+          const last = turns[turns.length - 1];
+          last.events.push(ev);
+          if (!last.stop && !last.endAt) {
+            last.endAt = ev.at || last.startAt;
+            last.sessionEnd = ev;
+          }
+        } else {
+          pending.push(ev);
+        }
+      } else if (current) {
+        current.events.push(ev);
+      } else {
+        pending.push(ev);
       }
     }
-    const active = session.status === 'working' || session.status === 'waiting_approval';
-    const anchor = (lastEv && lastEv.at) || session.lastEventAt || session.updatedAt || now;
-    if (active) {
-      if (workStart == null) workStart = anchor;
-      if (session.status === 'waiting_approval' && !wait) wait = { start: anchor, label: '' };
-    } else {
-      closeWait(anchor, 'cancelled');
-      closeWork(anchor);
-    }
-    if (wait) spans.push({ type: 'wait', start: wait.start, end: Math.max(now, wait.start), status: 'pending', label: wait.label, live: true });
-    if (workStart != null) spans.push({ type: 'work', start: workStart, end: Math.max(now, workStart), live: active });
-    return spans;
-  }
-
-  function rmBuildDataset(snap, now) {
-    const lanes = new Map();
-    for (const s of (snap.sessions || [])) {
-      lanes.set(s.key, { key: s.key, session: s, events: [], arcs: [], spans: [], lastAt: s.lastEventAt || s.updatedAt || 0 });
-    }
-    for (const ev of (snap.timeline || [])) {
-      if (!ev || !ev.sessionKey || !ev.at) continue;
-      const lane = lanes.get(ev.sessionKey);
-      if (!lane) continue;
-      lane.events.push(ev);
-      if (ev.at > lane.lastAt) lane.lastAt = ev.at;
-    }
-    for (const lane of lanes.values()) {
-      lane.events.sort((a, b) => a.at - b.at);
-      lane.spans = rmComputeSpans(lane.events, lane.session, now);
-    }
-    const arcs = [];
-    for (const m of (snap.agentMessages || [])) {
-      if (m.sentAtMs && m.fromKey && m.toKey && m.fromKey !== m.toKey &&
-          lanes.has(m.fromKey) && lanes.has(m.toKey)) {
-        arcs.push({
-          id: m.id, fromKey: m.fromKey, toKey: m.toKey, at: m.sentAtMs, state: m.state || '',
-          reply: false, text: m.text || '', asked: !!m.asked, replied: !!m.replied
+    if (current) turns.push(current);
+    if (pending.length) {
+      if (turns.length) {
+        const last = turns[turns.length - 1];
+        last.events.push(...pending);
+        if (!last.stop && !last.endAt) last.endAt = pending[pending.length - 1].at || last.startAt;
+      } else {
+        const evs = pending.slice();
+        turns.push({
+          kind: 'turn',
+          id: '',
+          synthetic: true,
+          prompt: null,
+          stop: null,
+          sessionEnd: null,
+          events: evs,
+          startAt: evs[0].at || 0,
+          endAt: evs[evs.length - 1].at || evs[0].at || 0,
+          status: 'activity',
+          live: false,
+          counts: {},
+          chips: [],
+          number: 0,
+          error: false,
+          foldable: true
         });
       }
-      for (const r of (m.replies || [])) {
-        const other = r.fromKey === m.fromKey ? m.toKey : m.fromKey;
-        if (!r.sentAtMs || !r.fromKey || !other || r.fromKey === other) continue;
-        if (!lanes.has(r.fromKey) || !lanes.has(other)) continue;
-        const state = (r.read || r.autoDelivered) ? 'delivered' : (r.autoPending ? 'delivering' : 'replied');
-        arcs.push({ id: r.id, fromKey: r.fromKey, toKey: other, at: r.sentAtMs, state, reply: true, text: r.text || '' });
+      pending = [];
+    }
+
+    let realIndex = 0;
+    const lastIndex = turns.length - 1;
+    for (let i = 0; i < turns.length; i++) {
+      const t = turns[i];
+      t.events.sort((a, b) => (a.at || 0) - (b.at || 0));
+      t.counts = rmTurnCounts(t.events);
+      if (t.synthetic) {
+        const st = session && session.status;
+        t.status = (st === 'error' || RM_ACTIVE[st]) ? st : 'activity';
+        t.live = false;
+      } else {
+        realIndex++;
+        t.number = realIndex;
+        if (t.stop) {
+          t.status = t.stop.status === 'error' ? 'error' : 'done';
+          if (!t.endAt) t.endAt = t.stop.at || t.startAt;
+        } else if (t.sessionEnd) {
+          t.status = 'ended';
+        } else {
+          const active = !!(session && RM_ACTIVE[session.status]);
+          const isLast = i === lastIndex;
+          if (active && isLast) {
+            t.live = true;
+            t.status = session.status === 'waiting_approval' ? 'waiting_approval' : 'working';
+          } else if (isLast && session && session.status === 'error') {
+            t.status = 'error';
+          } else {
+            t.status = 'open';
+          }
+        }
+      }
+      t.error = t.status === 'error';
+      t.chips = rmTurnChips(t);
+      const extra = t.events.some(ev => ev.kind !== 'prompt' && ev.kind !== 'stop');
+      t.foldable = t.synthetic ? true : extra;
+      if (t.synthetic) {
+        t.id = 'act:' + ((t.events[0] && t.events[0].id) || t.startAt);
+      } else if (t.prompt) {
+        t.id = 'turn:' + t.prompt.id;
+      } else if (t.stop) {
+        t.id = 'turn:' + t.stop.id;
+      } else {
+        t.id = 'turn:' + ((t.events[0] && t.events[0].id) || t.startAt);
       }
     }
-    for (const arc of arcs) {
-      const from = lanes.get(arc.fromKey);
-      const to = lanes.get(arc.toKey);
-      if (from) { from.arcs.push(arc); if (arc.at > from.lastAt) from.lastAt = arc.at; }
-      if (to) { to.arcs.push(arc); if (arc.at > to.lastAt) to.lastAt = arc.at; }
-    }
-    return { lanes, arcs };
+    return turns;
   }
 
-  function rmHasActivity(dataset, start, end) {
-    for (const lane of dataset.lanes.values()) {
-      const status = lane.session.status;
-      if (status === 'working' || status === 'waiting_approval') return true;
-      for (const ev of lane.events) if (ev.at >= start && ev.at <= end) return true;
-      for (const sp of lane.spans) if (sp.end >= start && sp.start <= end) return true;
+  function rmThreadStatus(m) {
+    const replies = Array.isArray(m.replies) ? m.replies : [];
+    if (m.state === 'failed') return { label: '发送失败', tone: 'err', error: true };
+    if (m.state === 'cancelled') return { label: '已取消', tone: 'idle' };
+    if (m.state === 'queued') return { label: '排队中', tone: 'idle' };
+    if (m.state === 'delivering') return { label: '发送中', tone: 'working' };
+    if (replies.length > 0 || m.replied) {
+      const first = replies[0];
+      const dur = first && first.sentAtMs && m.sentAtMs ? first.sentAtMs - m.sentAtMs : 0;
+      return { label: dur > 0 ? ('已回复，用时 ' + rmDuration(dur)) : '已回复', tone: 'ok', replied: true };
     }
-    for (const arc of dataset.arcs) if (arc.at >= start && arc.at <= end) return true;
-    return false;
+    if (m.asked) return { label: '等待回复', tone: 'wait' };
+    return { label: '已送达', tone: 'ok' };
   }
 
-  function rmResolveRange(dataset, now) {
-    if (roadmapRange !== 'auto') return roadmapRange;
-    for (const id of ['30m', '2h', '24h']) {
-      if (rmHasActivity(dataset, now - RM_RANGES[id], now)) return id;
-    }
-    return 'all';
+  function rmReplyDelivery(rep) {
+    if (rep.autoPending && !rep.autoDelivered && !rep.read) return { label: '投递中', tone: 'working' };
+    if (rep.read) return { label: '已读', tone: 'ok' };
+    if (rep.autoDelivered) return { label: '已送达', tone: 'ok' };
+    return null;
   }
 
-  function rmWindow(dataset, now, activeRange) {
-    if (activeRange !== 'all') {
-      return { start: now - RM_RANGES[activeRange], end: now };
+  function rmBuildBranches(ctx, key) {
+    const items = [];
+    const seenRoots = new Set();
+    for (const m of (ctx.agentMessages || [])) {
+      if (!m || !m.id || m.replyTo) continue;
+      if (seenRoots.has(m.id)) continue;
+      seenRoots.add(m.id);
+      const outgoing = m.fromKey === key;
+      const incoming = m.toKey === key;
+      const replies = Array.isArray(m.replies) ? m.replies : [];
+      const touchesReply = replies.some(r => r && r.fromKey === key);
+      if (!outgoing && !incoming && !touchesReply) continue;
+
+      if (outgoing || incoming) {
+        const peerKey = outgoing ? m.toKey : m.fromKey;
+        const peerAgent = outgoing ? m.toAgent : m.fromAgent;
+        const peerFallback = outgoing
+          ? (m.toTitle || m.toSessionId || m.toKey)
+          : (m.fromTitle || m.fromSessionId || m.fromKey);
+        const status = rmThreadStatus(m);
+        items.push({
+          kind: 'msg',
+          id: 'msg:' + m.id,
+          ts: m.sentAtMs || 0,
+          message: m,
+          outgoing: outgoing,
+          incoming: incoming,
+          peerKey: peerKey,
+          peerAgent: peerAgent,
+          peerTitle: ctx.peerTitle(peerKey, peerFallback),
+          status: status,
+          error: !!status.error,
+          text: m.text || '',
+          reason: m.reason || ''
+        });
+      }
+      for (const r of replies) {
+        if (!r || !r.id) continue;
+        const replyOut = r.fromKey === key;
+        const replyIn = !replyOut && (outgoing || incoming);
+        if (!replyOut && !replyIn) continue;
+        let peerKey;
+        let peerAgent;
+        let peerFallback;
+        if (outgoing) {
+          peerKey = m.toKey;
+          peerAgent = m.toAgent;
+          peerFallback = m.toTitle || m.toSessionId || m.toKey;
+        } else {
+          peerKey = m.fromKey;
+          peerAgent = m.fromAgent;
+          peerFallback = m.fromTitle || m.fromSessionId || m.fromKey;
+        }
+        const ts = r.sentAtMs || 0;
+        const dur = m.sentAtMs && ts ? ts - m.sentAtMs : 0;
+        items.push({
+          kind: 'reply',
+          id: 'reply:' + r.id,
+          ts: ts,
+          parent: m,
+          reply: r,
+          outgoing: replyOut,
+          displayAgent: replyOut ? peerAgent : (r.fromAgent || m.toAgent || peerAgent),
+          peerKey: peerKey,
+          peerAgent: peerAgent,
+          peerTitle: ctx.peerTitle(peerKey, peerFallback),
+          durationMs: dur > 0 ? dur : 0,
+          delivery: rmReplyDelivery(r),
+          error: false,
+          text: r.text || ''
+        });
+      }
     }
-    let earliest = now;
-    for (const lane of dataset.lanes.values()) {
-      for (const ev of lane.events) if (ev.at && ev.at < earliest) earliest = ev.at;
-      for (const sp of lane.spans) if (sp.start < earliest) earliest = sp.start;
-    }
-    for (const arc of dataset.arcs) if (arc.at && arc.at < earliest) earliest = arc.at;
-    const start = Math.min(earliest, now - 60000);
-    const pad = Math.max((now - start) * 0.03, 2000);
-    return { start: start - pad, end: now };
+    items.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    return items;
   }
 
-  function rmClipSpan(sp, start, end) {
-    if (sp.end < start || sp.start > end) return null;
-    const a = Math.max(sp.start, start);
-    const b = Math.min(sp.end, end);
-    if (b < a) return null;
+  function rmBuildUsers(ctx, key) {
+    const out = [];
+    for (const msg of (ctx.messages || [])) {
+      if (!msg || msg.from !== 'user' || msg.sessionKey !== key) continue;
+      out.push({
+        kind: 'user',
+        id: 'user:' + msg.id,
+        ts: msg.deliveredAt || msg.createdAt || 0,
+        message: msg,
+        error: msg.status === 'failed',
+        text: msg.text || ''
+      });
+    }
+    return out;
+  }
+
+  function rmBuildView(ctx, key) {
+    const session = ctx.sessionMap.get(key) || null;
+    const events = ctx.eventsByKey.get(key) || [];
+    const turns = rmBuildTurns(events, session, ctx.now);
+    const branches = rmBuildBranches(ctx, key);
+    const users = rmBuildUsers(ctx, key);
+    const items = [];
+    for (const t of turns) items.push({ kind: 'turn', id: t.id, ts: t.startAt || 0, rank: 0, turn: t });
+    for (const u of users) items.push({ kind: 'user', id: u.id, ts: u.ts || 0, rank: 1, user: u });
+    for (const b of branches) {
+      items.push({ kind: b.kind, id: b.id, ts: b.ts || 0, rank: b.kind === 'msg' ? 2 : 3, branch: b });
+    }
+    items.sort((a, b) => ((a.ts || 0) - (b.ts || 0)) || (a.rank - b.rank));
+
+    let errors = 0;
+    for (const it of items) {
+      if (it.kind === 'turn' && it.turn.status === 'error') errors++;
+      else if (it.kind === 'user' && it.user.error) errors++;
+      else if ((it.kind === 'msg' || it.kind === 'reply') && it.branch.error) errors++;
+    }
+    let latestAt = 0;
+    for (const it of items) {
+      const at = it.kind === 'turn' ? Math.max(it.ts || 0, it.turn.endAt || 0) : (it.ts || 0);
+      if (at > latestAt) latestAt = at;
+    }
+    for (const ev of events) if ((ev.at || 0) > latestAt) latestAt = ev.at || 0;
     return {
-      type: sp.type, start: a, end: b, status: sp.status, label: sp.label,
-      live: !!sp.live && sp.end >= end - 1
+      key: key,
+      session: session,
+      events: events,
+      turns: turns,
+      branches: branches,
+      users: users,
+      items: items,
+      counts: { all: items.length, messages: branches.length, errors: errors },
+      latestAt: latestAt
     };
   }
 
-  function rmLatest(lane) {
-    let t = lane.lastAt || 0;
-    for (const ev of lane.events) if (ev.at > t) t = ev.at;
-    for (const arc of lane.arcs) if (arc.at > t) t = arc.at;
-    for (const sp of lane.spans) if (sp.end > t) t = sp.end;
-    return t;
-  }
-
-  function rmVisibleLanes(dataset, winStart, winEnd) {
-    const lanes = [];
-    for (const lane of dataset.lanes.values()) {
-      const eventsIn = lane.events.filter(ev => ev.at >= winStart && ev.at <= winEnd);
-      const spansIn = [];
-      for (const sp of lane.spans) {
-        const clipped = rmClipSpan(sp, winStart, winEnd);
-        if (clipped) spansIn.push(clipped);
-      }
-      const arcsIn = lane.arcs.filter(arc => arc.at >= winStart && arc.at <= winEnd);
-      const active = lane.session.status === 'working' || lane.session.status === 'waiting_approval';
-      if (!eventsIn.length && !spansIn.length && !arcsIn.length && !active) continue;
-      lanes.push({
-        key: lane.key, session: lane.session, events: lane.events, spans: lane.spans, arcs: lane.arcs,
-        eventsIn, spansIn, arcsIn, active
-      });
+  function rmBuildContext() {
+    const snap = state || {};
+    const now = Date.now();
+    const sessions = (snap.sessions || []).filter(s => s && s.key);
+    const sessionMap = new Map(sessions.map(s => [s.key, s]));
+    const eventsByKey = new Map();
+    for (const ev of (snap.timeline || [])) {
+      if (!ev || !ev.sessionKey) continue;
+      if (!eventsByKey.has(ev.sessionKey)) eventsByKey.set(ev.sessionKey, []);
+      eventsByKey.get(ev.sessionKey).push(ev);
     }
-    lanes.sort((a, b) => {
+    for (const list of eventsByKey.values()) list.sort((a, b) => (a.at || 0) - (b.at || 0));
+    const ctx = {
+      now: now,
+      sessions: sessions,
+      sessionMap: sessionMap,
+      eventsByKey: eventsByKey,
+      agentMessages: snap.agentMessages || [],
+      messages: snap.messages || [],
+      cache: new Map(),
+      peerTitle(key, fallback) {
+        const s = key ? sessionMap.get(key) : null;
+        if (s) return sessionLabel(s);
+        return fallback || key || '';
+      },
+      view(key) {
+        if (ctx.cache.has(key)) return ctx.cache.get(key);
+        const built = rmBuildView(ctx, key);
+        ctx.cache.set(key, built);
+        return built;
+      }
+    };
+    ctx.roster = sessions.map(s => {
+      const v = ctx.view(s.key);
+      const latest = Math.max(s.lastEventAt || 0, s.updatedAt || 0, v.latestAt || 0);
+      return { session: s, view: v, latest: latest, active: !!RM_ACTIVE[s.status] };
+    });
+    ctx.roster.sort((a, b) => {
       if (a.active !== b.active) return a.active ? -1 : 1;
-      const at = rmLatest(a);
-      const bt = rmLatest(b);
-      if (at !== bt) return bt - at;
-      return String(sessionLabel(a.session)).localeCompare(String(sessionLabel(b.session)), 'zh-CN');
+      if (a.latest !== b.latest) return b.latest - a.latest;
+      const byName = String(sessionLabel(a.session)).localeCompare(String(sessionLabel(b.session)), 'zh-CN');
+      if (byName) return byName;
+      return String(a.session.key).localeCompare(String(b.session.key));
     });
-    return lanes;
+    return ctx;
   }
 
-  function rmEventTitle(ev) {
-    const meta = RM_KIND[ev.kind] || { label: ev.kind || '事件' };
-    let label = meta.label;
-    if (ev.kind === 'approval_resolved') label = '审批 · ' + rmResolvedLabel(ev.status);
-    const parts = [rmClock(ev.at, true), label];
-    if (ev.label) parts.push(ev.label);
-    if (ev.detail) parts.push(ev.detail);
-    return parts.join(' · ');
+  function rmTimeNode(ts, now) {
+    const box = el('div', { class: 'rt-time' });
+    const date = rmDateTag(ts, now);
+    if (date && ts) box.append(el('span', { class: 'rt-time-date', text: date }));
+    box.append(el('span', { class: 'rt-time-hm', text: rmClock(ts) || '—' }));
+    if (ts) box.title = exactTime(ts);
+    return box;
   }
 
-  function rmBuildSVG(opts) {
-    const lanes = opts.lanes;
-    const dataset = opts.dataset;
-    const winStart = opts.winStart;
-    const winEnd = opts.winEnd;
-    const now = opts.now;
-    const width = opts.width;
-    const height = RM_AXIS_H + lanes.length * RM_ROW_H;
-    const left = 12;
-    const right = width - 12;
-    const plotW = Math.max(10, right - left);
-    const spanMs = Math.max(1, winEnd - winStart);
-    const xOf = (ts) => left + Math.max(0, Math.min(1, (ts - winStart) / spanMs)) * plotW;
-    const fmt = (n) => String(Math.round(n * 10) / 10);
-    const laneIndex = new Map();
-    lanes.forEach((lane, i) => laneIndex.set(lane.key, i));
-    const rowY = (i) => RM_AXIS_H + i * RM_ROW_H;
-    const rowCy = (i) => rowY(i) + RM_ROW_H / 2;
-    const parts = [];
-    parts.push('<defs>' +
-      '<marker id="rm-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="var(--violet)"/></marker>' +
-      '<marker id="rm-arrow-cyan" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="var(--cyan)"/></marker>' +
-      '<marker id="rm-arrow-red" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="var(--red)"/></marker>' +
-      '<marker id="rm-arrow-green" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="var(--green)"/></marker>' +
-      '</defs>');
-
-    lanes.forEach((lane, i) => {
-      const y = rowY(i);
-      parts.push(`<rect class="rm-row-bg${i % 2 ? ' is-alt' : ''}" x="0" y="${y}" width="${width}" height="${RM_ROW_H}"/>`);
-      parts.push(`<line class="rm-row-line" x1="0" y1="${y + RM_ROW_H}" x2="${width}" y2="${y + RM_ROW_H}"/>`);
+  function rmSessionRow(entry, selectedKey) {
+    const s = entry.session;
+    const v = entry.view;
+    const st = STATUS[s.status] || { label: s.status || '未知', cls: 'idle' };
+    const botStatus = (s.status === 'working' || s.status === 'waiting_approval' || s.status === 'error') ? s.status : 'idle';
+    const titleText = sessionLabel(s);
+    const titleRow = el('span', { class: 'rs-title-row' },
+      el('span', { class: 'rs-title', text: titleText, title: titleText }),
+      el('span', { class: 'rs-time', text: relTime(entry.latest) || '—', title: exactTime(entry.latest) })
+    );
+    const parts = [el('span', { class: 'rs-agent', text: agentName(s.agent) })];
+    const turnCount = v.turns.filter(t => !t.synthetic).length;
+    if (turnCount > 0) parts.push(el('span', { text: turnCount + ' 轮' }));
+    if (v.counts.messages > 0) parts.push(el('span', { class: 'rs-flow', text: '互发 ' + v.counts.messages }));
+    if (v.counts.errors > 0) parts.push(el('span', { class: 'rs-err', text: '出错 ' + v.counts.errors }));
+    const meta = el('span', { class: 'rs-meta' });
+    parts.forEach((node, i) => {
+      if (i > 0) meta.append(el('span', { class: 'rs-sep', text: '·', 'aria-hidden': 'true' }));
+      meta.append(node);
     });
-
-    const intervals = width < 560 ? 3 : (width < 780 ? 4 : 5);
-    for (let i = 0; i <= intervals; i++) {
-      const frac = i / intervals;
-      const x = left + frac * plotW;
-      const ts = winStart + frac * spanMs;
-      parts.push(`<line class="rm-grid" x1="${fmt(x)}" y1="${RM_AXIS_H}" x2="${fmt(x)}" y2="${height}"/>`);
-      const anchor = i === 0 ? 'start' : (i === intervals ? 'end' : 'middle');
-      parts.push(`<text class="rm-axis-label" x="${fmt(x)}" y="16" text-anchor="${anchor}">${esc(rmTickLabel(ts, spanMs))}</text>`);
+    if (s.status === 'working' || s.status === 'waiting_approval' || s.status === 'error') {
+      meta.append(el('span', { class: 'pill rs-status ' + st.cls, text: st.label }));
     }
+    const selected = s.key === selectedKey;
+    return el('button', {
+      class: 'roadmap-session-btn' + (selected ? ' is-active' : ''),
+      type: 'button',
+      dataset: { rmSession: s.key, status: s.status || 'idle' },
+      title: titleText + ' · ' + agentName(s.agent) + '，查看该会话时间线',
+      'aria-pressed': selected ? 'true' : 'false'
+    },
+      rmBotNode(s.agent, botStatus, 'rs-bot'),
+      el('span', { class: 'rs-main' }, titleRow, meta)
+    );
+  }
 
-    const visibleArcs = dataset.arcs.filter((arc) => arc.at >= winStart && arc.at <= winEnd &&
-      laneIndex.has(arc.fromKey) && laneIndex.has(arc.toKey));
-    for (const arc of visibleArcs) {
-      const from = laneIndex.get(arc.fromKey);
-      const to = laneIndex.get(arc.toKey);
-      const x0 = xOf(arc.at);
-      const y0 = rowCy(from);
-      const y1 = rowCy(to);
-      const c = Math.min(26, Math.max(10, Math.abs(y1 - y0) * 0.55));
-      const dir = x0 > (left + right) / 2 ? -1 : 1;
-      const cx = Math.max(left, Math.min(right, x0 + dir * c));
-      const d = `M ${fmt(x0)} ${fmt(y0)} C ${fmt(cx)} ${fmt(y0)}, ${fmt(cx)} ${fmt(y1)}, ${fmt(x0)} ${fmt(y1)}`;
-      let cls = 'rm-arc-group';
-      let marker = 'url(#rm-arrow)';
-      if (arc.state === 'failed') { cls += ' is-failed'; marker = 'url(#rm-arrow-red)'; }
-      else if (arc.state === 'queued' || arc.state === 'delivering') { cls += ' is-queued'; marker = 'url(#rm-arrow-cyan)'; }
-      else if (arc.reply) { cls += ' is-reply'; marker = 'url(#rm-arrow-green)'; }
-      if (roadmapSelected && roadmapSelected.type === 'msg' && roadmapSelected.id === arc.id) cls += ' is-selected';
-      const fromSess = lanes[from].session;
-      const toSess = lanes[to].session;
-      const stateText = FLOW_STATE[arc.state] ? FLOW_STATE[arc.state].label : (arc.reply ? '已回复' : '消息');
-      const tip = `${rmClock(arc.at, true)} · ${sessionLabel(fromSess)} → ${sessionLabel(toSess)} · ${arc.reply ? '回复' : '消息'} · ${stateText}${arc.text ? ' · ' + arc.text : ''}`;
-      parts.push(`<g class="${cls}" data-msg="${esc(arc.id)}" tabindex="0" role="button" aria-label="${esc(tip)}">` +
-        `<title>${esc(tip)}</title>` +
-        `<path class="rm-arc" d="${d}" marker-end="${marker}"/>` +
-        `<path class="rm-arc-hit" d="${d}"/></g>`);
+  function rmRenderSessions(ctx, selectedKey) {
+    const list = $('roadmap-sessions');
+    if (!list) return;
+    const prevTop = list.scrollTop;
+    list.replaceChildren();
+    setText($('roadmap-sessions-hint'), ctx.roster.length ? (ctx.roster.length + ' 个') : '');
+    if (!ctx.roster.length) {
+      list.append(el('div', { class: 'roadmap-session-empty', text: '还没有可见的会话' }));
+      return;
     }
+    const frag = document.createDocumentFragment();
+    for (const entry of ctx.roster) frag.append(rmSessionRow(entry, selectedKey));
+    list.append(frag);
+    list.scrollTop = prevTop;
+    const active = list.querySelector('.roadmap-session-btn.is-active');
+    if (active) {
+      const top = active.offsetTop;
+      const bottom = top + active.offsetHeight;
+      if (top < list.scrollTop) list.scrollTop = Math.max(0, top - 6);
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + 6;
+    }
+  }
 
-    lanes.forEach((lane, i) => {
-      const cy = rowCy(i);
-      const pushBar = (sp, cls) => {
-        const x1 = xOf(sp.start);
-        const x2 = xOf(sp.end);
-        const w = Math.max(3, x2 - x1);
-        const live = sp.live ? ' is-live' : '';
-        const tip = cls === 'rm-bar-wait'
-          ? ('等待审批 · ' + rmResolvedLabel(sp.status) + (sp.label ? ' · ' + sp.label : ''))
-          : (sp.live ? '工作中' : '工作时段');
-        parts.push(`<rect class="rm-bar ${cls}${live}" x="${fmt(x1)}" y="${fmt(cy - 8)}" width="${fmt(w)}" height="16" rx="8"><title>${esc(tip)}</title></rect>`);
+  function rmRenderSessionHead(ctx, viewData) {
+    const head = $('roadmap-session-head');
+    if (!head) return;
+    const s = viewData.session;
+    if (!s) {
+      head.replaceChildren();
+      return;
+    }
+    const st = STATUS[s.status] || { label: s.status || '未知', cls: 'idle' };
+    const name = sessionLabel(s);
+    const titleRow = el('div', { class: 'rsh-title-row' },
+      el('strong', { class: 'rsh-title', text: name, title: name }),
+      el('span', { class: 'pill rsh-status ' + st.cls, text: st.label }),
+      s.acpManaged ? el('span', { class: 'pill violet', text: 'ACP' }) : null
+    );
+    const parts = [el('span', { text: agentName(s.agent) })];
+    const turnCount = viewData.turns.filter(t => !t.synthetic).length;
+    if (turnCount > 0) parts.push(el('span', { text: turnCount + ' 轮' }));
+    if (viewData.counts.messages > 0) parts.push(el('span', { class: 'rsh-flow', text: '互发 ' + viewData.counts.messages }));
+    if (viewData.counts.errors > 0) parts.push(el('span', { class: 'rsh-err', text: '出错 ' + viewData.counts.errors }));
+    const latest = Math.max(s.lastEventAt || 0, s.updatedAt || 0, viewData.latestAt || 0);
+    if (latest > 0) {
+      const lastEl = el('span', { text: '最近活动 ' + relTime(latest) });
+      lastEl.title = exactTime(latest);
+      parts.push(lastEl);
+    }
+    const meta = el('div', { class: 'rsh-meta' });
+    parts.forEach((node, i) => {
+      if (i > 0) meta.append(el('span', { class: 'rsh-sep', text: '·', 'aria-hidden': 'true' }));
+      meta.append(node);
+    });
+    const openBtn = el('button', {
+      class: 'btn rsh-open',
+      type: 'button',
+      text: '在工作台打开 ↗',
+      dataset: { rmOpen: s.key },
+      title: '在工作台中打开这个会话并查看详情'
+    });
+    head.replaceChildren(
+      rmBotNode(s.agent, s.status || 'idle', 'rsh-bot'),
+      el('div', { class: 'rsh-main' }, titleRow, meta),
+      openBtn
+    );
+  }
+
+  function rmStepMeta(ev) {
+    const kind = ev.kind || '';
+    if (kind === 'prompt') return { kind: 'prompt', label: '收到提示', subject: '', detail: ev.detail || '' };
+    if (kind === 'tool') return { kind: kind, label: '调用工具', subject: ev.label || '', detail: ev.detail || '' };
+    if (kind === 'tool_done') {
+      if (ev.status === 'failed') return { kind: kind, label: '工具失败', subject: ev.label || '', detail: ev.detail || '', error: true };
+      return { kind: kind, label: '工具完成', subject: ev.label || '', detail: ev.detail || '' };
+    }
+    if (kind === 'approval') return { kind: kind, label: '等待审批', subject: ev.label || '', detail: ev.detail || '' };
+    if (kind === 'approval_resolved') {
+      const resolved = rmResolvedLabel(ev.status);
+      return {
+        kind: kind,
+        label: '审批结果',
+        subject: ev.label ? (resolved + ' · ' + ev.label) : resolved,
+        detail: ev.detail || ''
       };
-      lane.spansIn.filter(sp => sp.type === 'work').forEach(sp => pushBar(sp, 'rm-bar-work'));
-      lane.spansIn.filter(sp => sp.type === 'wait').forEach(sp => pushBar(sp, 'rm-bar-wait'));
+    }
+    if (kind === 'stop') {
+      if (ev.status === 'error') return { kind: kind, label: '出错', subject: '', detail: ev.detail || '本轮执行失败', error: true };
+      return { kind: kind, label: '本轮结束', subject: '', detail: ev.detail || '' };
+    }
+    if (kind === 'subagent_start') return { kind: kind, label: '子任务开始', subject: ev.label || '', detail: ev.detail || '' };
+    if (kind === 'subagent_stop') return { kind: kind, label: '子任务结束', subject: ev.label || '', detail: ev.detail || '' };
+    if (kind === 'session_start') return { kind: kind, label: '会话开始', subject: '', detail: ev.detail || '' };
+    if (kind === 'session_end') return { kind: kind, label: '会话结束', subject: '', detail: ev.detail || '' };
+    if (kind === 'compact') return { kind: kind, label: '压缩上下文', subject: ev.label || '', detail: ev.detail || '' };
+    return {
+      kind: kind || 'event',
+      label: (RM_KIND[kind] && RM_KIND[kind].label) || kind || '事件',
+      subject: ev.label || '',
+      detail: ev.detail || ''
+    };
+  }
 
-      for (const ev of lane.eventsIn) {
-        if (ev.kind === 'tool_done') continue;
-        const x = xOf(ev.at);
-        let shape = '';
-        if (ev.kind === 'prompt') {
-          shape = `<circle class="rm-pt-shape rm-pt-prompt" cx="${fmt(x)}" cy="${fmt(cy)}" r="3.6"/>`;
-        } else if (ev.kind === 'tool') {
-          shape = `<rect class="rm-pt-shape rm-pt-tool" x="${fmt(x - 3.2)}" y="${fmt(cy - 3.2)}" width="6.4" height="6.4" rx="1" transform="rotate(45 ${fmt(x)} ${fmt(cy)})"/>`;
-        } else if (ev.kind === 'approval') {
-          shape = `<rect class="rm-pt-shape rm-pt-approval" x="${fmt(x - 4.6)}" y="${fmt(cy - 4.6)}" width="9.2" height="9.2" rx="1.5" transform="rotate(45 ${fmt(x)} ${fmt(cy)})"/>`;
-        } else if (ev.kind === 'approval_resolved') {
-          shape = `<circle class="rm-pt-shape rm-pt-resolved ${rmResolvedClass(ev.status)}" cx="${fmt(x)}" cy="${fmt(cy)}" r="3.2"/>`;
-        } else if (ev.kind === 'stop') {
-          shape = `<circle class="rm-pt-shape rm-pt-stop" cx="${fmt(x)}" cy="${fmt(cy)}" r="4"/>`;
-        } else if (ev.kind === 'subagent_start' || ev.kind === 'subagent_stop') {
-          shape = `<circle class="rm-pt-shape rm-pt-subagent" cx="${fmt(x)}" cy="${fmt(cy)}" r="3"/>`;
-        } else {
-          shape = `<circle class="rm-pt-shape rm-pt-muted" cx="${fmt(x)}" cy="${fmt(cy)}" r="2.4"/>`;
-        }
-        const sel = roadmapSelected && roadmapSelected.type === 'event' && roadmapSelected.id === ev.id ? ' is-selected' : '';
-        const tip = rmEventTitle(ev);
-        parts.push(`<g class="rm-point rm-pt-${esc(ev.kind)}${sel}" data-ev="${esc(ev.id)}" tabindex="0" role="button" aria-label="${esc(tip)}"><title>${esc(tip)}</title>${shape}</g>`);
+  function rmStepsList(turn) {
+    const list = el('div', { class: 'rt-steps' });
+    for (const ev of turn.events) {
+      const meta = rmStepMeta(ev);
+      const body = el('span', { class: 'rt-step-body' });
+      if (meta.subject) body.append(el('strong', { class: 'rt-step-subject', text: meta.subject }));
+      if (meta.detail) body.append(el('span', { class: 'rt-step-detail', text: meta.detail }));
+      const props = { class: 'rt-step', dataset: { kind: meta.kind } };
+      if (meta.error) props.dataset.error = '1';
+      list.append(el('div', props,
+        el('span', { class: 'rt-step-time', text: rmClock(ev.at, true) }),
+        el('span', { class: 'rt-step-kind', text: meta.label }),
+        body
+      ));
+    }
+    return list;
+  }
+
+  function rmTurnCard(turn, session, now, key) {
+    const stMeta = rmTurnStatusMeta(turn.status);
+    const rowCls = ['rt-row', 'is-turn'];
+    if (turn.status === 'error') rowCls.push('is-error');
+    if (turn.live) rowCls.push('is-live');
+    if (turn.status === 'open' || turn.status === 'ended' || turn.synthetic) rowCls.push('is-quiet');
+    const row = el('div', { class: rowCls.join(' ') });
+    row.append(rmTimeNode(turn.startAt, now));
+    row.append(el('span', { class: 'rt-node', 'aria-hidden': 'true' }));
+
+    const card = el('div', { class: 'rt-card' });
+    let botStatus = 'idle';
+    if (turn.live) botStatus = turn.status === 'waiting_approval' ? 'waiting_approval' : 'working';
+    else if (turn.status === 'error') botStatus = 'error';
+    else if (turn.status === 'done') botStatus = 'done';
+
+    if (turn.synthetic) {
+      const showPill = !!(RM_ACTIVE[turn.status] || turn.status === 'error');
+      card.append(el('div', { class: 'rt-head' },
+        rmBotNode(session && session.agent, botStatus, 'rt-bot'),
+        el('strong', { class: 'rt-title', text: '活动记录' }),
+        el('span', { class: 'rt-peer', text: '未记录提示词与轮次结束' }),
+        el('span', { class: 'spacer' }),
+        showPill ? el('span', { class: 'pill ' + stMeta.cls, text: stMeta.label }) : null
+      ));
+    } else {
+      card.append(el('div', { class: 'rt-head' },
+        rmBotNode(session && session.agent, botStatus, 'rt-bot'),
+        el('strong', { class: 'rt-title', text: '第 ' + turn.number + ' 轮' }),
+        el('span', { class: 'spacer' }),
+        el('span', { class: 'pill ' + stMeta.cls, text: stMeta.label })
+      ));
+    }
+
+    if (turn.prompt && turn.prompt.detail) {
+      card.append(el('div', { class: 'rt-quote is-prompt' },
+        el('span', { class: 'rt-quote-label', text: '提示' }),
+        el('span', { class: 'rt-quote-text', text: turn.prompt.detail })
+      ));
+    }
+    if (turn.stop) {
+      if (turn.stop.status === 'error') {
+        card.append(el('div', {
+          class: 'rt-error-note',
+          text: turn.stop.detail ? ('出错：' + turn.stop.detail) : '本轮执行失败'
+        }));
+      } else if (turn.stop.detail) {
+        card.append(el('div', { class: 'rt-quote is-reply' },
+          el('span', { class: 'rt-quote-label', text: '回复' }),
+          el('span', { class: 'rt-quote-text', text: turn.stop.detail })
+        ));
       }
+    }
+
+    const durMs = turn.live ? Math.max(0, now - (turn.startAt || now)) : (turn.endAt && turn.startAt ? Math.max(0, turn.endAt - turn.startAt) : 0);
+    const durText = rmDuration(durMs) ? ('耗时 ' + rmDuration(durMs)) : '';
+    const chips = el('span', { class: 'rt-stats' },
+      turn.chips.map(c => el('span', { class: 'rt-chip', text: c.label, title: c.title || '' }))
+    );
+
+    if (turn.foldable) {
+      const detKey = key + '|turn|' + turn.id;
+      const det = el('details', { class: 'rt-more' });
+      if (roadmapOpenDetails.has(detKey)) det.open = true;
+      det.addEventListener('toggle', () => {
+        if (det.open) roadmapOpenDetails.add(detKey);
+        else roadmapOpenDetails.delete(detKey);
+      });
+      const summary = el('summary', {},
+        chips,
+        el('span', { class: 'rt-more-text', text: '过程 ' + turn.events.length + ' 条' }),
+        el('span', { class: 'spacer' }),
+        durText ? el('span', { class: 'rt-duration', text: durText }) : null,
+        el('span', { class: 'rt-more-chev', text: '›', 'aria-hidden': 'true' })
+      );
+      det.append(summary, rmStepsList(turn));
+      card.append(det);
+    } else if (turn.chips.length || durText) {
+      card.append(el('div', { class: 'rt-foot' },
+        chips,
+        el('span', { class: 'spacer' }),
+        durText ? el('span', { class: 'rt-duration', text: durText }) : null
+      ));
+    }
+
+    row.append(card);
+    return row;
+  }
+
+  function rmPeerButton(ctx, peerKey, currentKey) {
+    if (!peerKey || peerKey === currentKey) return null;
+    const s = ctx.sessionMap.get(peerKey);
+    if (!s) return null;
+    return el('button', {
+      class: 'link-btn rt-peer-link',
+      type: 'button',
+      text: '查看对方',
+      dataset: { rmPeer: peerKey },
+      title: '查看 ' + sessionLabel(s) + ' 的时间线'
     });
-
-    const nowX = xOf(now);
-    parts.push(`<line class="rm-now" x1="${fmt(nowX)}" y1="${RM_AXIS_H}" x2="${fmt(nowX)}" y2="${height}"/>`);
-    parts.push(`<text class="rm-now-label" x="${fmt(Math.max(left + 3, nowX - 4))}" y="${height - 6}" text-anchor="end">现在</text>`);
-    return `<svg class="roadmap-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="会话路线图">${parts.join('')}</svg>`;
   }
 
-  function rmLaneLabelHTML(lanes) {
-    let html = '<div class="roadmap-axis-spacer" aria-hidden="true"></div>';
-    for (const lane of lanes) {
-      const s = lane.session;
-      const st = STATUS[s.status] || { label: s.status || '未知', cls: 'idle' };
-      const titleText = sessionLabel(s);
-      const latest = rmLatest(lane);
-      html += `<button class="roadmap-lane-btn" type="button" data-lane="${esc(s.key)}" data-status="${esc(s.status || 'idle')}" title="查看会话：${esc(titleText)}">` +
-        '<span class="roadmap-lane-dot" aria-hidden="true"></span>' +
-        '<span class="roadmap-lane-main">' +
-          `<span class="roadmap-lane-title">${esc(titleText)}</span>` +
-          '<span class="roadmap-lane-meta">' +
-            `<span class="roadmap-lane-agent">${esc(agentName(s.agent))}</span>` +
-            (lane.active ? `<span class="pill ${esc(st.cls)}">${esc(st.label)}</span>` : '') +
-            `<span class="roadmap-lane-time">${esc(relTime(latest))}</span>` +
-          '</span>' +
-        '</span>' +
-        '<span class="roadmap-lane-chevron" aria-hidden="true">›</span></button>';
+  function rmMessageCard(ctx, viewData, item) {
+    const m = item.message;
+    const row = el('div', { class: 'rt-row is-branch is-msg' + (item.error ? ' is-error' : '') });
+    row.append(rmTimeNode(item.ts, ctx.now));
+    row.append(el('span', { class: 'rt-node', 'aria-hidden': 'true' }));
+
+    const card = el('div', { class: 'rt-card' });
+    const titleText = item.outgoing ? ('发给 ' + agentName(m.toAgent)) : (agentName(m.fromAgent) + ' 发来');
+    card.append(el('div', { class: 'rt-head' },
+      rmBotNode(item.peerAgent, 'idle', 'rt-bot'),
+      el('strong', { class: 'rt-title', text: titleText }),
+      el('span', { class: 'rt-peer', text: item.peerTitle || '', title: item.peerTitle || '' }),
+      el('span', { class: 'spacer' }),
+      rmPeerButton(ctx, item.peerKey, viewData.key)
+    ));
+    card.append(el('div', { class: 'rt-text', text: item.text || '（空消息）' }));
+    if (item.error && item.reason) {
+      card.append(el('div', { class: 'rt-error-note', text: '原因：' + item.reason }));
     }
-    return html;
+    card.append(el('div', { class: 'rt-foot' },
+      el('span', { class: 'rt-status ' + rmToneCls(item.status.tone), text: item.status.label })
+    ));
+    row.append(card);
+    return row;
   }
 
-  function rmDetailHTML(dataset, lanes) {
-    const hint = '<span class="rm-detail-hint">点击时间轴上的节点或消息连线查看详情 · 点击左侧泳道跳到会话</span>';
-    const sel = roadmapSelected;
-    if (!sel) return hint;
-    if (sel.type === 'event') {
-      for (const lane of lanes) {
-        const ev = lane.events.find(x => x.id === sel.id);
-        if (!ev) continue;
-        const meta = RM_KIND[ev.kind] || { label: ev.kind || '事件', color: 'dim' };
-        const kindLabel = ev.kind === 'approval_resolved' ? ('审批 · ' + rmResolvedLabel(ev.status)) : meta.label;
-        const pillCls = ev.kind === 'approval' ? 'waiting_approval'
-          : (ev.kind === 'stop' || ev.kind === 'approval_resolved' ? 'done'
-            : (ev.kind === 'tool' || ev.kind === 'prompt' ? 'accent' : ''));
-        return `<span class="rm-detail-dot rm-dot-${meta.color}"></span>` +
-          `<strong>${esc(sessionLabel(lane.session))}</strong>` +
-          `<span class="pill ${pillCls}">${esc(kindLabel)}</span>` +
-          (ev.label ? `<span class="rm-detail-label">${esc(ev.label)}</span>` : '') +
-          `<span class="rm-detail-time">${esc(exactTime(ev.at))}</span>` +
-          (ev.detail ? `<span class="rm-detail-text">${esc(ev.detail)}</span>` : '') +
-          `<button class="link-btn rm-detail-open" type="button" data-open="${esc(lane.key)}">在会话中查看</button>`;
-      }
-    } else if (sel.type === 'msg') {
-      const arc = dataset.arcs.find(a => a.id === sel.id);
-      if (arc && dataset.lanes.has(arc.fromKey) && dataset.lanes.has(arc.toKey)) {
-        const from = dataset.lanes.get(arc.fromKey);
-        const to = dataset.lanes.get(arc.toKey);
-        const stateText = FLOW_STATE[arc.state] ? FLOW_STATE[arc.state].label : (arc.reply ? '已回复' : '消息');
-        return `<span class="rm-detail-dot rm-dot-violet"></span>` +
-          `<strong>${esc(sessionLabel(from.session))}</strong><span class="rm-detail-arrow" aria-hidden="true">→</span><strong>${esc(sessionLabel(to.session))}</strong>` +
-          `<span class="pill ${arc.reply ? 'done' : 'accent'}">${esc((arc.reply ? '回复' : '消息') + ' · ' + stateText)}</span>` +
-          `<span class="rm-detail-time">${esc(exactTime(arc.at))}</span>` +
-          (arc.text ? `<span class="rm-detail-text">${esc(arc.text)}</span>` : '') +
-          `<button class="link-btn rm-detail-open" type="button" data-open="${esc(arc.fromKey)}">查看发送方</button>`;
-      }
+  function rmReplyCard(ctx, viewData, item) {
+    const r = item.reply;
+    const m = item.parent;
+    const row = el('div', { class: 'rt-row is-branch is-reply' });
+    row.append(rmTimeNode(item.ts, ctx.now));
+    row.append(el('span', { class: 'rt-node', 'aria-hidden': 'true' }));
+
+    const card = el('div', { class: 'rt-card' });
+    const replyAgentName = agentName(r.fromAgent || m.toAgent || item.peerAgent);
+    const titleText = item.outgoing ? ('回复 ' + agentName(item.peerAgent)) : (replyAgentName + ' 回复');
+    card.append(el('div', { class: 'rt-head' },
+      rmBotNode(item.displayAgent, 'done', 'rt-bot'),
+      el('strong', { class: 'rt-title', text: titleText }),
+      el('span', { class: 'rt-peer', text: item.peerTitle || '', title: item.peerTitle || '' }),
+      el('span', { class: 'spacer' }),
+      rmPeerButton(ctx, item.peerKey, viewData.key)
+    ));
+    card.append(el('div', { class: 'rt-text', text: item.text || '（空回复）' }));
+
+    const detKey = viewData.key + '|reply|' + r.id;
+    const det = el('details', { class: 'rt-original' });
+    if (roadmapOpenDetails.has(detKey)) det.open = true;
+    det.addEventListener('toggle', () => {
+      if (det.open) roadmapOpenDetails.add(detKey);
+      else roadmapOpenDetails.delete(detKey);
+    });
+    const summary = el('summary', {},
+      el('span', { class: 'rt-original-label', text: '查看原消息' }),
+      el('span', { class: 'rt-original-chev', text: '›', 'aria-hidden': 'true' }),
+      el('span', { class: 'spacer' }),
+      item.durationMs > 0 ? el('span', { class: 'rt-duration', text: '用时 ' + rmDuration(item.durationMs) }) : null,
+      item.durationMs > 0 && item.delivery ? el('span', { class: 'rt-sep', text: '·', 'aria-hidden': 'true' }) : null,
+      item.delivery ? el('span', { class: 'rt-status ' + rmToneCls(item.delivery.tone), text: item.delivery.label }) : null
+    );
+    det.append(summary);
+    const origBody = el('div', { class: 'rt-original-body' },
+      el('div', { class: 'rt-original-meta' },
+        el('span', { class: 'rt-original-sender', text: agentName(m.fromAgent) }),
+        el('span', { text: '发给 ' + agentName(m.toAgent) }),
+        el('span', { text: exactTime(m.sentAtMs) || '—' })
+      ),
+      el('div', { class: 'rt-original-text', text: m.text || '（空消息）' })
+    );
+    det.append(origBody);
+    card.append(det);
+    row.append(card);
+    return row;
+  }
+
+  function rmUserCard(ctx, viewData, item) {
+    const userItem = item.user;
+    const msg = userItem.message;
+    const row = el('div', { class: 'rt-row is-user' + (userItem.error ? ' is-error' : '') });
+    row.append(rmTimeNode(item.ts, ctx.now));
+    row.append(el('span', { class: 'rt-node', 'aria-hidden': 'true' }));
+
+    const card = el('div', { class: 'rt-card' });
+    const s = viewData.session;
+    card.append(el('div', { class: 'rt-head' },
+      el('span', { class: 'user-avatar rt-user-avatar', text: '我', 'aria-hidden': 'true' }),
+      el('strong', { class: 'rt-title', text: '你 → ' + agentName(s ? s.agent : msg.agent) }),
+      el('span', { class: 'rt-peer', text: 'Orbit 面板' }),
+      el('span', { class: 'spacer' })
+    ));
+    card.append(el('div', { class: 'rt-text', text: userItem.text || '（空消息）' }));
+    if (userItem.error && msg.error) {
+      card.append(el('div', { class: 'rt-error-note', text: '原因：' + msg.error }));
     }
-    return hint;
+    const tone = msg.status === 'failed' ? 'err'
+      : (msg.status === 'delivered' ? 'ok'
+        : (msg.status === 'delivering' ? 'working' : 'idle'));
+    card.append(el('div', { class: 'rt-foot' },
+      el('span', { class: 'rt-status ' + rmToneCls(tone), text: MSG_STATUS[msg.status] || msg.status || '已发送' })
+    ));
+    row.append(card);
+    return row;
+  }
+
+  function rmEmptyState(text, showAll) {
+    const box = el('div', { class: 'empty-state rt-empty' },
+      el('span', { class: 'empty-orb', 'aria-hidden': 'true' }),
+      el('span', { class: 'empty-text', text: text })
+    );
+    if (showAll) {
+      box.append(el('button', {
+        class: 'link-btn rt-empty-btn',
+        type: 'button',
+        text: '查看全部记录',
+        dataset: { filter: 'all' }
+      }));
+    }
+    return box;
   }
 
   function renderRoadmap() {
     roadmapRenderQueued = false;
     const view = $('view-roadmap');
     const body = $('roadmap-body');
-    const detailBox = $('roadmap-detail');
-    const noteEl = $('roadmap-range-note');
-    if (!view || !body || !detailBox || !state || !view.classList.contains('is-active')) return;
+    const scrollBox = $('roadmap-scroll');
+    const head = $('roadmap-session-head');
+    const toolbar = $('roadmap-toolbar');
+    if (!view || !body || !scrollBox || !state || !view.classList.contains('is-active')) return;
 
-    const now = Date.now();
-    const dataset = rmBuildDataset(state, now);
-    const activeRange = rmResolveRange(dataset, now);
-    const win = rmWindow(dataset, now, activeRange);
-    const lanes = rmVisibleLanes(dataset, win.start, win.end);
-
-    document.querySelectorAll('.roadmap-range').forEach((btn) => {
-      const active = btn.dataset.range === roadmapRange;
+    const ctx = rmBuildContext();
+    document.querySelectorAll('.roadmap-filter').forEach((btn) => {
+      const active = btn.dataset.filter === roadmapFilter;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
-    setText(noteEl, (roadmapRange === 'auto' ? '自动 · ' : '') + (RM_RANGE_LABEL[activeRange] || RM_RANGE_LABEL['all']));
-    setCount('count-roadmap', lanes.length + ' 条泳道');
+    setCount('count-roadmap', ctx.roster.length + ' 个会话');
 
-    if (!lanes.length) {
-      const anyHistory = dataset.arcs.length > 0 || Array.from(dataset.lanes.values()).some(l => l.events.length > 0);
-      const text = anyHistory
-        ? '当前时间范围内没有活动，试试切换到「全部」。'
-        : '还没有路线图记录。Agent 触发 hooks 事件、审批或消息后，这里会按会话画出时间轴。';
+    if (!ctx.roster.length) {
+      roadmapSessionKey = '';
+      rmRenderSessions(ctx, '');
+      if (head) { head.replaceChildren(); head.classList.add('hidden'); }
+      if (toolbar) toolbar.classList.add('hidden');
+      setCount('rm-count-all', '0');
+      setCount('rm-count-messages', '0');
+      setCount('rm-count-errors', '0');
       body.classList.add('is-empty');
-      body.innerHTML = `<div class="empty-state roadmap-empty"><span class="empty-orb" aria-hidden="true"></span><span class="empty-text">${esc(text)}</span></div>`;
-      detailBox.classList.add('hidden');
+      body.replaceChildren(rmEmptyState('还没有会话。接入 Agent 并开始对话后，这里会按会话显示每一轮与跨 Agent 互发消息。', false));
       return;
     }
+    if (head) head.classList.remove('hidden');
+    if (toolbar) toolbar.classList.remove('hidden');
 
-    if (roadmapSelected) {
-      if (roadmapSelected.type === 'event') {
-        const exists = lanes.some(l => l.eventsIn.some(ev => ev.id === roadmapSelected.id));
-        if (!exists) roadmapSelected = null;
-      } else if (roadmapSelected.type === 'msg') {
-        const exists = dataset.arcs.some(a => a.id === roadmapSelected.id && a.at >= win.start && a.at <= win.end);
-        if (!exists) roadmapSelected = null;
-      }
+    const hasKey = (k) => !!(k && ctx.sessionMap.has(k));
+    if (!hasKey(roadmapSessionKey)) {
+      roadmapSessionKey = hasKey(selectedKey) ? selectedKey : ctx.roster[0].session.key;
+    }
+    const viewData = ctx.view(roadmapSessionKey);
+    rmRenderSessions(ctx, roadmapSessionKey);
+    rmRenderSessionHead(ctx, viewData);
+
+    setCount('rm-count-all', String(viewData.counts.all));
+    setCount('rm-count-messages', String(viewData.counts.messages));
+    setCount('rm-count-errors', String(viewData.counts.errors));
+
+    let items = viewData.items;
+    if (roadmapFilter === 'messages') items = items.filter(it => it.kind === 'msg' || it.kind === 'reply');
+    else if (roadmapFilter === 'errors') {
+      items = items.filter((it) => {
+        if (it.kind === 'turn') return it.turn.status === 'error';
+        if (it.kind === 'user') return it.user.error;
+        return it.branch.error;
+      });
     }
 
-    body.classList.remove('is-empty');
-    body.innerHTML = `<div class="roadmap-labels">${rmLaneLabelHTML(lanes)}</div><div class="roadmap-chart" id="roadmap-chart"></div>`;
-    const chart = $('roadmap-chart');
-    const width = Math.max(320, Math.floor(chart.clientWidth || 720));
-    chart.innerHTML = rmBuildSVG({ lanes, dataset, winStart: win.start, winEnd: win.end, now, width });
-    detailBox.classList.remove('hidden');
-    detailBox.innerHTML = rmDetailHTML(dataset, lanes);
+    const prevScroll = scrollBox.scrollTop;
+    if (!items.length) {
+      let text = '';
+      if (roadmapFilter === 'messages') {
+        text = '这个会话还没有与其他会话互发消息。Agent 通过 Orbit MCP 互发消息后，会从时间线主线上分出显示。';
+      } else if (roadmapFilter === 'errors') {
+        text = '当前会话没有出错的轮次或消息。';
+      } else {
+        text = '这个会话还没有时间线记录。等待 Agent 触发 hooks 事件或与其他会话互发消息后，这里会出现时间线。';
+      }
+      body.classList.add('is-empty');
+      body.replaceChildren(rmEmptyState(text, roadmapFilter !== 'all'));
+    } else {
+      body.classList.remove('is-empty');
+      const timeline = el('div', { class: 'rt-timeline' });
+      const agent = viewData.session ? viewData.session.agent : 'generic';
+      timeline.style.setProperty('--rt-agent', rmAgentColor(agent));
+      for (const it of items) {
+        if (it.kind === 'turn') timeline.append(rmTurnCard(it.turn, viewData.session, ctx.now, roadmapSessionKey));
+        else if (it.kind === 'msg') timeline.append(rmMessageCard(ctx, viewData, it.branch));
+        else if (it.kind === 'reply') timeline.append(rmReplyCard(ctx, viewData, it.branch));
+        else timeline.append(rmUserCard(ctx, viewData, it));
+      }
+      body.replaceChildren(timeline);
+    }
+
+    const scrollKey = roadmapSessionKey + '|' + roadmapFilter;
+    if (scrollKey !== roadmapScrollKey) {
+      roadmapScrollKey = scrollKey;
+      scrollBox.scrollTop = scrollBox.scrollHeight;
+    } else {
+      scrollBox.scrollTop = prevScroll;
+    }
   }
 
   function scheduleRoadmapRender() {
@@ -2065,10 +2484,16 @@
     requestAnimationFrame(renderRoadmap);
   }
 
-  function setRoadmapRange(range) {
-    if (range !== 'auto' && range !== 'all' && !RM_RANGES[range]) return;
-    roadmapRange = range;
-    roadmapSelected = null;
+  function setRoadmapFilter(filter) {
+    if (!RM_FILTERS.includes(filter) || roadmapFilter === filter) return;
+    roadmapFilter = filter;
+    scheduleRoadmapRender();
+  }
+
+  function setRoadmapSession(key) {
+    if (!key || key === roadmapSessionKey) return;
+    if (state && !(state.sessions || []).some(s => s.key === key)) return;
+    roadmapSessionKey = key;
     scheduleRoadmapRender();
   }
 
@@ -2097,7 +2522,10 @@
     if (persist) {
       try { sessionStorage.setItem('orbit.view', name); } catch (err) { /* ignore */ }
     }
-    if (name === 'roadmap') scheduleRoadmapRender();
+    if (name === 'roadmap') {
+      roadmapScrollKey = '';
+      scheduleRoadmapRender();
+    }
   }
 
   /* ---------- init ---------- */
@@ -2134,40 +2562,20 @@
 
     const roadmapCard = $('roadmap-card');
     if (roadmapCard) {
-      const pickRoadmapTarget = (target) => {
-        if (!target || !target.closest) return false;
-        const rangeBtn = target.closest('.roadmap-range');
-        if (rangeBtn) { setRoadmapRange(rangeBtn.dataset.range); return true; }
-        const openBtn = target.closest('[data-open]');
-        if (openBtn) {
-          selectSession(openBtn.dataset.open);
-          setView('workbench', true);
-          return true;
-        }
-        const laneBtn = target.closest('.roadmap-lane-btn');
-        if (laneBtn) {
-          selectSession(laneBtn.dataset.lane);
-          setView('workbench', true);
-          return true;
-        }
-        const hit = target.closest('[data-ev], [data-msg]');
-        if (hit) {
-          if (hit.dataset.ev) roadmapSelected = { type: 'event', id: hit.dataset.ev };
-          else roadmapSelected = { type: 'msg', id: hit.dataset.msg };
-          scheduleRoadmapRender();
-          return true;
-        }
-        return false;
-      };
       roadmapCard.addEventListener('click', (e) => {
-        pickRoadmapTarget(e.target);
-      });
-      roadmapCard.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        const target = e.target && e.target.closest ? e.target.closest('[data-ev], [data-msg]') : null;
-        if (!target) return;
-        e.preventDefault();
-        pickRoadmapTarget(target);
+        const target = e.target;
+        if (!target || !target.closest) return;
+        const filterBtn = target.closest('[data-filter]');
+        if (filterBtn) { setRoadmapFilter(filterBtn.dataset.filter); return; }
+        const sessionBtn = target.closest('[data-rm-session]');
+        if (sessionBtn) { setRoadmapSession(sessionBtn.dataset.rmSession); return; }
+        const peerBtn = target.closest('[data-rm-peer]');
+        if (peerBtn) { setRoadmapSession(peerBtn.dataset.rmPeer); return; }
+        const openBtn = target.closest('[data-rm-open]');
+        if (openBtn) {
+          selectSession(openBtn.dataset.rmOpen);
+          setView('workbench', true);
+        }
       });
     }
 
@@ -2185,14 +2593,6 @@
     setView(initialView, false);
 
     window.addEventListener('resize', layoutGlider);
-    let roadmapResizeTimer = null;
-    window.addEventListener('resize', () => {
-      if (roadmapResizeTimer) clearTimeout(roadmapResizeTimer);
-      roadmapResizeTimer = setTimeout(() => {
-        roadmapResizeTimer = null;
-        if ($('view-roadmap').classList.contains('is-active')) scheduleRoadmapRender();
-      }, 120);
-    });
     setInterval(() => {
       if ($('view-roadmap').classList.contains('is-active')) scheduleRoadmapRender();
     }, 30000);

@@ -18,6 +18,7 @@ var (
 	colAmber  = rgb(245, 158, 11)
 	colGreen  = rgb(34, 197, 94)
 	colRed    = rgb(239, 68, 68)
+	colYellow = rgb(255, 207, 63)
 	colWhite  = rgb(255, 255, 255)
 	colText   = rgb(236, 242, 255)
 	colMuted  = rgb(148, 163, 196)
@@ -51,40 +52,16 @@ type scene struct {
 	pointerY     float64
 }
 
-func paletteStops(marks []AgentMark) []gradStop {
-	if len(marks) == 0 {
-		return []gradStop{{0, colCyan, 1}, {0.5, colViolet, 1}, {1, colPink, 1}}
-	}
-	stops := make([]gradStop, 0, len(marks))
-	for i, m := range marks {
-		main, _ := agentPalette(m.Agent)
-		pos := 0.0
-		if len(marks) > 1 {
-			pos = float64(i) / float64(len(marks)-1)
-		}
-		stops = append(stops, gradStop{pos: pos, col: main, a: 1})
-	}
-	if len(stops) == 1 {
-		s := stops[0]
-		stops = []gradStop{{0, s.col, 1}, {1, s.col, 1}}
-	}
-	return stops
-}
-
 func drawScene(c *canvas, te *textEngine, sc *scene) {
 	c.clear()
-	t := sc.now.Sub(sc.start).Seconds()
-	pal := paletteStops(sc.view.marks)
 	th := paletteFor(sc.theme)
-	drawCapsuleGlow(c, sc, t, pal, th)
 	if sc.open > 0.01 {
-		drawPanel(c, te, sc, t, pal, th)
+		drawPanel(c, te, sc, th)
 	}
 	if sc.quick > 0.01 {
-		drawQuick(c, te, sc, t, pal, th)
+		drawQuick(c, te, sc, th)
 	}
-	drawCapsule(c, te, sc, t, pal, th)
-	drawPokeRipple(c, sc, th)
+	drawCapsule(c, te, sc, th)
 }
 
 const pokeDurSecs = 1.3
@@ -104,75 +81,28 @@ func (sc *scene) pokeMessage() (string, float64) {
 	if sc.pokeMsg == "" {
 		return "", 0
 	}
-	p := sc.pokeElapsed()
-	if p < 0 {
+	if sc.pokeElapsed() < 0 {
 		return "", 0
 	}
-	a := 1.0
-	if p > 0.85 {
-		a = clamp01(1 - (p-0.85)/(pokeDurSecs-0.85))
-	}
-	return sc.pokeMsg, a
+	return sc.pokeMsg, 1
 }
 
-func pokedCapsule(sc *scene, s float64) rectF {
-	cap := sc.lay.capsule
-	p := sc.pokeElapsed()
-	if p < 0 || p >= 0.55 {
-		return cap
+// pokeReactionPhase maps a click's elapsed time to the fixed mid-reaction
+// frame painted while it is active. The reaction is a single static frame
+// (no timed animation), so the very first tick after a click already shows
+// the happy eyes and spark dots on every capsule slot, and the frame stays
+// identical until the poke expires.
+func pokeReactionPhase(elapsed float64) float64 {
+	if elapsed < 0 {
+		return -1
 	}
-	cap.y -= 5 * s * math.Sin(p/0.55*math.Pi)
-	return cap
+	return pokeReactDur * 0.75
 }
 
-func drawPokeRipple(c *canvas, sc *scene, th *hudPalette) {
-	p := sc.pokeElapsed()
-	if p < 0 {
-		return
-	}
-	s := sc.lay.scaleFactor()
-	for i := 0; i < 2; i++ {
-		q := p - float64(i)*0.14
-		if q <= 0 || q >= 0.6 {
-			continue
-		}
-		f := q / 0.6
-		radius := (7 + 26*f) * s
-		alpha := 0.55 * (1 - f)
-		thick := (2.4*(1-f) + 0.6) * s
-		c.strokeArc(sc.pokeX, sc.pokeY, radius, thick, -math.Pi, math.Pi, th.cyanText, alpha)
-	}
-}
-
-func drawCapsuleGlow(c *canvas, sc *scene, t float64, pal []gradStop, th *hudPalette) {
-	s := sc.lay.scaleFactor()
-	cap := pokedCapsule(sc, s)
-	axis := 0
-	if !sc.lay.horizontal {
-		axis = 1
-	}
-	r := math.Min(cap.w, cap.h) / 2
-	sweep := 0.5 + 0.5*math.Sin(t*1.9)
-	shadow := []gradStop{{0, color{}, 1}, {1, color{}, 1}}
-	c.glowRoundRect(cap.x, cap.y, cap.w, cap.h, r, 14*s, shadow, axis, th.capsuleShadow)
-	base := (0.26 + 0.12*sweep) * th.capsuleGlowScale
-	if sc.open > 0.01 {
-		base *= 1 - 0.35*sc.open
-	}
-	if sc.dragging {
-		base += 0.12 * th.capsuleGlowScale
-	}
-	c.glowRoundRect(cap.x, cap.y, cap.w, cap.h, r, 18*s, pal, axis, base)
-	if sc.view.sum.Pending > 0 {
-		p := 0.5 + 0.5*math.Sin(t*4.6)
-		amber := []gradStop{{0, rgb(255, 196, 84), 1}, {0.5, colAmber, 1}, {1, rgb(251, 113, 133), 1}}
-		c.glowRoundRect(cap.x-s, cap.y-s, cap.w+2*s, cap.h+2*s, r+s, 21*s, amber, axis, 0.18+0.26*p)
-	}
-}
-
-// drawLogo paints the Orbit mark (orbit ring, satellite and pulse waveform)
-// directly from shared geometry so each HUD theme can color it. The mark has
-// no background tile, so it sits cleanly on dark, light and warm capsules.
+// drawLogo paints the Orbit mark directly from shared geometry so each HUD
+// theme can color it, with a small red satellite dot as the comic accent.
+// The mark has no background tile, so it sits cleanly on the capsule and
+// panels.
 func drawLogo(c *canvas, x, y, size float64, th *hudPalette) {
 	if size <= 1 {
 		return
@@ -183,51 +113,58 @@ func drawLogo(c *canvas, x, y, size float64, th *hudPalette) {
 	if len(th.logoStops) == 0 {
 		return
 	}
-	if th.logoGlowSize > 0 {
-		c.glowCircle(x+size/2, y+size/2, size*0.40, size*0.55, th.logoGlow, th.logoGlowSize)
-	}
 	drawOrbitMark(c, x, y, size, th.logoStops)
+	if size >= 12 {
+		r := size * 0.16
+		cx, cy := x+size*0.84, y+size*0.16
+		c.strokeArc(cx, cy, r, size*0.06, -math.Pi, math.Pi, th.outline, th.outlineAlpha)
+		c.fillCircle(cx, cy, r, th.pop, 1)
+	}
 }
 
-func drawCapsule(c *canvas, te *textEngine, sc *scene, t float64, pal []gradStop, th *hudPalette) {
+// drawHeadingPill paints the blue section pill with a red satellite dot used
+// by the panel and quick-action headers.
+func drawHeadingPill(c *canvas, te *textEngine, label string, x, cy float64, fontPx int, th *hudPalette) float64 {
+	const pillH = 22.0
+	tw := te.measure(label, fontPx, 400)
+	pillW := 16 + float64(tw) + 12
+	y := cy - pillH/2
+	c.fillRoundRect(x+1.5, y+2, pillW, pillH, pillH/2, th.shadow, th.shadowAlpha)
+	c.fillRoundRect(x, y, pillW, pillH, pillH/2, th.accent, 1)
+	c.strokeRoundRect(x, y, pillW, pillH, pillH/2, 1.6, th.outline, th.outlineAlpha)
+	c.fillCircle(x+10, cy, 3.2, th.pop, 1)
+	te.drawLine(c, label, int(math.Round(x+17)), int(math.Round(cy)), fontPx, 400, th.onAccent, 1, tw+4)
+	return x + pillW
+}
+
+func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	s := sc.lay.scaleFactor()
-	cap := pokedCapsule(sc, s)
-	axis := 0
-	if !sc.lay.horizontal {
-		axis = 1
-	}
+	cap := sc.lay.capsule
 	r := math.Min(cap.w, cap.h) / 2
 
-	c.fillRoundRectGrad(cap.x, cap.y, cap.w, cap.h, r, th.capsuleBody, axis, 1)
+	// Flat offset shadow and solid fill keep the capsule as crisp comic ink
+	// instead of glass, glow or gradients.
+	c.fillRoundRect(cap.x+1.5*s, cap.y+3.2*s, cap.w, cap.h, r, th.shadow, th.shadowAlpha)
+	body, _ := sampleStops(th.capsuleBody, 0.5)
+	c.fillRoundRect(cap.x, cap.y, cap.w, cap.h, r, body, 1)
 
-	if sc.lay.horizontal {
-		sr := rectF{cap.x + 8*s, cap.y + 1.2*s, cap.w - 16*s, cap.h * 0.46}
-		c.fillRoundRectGrad(sr.x, sr.y, sr.w, sr.h, math.Min(sr.w, sr.h)/2,
-			[]gradStop{{0, colWhite, th.capsuleSheenAlpha}, {1, colWhite, 0}}, axis, 1)
-	} else {
-		sr := rectF{cap.x + 1.2*s, cap.y + 8*s, cap.w * 0.46, cap.h - 16*s}
-		c.fillRoundRectGrad(sr.x, sr.y, sr.w, sr.h, math.Min(sr.w, sr.h)/2,
-			[]gradStop{{0, colWhite, th.capsuleSheenAlpha}, {1, colWhite, 0}}, axis, 1)
+	outline := th.outline
+	outlineA := th.outlineAlpha
+	thick := 2.4 * s
+	poke := sc.pokeElapsed()
+	reactPoke := pokeReactionPhase(poke)
+	switch {
+	case poke >= 0:
+		outline = th.pop
+		outlineA = 1
+		thick = 3.6 * s
+	case sc.pinned:
+		thick = 3.2 * s
 	}
-
-	borderA := 0.82 + 0.12*math.Sin(t*2.1)
-	if sc.pinned {
-		borderA = 1
+	if thick < 1.5 {
+		thick = 1.5
 	}
-	borderThick := 1.5 * s
-	if borderThick < 1 {
-		borderThick = 1
-	}
-	c.strokeRoundRectGrad(cap.x, cap.y, cap.w, cap.h, r, borderThick, pal, axis, borderA)
-
-	phase := math.Mod(t*0.27, 1.0)
-	if sc.lay.horizontal {
-		center := cap.x - 70*s + (cap.w+140*s)*phase
-		c.sweepRoundRect(cap.x, cap.y, cap.w, cap.h, r, center, 48*s, 0, colWhite, th.sweepAlpha)
-	} else {
-		center := cap.y - 90*s + (cap.h+180*s)*phase
-		c.sweepRoundRect(cap.x, cap.y, cap.w, cap.h, r, center, 56*s, 1, colWhite, th.sweepAlpha)
-	}
+	c.strokeRoundRect(cap.x, cap.y, cap.w, cap.h, r, thick, outline, outlineA)
 
 	pad := capsulePad * s
 	logo := capsuleLogo * s
@@ -252,23 +189,25 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, t float64, pal []gradStop
 	drawLogo(c, lx, ly, logo, th)
 	if !sc.lay.horizontal && sc.view.sum.Pending > 0 {
 		bx, by := lx+logo-4*s, ly+4*s
-		c.fillCircle(bx, by, 8.5*s, colAmber, 0.98)
+		br := 8.5 * s
+		c.fillCircle(bx+1*s, by+1.5*s, br, th.shadow, th.shadowAlpha)
+		c.fillCircle(bx, by, br, th.yellow, 1)
+		c.strokeArc(bx, by, br, 1.4*s, -math.Pi, math.Pi, th.outline, th.outlineAlpha)
 		te.drawCentered(c, fmt.Sprintf("%d", sc.view.sum.Pending), bx, int(math.Round(by)),
-			scaledFontPx(10, s), 400, th.ink, 1)
+			scaledFontPx(10, s), 400, th.onYellow, 1)
 	}
 
-	poke := sc.pokeElapsed()
 	if len(sc.view.marks) == 0 {
-		drawBot(c, "", model.StatusIdle, slotStartX, slotStartY, bsize, t, botAnim{poke: poke})
+		drawBot(c, "", model.StatusIdle, slotStartX, slotStartY, bsize, 0, botAnim{poke: reactPoke})
 	} else {
 		for i, m := range sc.view.marks {
 			dx, dy := slotStartX+float64(i)*slot, slotStartY
 			if !sc.lay.horizontal {
 				dx, dy = slotStartX, slotStartY+float64(i)*slot
 			}
-			drawBot(c, m.Agent, m.Status, dx, dy, bsize, t, botAnim{
+			drawBot(c, m.Agent, m.Status, dx, dy, bsize, 0, botAnim{
 				talking: sc.talking[m.Agent],
-				poke:    poke,
+				poke:    reactPoke,
 				index:   i,
 			})
 		}
@@ -276,10 +215,8 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, t float64, pal []gradStop
 
 	if sc.lay.horizontal {
 		text := capsuleStatus(sc.view.sum)
-		textAlpha := 1.0
 		if msg, a := sc.pokeMessage(); a > 0 {
 			text = msg
-			textAlpha = a
 		}
 		statusCol := th.muted
 		switch {
@@ -295,15 +232,14 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, t float64, pal []gradStop
 		botsEnd := slotStartX + float64(slots-1)*slot + slot/2
 		dotX := botsEnd + 14*s
 		dotY := cap.y + cap.h/2
-		glowA := 0.45
-		if sc.view.sum.Pending > 0 || sc.view.sum.Working > 0 || sc.view.sum.Error > 0 {
-			glowA = 0.35 + 0.35*(0.5+0.5*math.Sin(t*4.2))
+		dotCol := statusCol
+		if poke >= 0 {
+			dotCol = th.pop
 		}
-		c.glowCircle(dotX, dotY, 2.5*s, 6.5*s, statusCol, glowA)
-		c.fillCircle(dotX, dotY, 3.2*s, statusCol, 0.98)
-		textX := dotX + 8.5*s
+		c.fillCircle(dotX, dotY, 3.8*s, dotCol, 1)
+		textX := dotX + 9*s
 		fontPx := statusFontPx(s)
-		te.drawLine(c, text, int(math.Round(textX)), int(math.Round(dotY)), fontPx, 400, th.text, textAlpha,
+		te.drawLine(c, text, int(math.Round(textX)), int(math.Round(dotY)), fontPx, 400, th.text, 1,
 			te.measure(text, fontPx, 400)+4)
 	}
 }

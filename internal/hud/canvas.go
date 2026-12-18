@@ -260,6 +260,23 @@ func (c *canvas) glowRoundRect(x, y, w, h, r, spread float64, stops []gradStop, 
 	}
 }
 
+// strokeRoundRect draws a solid inner border of thickness thick.
+func (c *canvas) strokeRoundRect(x, y, w, h, r, thick float64, col color, alpha float64) {
+	c.strokeRoundRectGrad(x, y, w, h, r, thick, []gradStop{{0, col, 1}}, 0, alpha)
+}
+
+// fillDots paints a small halftone dot grid inside a box.
+func (c *canvas) fillDots(x, y, w, h, radius, step float64, col color, alpha float64) {
+	if radius <= 0 || step <= 0 || alpha <= 0 || w <= 0 || h <= 0 {
+		return
+	}
+	for dy := 0.0; dy <= h; dy += step {
+		for dx := 0.0; dx <= w; dx += step {
+			c.fillCircle(x+dx, y+dy, radius, col, alpha)
+		}
+	}
+}
+
 func (c *canvas) fillCircle(cx, cy, r float64, col color, alpha float64) {
 	if r <= 0 || alpha <= 0 {
 		return

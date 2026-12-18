@@ -199,14 +199,11 @@ func TestClickPokeInteraction(t *testing.T) {
 	if el := sc.pokeElapsed(); el < 0.27 || el > 0.28 {
 		t.Fatalf("pokeElapsed = %v", el)
 	}
-	if pokedCapsule(&sc, 1).y >= 20 {
-		t.Fatal("capsule should hop upward during poke")
-	}
 	if msg, a := sc.pokeMessage(); msg != "在呢" || a <= 0 {
 		t.Fatalf("pokeMessage = %q %.2f", msg, a)
 	}
 	sc.now = now.Add(2 * time.Second)
-	if sc.pokeElapsed() >= 0 || pokedCapsule(&sc, 1).y != 20 {
+	if sc.pokeElapsed() >= 0 {
 		t.Fatal("poke should be inactive after 1.3s")
 	}
 	if msg, a := sc.pokeMessage(); msg != "" || a != 0 {
@@ -263,6 +260,18 @@ func TestRenderPokeAndDemoPhases(t *testing.T) {
 	}
 	if diff < 500 {
 		t.Fatalf("poke should visibly change the scene, diff pixels = %d", diff)
+	}
+	// The reaction is a single static frame: the first tick after a click
+	// (elapsed 0) must already paint the same scene as a mid-reaction frame,
+	// with every capsule slot reacting instead of waiting for a stagger.
+	poked0 := newCanvas(CanvasW, CanvasH)
+	sc2b := sc2
+	sc2b.pokeStart = now
+	drawScene(poked0, te, &sc2b)
+	for i := range poked.pix {
+		if poked.pix[i] != poked0.pix[i] {
+			t.Fatalf("click reaction should be static across the active window, diff at pixel %d", i)
+		}
 	}
 	// Once expired, the poke scene must match a plain scene rendered at the
 	// same instant (control for time-driven animations).

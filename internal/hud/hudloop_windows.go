@@ -5,6 +5,9 @@ package hud
 import (
 	"fmt"
 	"math"
+	"reflect"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -13,6 +16,7 @@ import (
 )
 
 func (h *hudWindow) rebuildLayout() {
+	h.renderDirty = true
 	if h.te == nil {
 		return
 	}
@@ -40,9 +44,15 @@ func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
 	if h.demoMode {
 		return
 	}
-	h.view = viewFromSnapshot(snap)
-	h.clampQuickIndex()
-	h.rebuildLayout()
+	nv := viewFromSnapshot(snap)
+	if !reflect.DeepEqual(h.view, nv) {
+		h.view = nv
+		h.clampQuickIndex()
+		h.viewGen++
+		h.rebuildLayout()
+	} else if !h.haveLayout {
+		h.rebuildLayout()
+	}
 }
 
 func (h *hudWindow) pollSnapshot(now time.Time) {
@@ -58,6 +68,7 @@ func (h *hudWindow) applyDemoPhase(phase int, now time.Time) {
 	h.demoPhase = phase
 	h.view = demoViewForPhase(phase, now)
 	h.clampQuickIndex()
+	h.viewGen++
 	h.rebuildLayout()
 	if h.talkUntil == nil {
 		h.talkUntil = make(map[string]time.Time)
@@ -122,6 +133,7 @@ func (h *hudWindow) triggerPoke(now time.Time, px, py float64) {
 	for _, m := range h.view.marks {
 		h.talkUntil[m.Agent] = now.Add(950 * time.Millisecond)
 	}
+	h.renderDirty = true
 }
 
 func (h *hudWindow) refreshWork() {
@@ -155,15 +167,6 @@ func (h *hudWindow) tick(now time.Time) {
 		h.pollSnapshot(now)
 	}
 	h.updateDemo(now)
-
-	dt := now.Sub(h.lastTick).Seconds()
-	h.lastTick = now
-	if dt < 0 {
-		dt = 0
-	}
-	if dt > 0.1 {
-		dt = 0.1
-	}
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -217,12 +220,13 @@ func (h *hudWindow) tick(now time.Time) {
 			h.hoverStart = time.Time{}
 		}
 	}
+	// The quick panel and hover panel open/close instantly; there is no
+	// timed easing, so an idle HUD has nothing to redraw.
 	if h.quickOn {
-		h.quickVis += dt / 0.14
+		h.quickVis = 1
 	} else {
-		h.quickVis -= dt / 0.12
+		h.quickVis = 0
 	}
-	h.quickVis = clamp01(h.quickVis)
 
 	wantOpen := false
 	switch {
@@ -232,19 +236,18 @@ func (h *hudWindow) tick(now time.Time) {
 		wantOpen = true
 	case h.suppress:
 		wantOpen = false
-	case inside && h.open > 0.02:
+	case inside && h.open >= panelActiveAt:
 		wantOpen = true
 	case inside && !h.hoverStart.IsZero() && now.Sub(h.hoverStart) >= hoverDelay:
 		wantOpen = true
-	case h.open > 0 && !inside && now.Sub(h.lastInside) < closeDelay:
+	case h.open >= panelActiveAt && !inside && now.Sub(h.lastInside) < closeDelay:
 		wantOpen = true
 	}
 	if wantOpen {
-		h.open += dt / 0.18
+		h.open = 1
 	} else {
-		h.open -= dt / 0.14
+		h.open = 0
 	}
-	h.open = clamp01(h.open)
 
 	h.hoverKey = ""
 	h.pressKey = ""
@@ -265,7 +268,62 @@ func (h *hudWindow) tick(now time.Time) {
 		}
 	}
 	h.refreshTheme(now)
-	h.render(now, px, py)
+	key := h.sceneKey(now)
+	if key != h.lastKey || h.renderDirty {
+		h.render(now, px, py)
+		h.lastKey = key
+		h.renderDirty = false
+	}
+}
+
+// talkKey summarizes which agents currently show the talking bubble so an
+// expiration triggers exactly one repaint.
+func (h *hudWindow) talkKey(now time.Time) string {
+	if len(h.talkUntil) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(h.talkUntil))
+	for agent, until := range h.talkUntil {
+		if now.Before(until) {
+			names = append(names, agent)
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
+}
+
+func (h *hudWindow) pokeActive(now time.Time) bool {
+	if h.pokeAt.IsZero() {
+		return false
+	}
+	d := now.Sub(h.pokeAt).Seconds()
+	return d >= 0 && d <= pokeDurSecs
+}
+
+// sceneKey is the visual signature of the HUD. When it matches the last
+// painted frame nothing changed, so the layered window is left alone.
+func (h *hudWindow) sceneKey(now time.Time) string {
+	flash := ""
+	if h.flash != "" && now.Before(h.flashUntil) {
+		flash = h.flash
+		if h.flashBad {
+			flash = "!" + flash
+		}
+	}
+	poke := ""
+	if h.pokeActive(now) {
+		poke = h.pokeMsg
+	}
+	open, quick := 0, 0
+	if h.open > 0.01 {
+		open = 1
+	}
+	if h.quickVis > 0.01 {
+		quick = 1
+	}
+	return fmt.Sprintf("%s|%s|%d|%d|%d|%d|%v|%v|%v|%s|%s|%s|%s|%s",
+		h.themeKey, normalizeTheme(h.dock.Theme), h.viewGen, h.quickIdx, open, quick,
+		h.pinned, h.dragging, h.quickOn, h.hoverKey, h.pressKey, flash, h.talkKey(now), poke)
 }
 
 // refreshTheme resolves the configured appearance to a concrete palette.
