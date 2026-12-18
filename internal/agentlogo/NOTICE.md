@@ -1,8 +1,7 @@
 # Agent logo artwork
 
 `png/` holds the provider marks used for each tracked agent. They are copied
-unchanged from the Aiys-explore/agent-hud fork at
-`src/packages/hud/src/assets/`:
+unchanged from [jazzenchen/agent-hud-open at commit `69b2556`](https://github.com/jazzenchen/agent-hud-open/tree/69b255649e0ecba19426f862c5215fd7ebe4a3c3/src/packages/hud/src/assets):
 
 | Agent | File | Source |
 | --- | --- | --- |

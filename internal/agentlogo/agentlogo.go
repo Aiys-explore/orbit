@@ -1,8 +1,9 @@
 // Package agentlogo embeds the official provider marks shown for the agents
 // Orbit tracks.
 //
-// The PNGs are copied unchanged from the Aiys-explore/agent-hud fork
-// (src/packages/hud/src/assets). Codex shares the ChatGPT mark, which the
+// The PNGs are copied unchanged from jazzenchen/agent-hud-open at
+// 69b255649e0ecba19426f862c5215fd7ebe4a3c3 (see NOTICE.md).
+// Codex shares the ChatGPT mark, which the
 // upstream renderer tints #10a37f; ZCode's mark is a monochrome template that
 // the upstream renderer tints to the foreground (white on dark surfaces).
 // Provider marks retain their owners' branding; see NOTICE.md,
