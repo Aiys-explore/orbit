@@ -175,6 +175,7 @@ type hudWindow struct {
 	lastSnapTick time.Time
 	tracker      talkTracker
 	talkUntil    map[string]time.Time
+	flights      []hudFlight
 
 	lay        hudLayout
 	haveLayout bool
@@ -189,6 +190,8 @@ type hudWindow struct {
 	dragging         bool
 	lmbDown          bool
 	lmbDownOnCapsule bool
+	pressCapZone     hitArea
+	hasPressCapZone  bool
 	downX, downY     int32
 	pressHit         hitArea
 	hasPressHit      bool

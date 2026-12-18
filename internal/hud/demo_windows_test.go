@@ -37,7 +37,7 @@ func TestDemoPhaseAt(t *testing.T) {
 func TestDemoViewsCycleAllStates(t *testing.T) {
 	now := time.Unix(100, 0)
 	v0 := demoViewForPhase(0, now)
-	if len(v0.marks) != len(AgentOrder) || v0.sum.Total != 0 || capsuleStatus(v0.sum) != "待命" {
+	if len(v0.marks) != len(AgentOrder) || v0.sum.Total != 0 || capsuleStatus(v0.sum) != "" || capsuleTrailingText(v0.sum) != "⋯" {
 		t.Fatalf("idle demo view = %+v", v0)
 	}
 	for _, m := range v0.marks {
@@ -57,7 +57,7 @@ func TestDemoViewsCycleAllStates(t *testing.T) {
 	}
 
 	v2 := demoViewForPhase(2, now)
-	if len(v2.approvals) != 2 || v2.sum.Pending != 2 || !strings.Contains(capsuleStatus(v2.sum), "待审批") {
+	if len(v2.approvals) != 2 || v2.sum.Pending != 2 || !strings.Contains(capsuleStatus(v2.sum), "需要审批") {
 		t.Fatalf("approval demo view = approvals:%d sum:%+v", len(v2.approvals), v2.sum)
 	}
 	for _, a := range v2.approvals {
@@ -79,13 +79,13 @@ func TestDemoViewsCycleAllStates(t *testing.T) {
 	}
 
 	v3 := demoViewForPhase(3, now)
-	if v3.sum.Done != len(AgentOrder) || !strings.Contains(capsuleStatus(v3.sum), "已完成") {
-		t.Fatalf("done demo view sum = %+v status=%q", v3.sum, capsuleStatus(v3.sum))
+	if v3.sum.Done != len(AgentOrder) || capsuleStatus(v3.sum) != "" {
+		t.Fatalf("done demo view sum = %+v status=%q, want empty capsule summary", v3.sum, capsuleStatus(v3.sum))
 	}
 
 	v4 := demoViewForPhase(4, now)
-	if v4.sum.Error != len(AgentOrder) || !strings.Contains(capsuleStatus(v4.sum), "出错") {
-		t.Fatalf("error demo view sum = %+v status=%q", v4.sum, capsuleStatus(v4.sum))
+	if v4.sum.Error != len(AgentOrder) || capsuleStatus(v4.sum) != "" {
+		t.Fatalf("error demo view sum = %+v status=%q, want empty capsule summary", v4.sum, capsuleStatus(v4.sum))
 	}
 	for _, m := range v4.marks {
 		if m.Status != model.StatusError {
@@ -218,14 +218,24 @@ func TestSummarizeErrorsAndStatusLabels(t *testing.T) {
 	if sum.Total != 2 || sum.Error != 1 || sum.Done != 1 {
 		t.Fatalf("summary = %+v", sum)
 	}
-	if got := capsuleStatus(sum); got != "1 出错" {
-		t.Fatalf("capsuleStatus error+done = %q", got)
+	if got := capsuleStatus(sum); got != "" {
+		t.Fatalf("capsuleStatus error+done = %q, want empty", got)
 	}
-	if got := capsuleStatus(Summary{Total: 1, Done: 1}); got != "1 已完成" {
-		t.Fatalf("capsuleStatus done = %q", got)
+	if got := capsuleStatus(Summary{Total: 1, Done: 1}); got != "" {
+		t.Fatalf("capsuleStatus done = %q, want empty", got)
 	}
-	if got := headerSummary(sum); !strings.Contains(got, "出错") || !strings.Contains(got, "已完成") {
-		t.Fatalf("headerSummary = %q", got)
+	if got := headerSummary(sum); got != "" {
+		t.Fatalf("headerSummary error+done = %q, want empty", got)
+	}
+	mixed := Summary{Total: 5, Pending: 2, Working: 3, Done: 4, Error: 1}
+	if got := capsuleStatus(mixed); got != "2 需要审批" {
+		t.Fatalf("capsuleStatus mixed = %q", got)
+	}
+	if got := headerSummary(mixed); got != "2 需要审批 · 3 工作中" {
+		t.Fatalf("headerSummary mixed = %q", got)
+	}
+	if got := headerSummary(Summary{Working: 2, Done: 3}); got != "2 工作中" {
+		t.Fatalf("headerSummary working = %q", got)
 	}
 }
 
@@ -261,17 +271,32 @@ func TestRenderPokeAndDemoPhases(t *testing.T) {
 	if diff < 500 {
 		t.Fatalf("poke should visibly change the scene, diff pixels = %d", diff)
 	}
-	// The reaction is a single static frame: the first tick after a click
-	// (elapsed 0) must already paint the same scene as a mid-reaction frame,
-	// with every capsule slot reacting instead of waiting for a stagger.
+	// The first tick after a click (elapsed 0) must already differ from the
+	// resting scene: every capsule slot shows the reaction pose, not a
+	// delayed stagger that leaves later slots idle on frame one.
+	plainNow := newCanvas(CanvasW, CanvasH)
+	scPlain := sc
+	drawScene(plainNow, te, &scPlain)
 	poked0 := newCanvas(CanvasW, CanvasH)
 	sc2b := sc2
 	sc2b.pokeStart = now
 	drawScene(poked0, te, &sc2b)
-	for i := range poked.pix {
-		if poked.pix[i] != poked0.pix[i] {
-			t.Fatalf("click reaction should be static across the active window, diff at pixel %d", i)
+	firstDiff := 0
+	for i := range plainNow.pix {
+		if plainNow.pix[i] != poked0.pix[i] {
+			firstDiff++
 		}
+	}
+	if firstDiff < 300 {
+		t.Fatalf("first click frame should already react, diff pixels = %d", firstDiff)
+	}
+	// The reaction is animated: a later wave frame differs from frame one.
+	pokedLater := newCanvas(CanvasW, CanvasH)
+	sc2c := sc2
+	sc2c.pokeStart = now.Add(-400 * time.Millisecond)
+	drawScene(pokedLater, te, &sc2c)
+	if pixelsEqual(poked0, pokedLater) {
+		t.Fatal("click reaction should animate across frames")
 	}
 	// Once expired, the poke scene must match a plain scene rendered at the
 	// same instant (control for time-driven animations).

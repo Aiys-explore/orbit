@@ -51,7 +51,7 @@ func TestAgentCharactersAllStatusesAndReactionsPaint(t *testing.T) {
 			base := newCanvas(120, 120)
 			drawBot(base, agent, model.StatusIdle, 60, 60, 64, 2.3, botAnim{})
 			react := newCanvas(120, 120)
-			drawBot(react, agent, model.StatusIdle, 60, 60, 64, 2.3, botAnim{poke: 0.2, index: 0})
+			drawBot(react, agent, model.StatusIdle, 60, 60, 64, 2.3, botAnim{pokeOn: true, pokeElapsed: 0.2, index: 0})
 			if countOpaque(react) <= 0 || pixelsEqual(base, react) {
 				t.Fatalf("%s: click reaction did not change pixels", agent)
 			}
@@ -60,17 +60,34 @@ func TestAgentCharactersAllStatusesAndReactionsPaint(t *testing.T) {
 }
 
 func TestBotReactionStaggerAndExpiry(t *testing.T) {
-	if got := (botAnim{poke: 0}).reaction(); got >= 0 {
-		t.Fatalf("zero poke should be inactive, got %v", got)
+	// The zero value keeps the bot in its normal idle animation.
+	if got := (botAnim{}).reaction(); got >= 0 {
+		t.Fatalf("zero-value animation should not react, got %v", got)
 	}
-	if got := (botAnim{poke: 0.1, index: 3}).reaction(); got >= 0 {
-		t.Fatalf("staggered slot should still be idle, got %v", got)
+	// Every slot already holds the first reaction frame at elapsed 0.
+	for i := 0; i < len(AgentOrder); i++ {
+		if got := (botAnim{pokeOn: true, pokeElapsed: 0, index: i}).reaction(); got != 0 {
+			t.Fatalf("slot %d at elapsed 0 = %v, want first reaction frame 0", i, got)
+		}
 	}
-	if got := (botAnim{poke: 0.1, index: 0}).reaction(); got <= 0 || got >= 1 {
-		t.Fatalf("slot 0 reaction = %v, want 0..1", got)
+	// Slots wait at the first frame until their stagger time, then hop while
+	// earlier slots are further along.
+	if got := (botAnim{pokeOn: true, pokeElapsed: 0.1, index: 3}).reaction(); got != 0 {
+		t.Fatalf("staggered slot 3 = %v, want held first frame 0", got)
 	}
-	if got := (botAnim{poke: pokeReactDur + 0.01}).reaction(); got >= 0 {
+	slot0 := (botAnim{pokeOn: true, pokeElapsed: 0.1, index: 0}).reaction()
+	if slot0 <= 0 || slot0 >= 1 {
+		t.Fatalf("slot 0 reaction = %v, want 0..1", slot0)
+	}
+	later := (botAnim{pokeOn: true, pokeElapsed: 0.2, index: 3}).reaction()
+	if later <= 0 || later >= 1 {
+		t.Fatalf("slot 3 after stagger = %v, want 0..1", later)
+	}
+	if got := (botAnim{pokeOn: true, pokeElapsed: pokeReactDur + 0.01, index: 0}).reaction(); got >= 0 {
 		t.Fatalf("expired poke should be inactive, got %v", got)
+	}
+	if wave := pokeWaveDur(len(AgentOrder)); wave <= pokeReactDur {
+		t.Fatalf("poke wave duration = %v, want longer than one slot", wave)
 	}
 }
 

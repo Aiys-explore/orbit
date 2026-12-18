@@ -25,12 +25,14 @@ const (
 
 // Options configures the floating HUD.
 type Options struct {
-	Snapshot   func() model.Snapshot
-	Resolve    func(id, decision string) error
-	OpenPanel  func()
-	CopyText   func(string) error
-	OnQuit     func()
-	ConfigPath string
+	Snapshot    func() model.Snapshot
+	Resolve     func(id, decision string) error
+	OpenPanel   func()
+	OpenSession func(key string) error
+	OpenAgent   func(agent string) error
+	CopyText    func(string) error
+	OnQuit      func()
+	ConfigPath  string
 }
 
 // Rect is a rectangle in physical screen pixels.
@@ -267,6 +269,61 @@ func Summarize(snap model.Snapshot) Summary {
 		}
 	}
 	return sum
+}
+
+// jumpRank orders sessions when the HUD has to pick the one conversation an
+// Agent icon click should open: pending approvals first, then active work,
+// errors, finished work and idle sessions.
+func jumpRank(s model.Status) int {
+	switch s {
+	case model.StatusWaitingApproval:
+		return 5
+	case model.StatusWorking:
+		return 4
+	case model.StatusError:
+		return 3
+	case model.StatusDone:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func sessionActivity(s model.Session) int64 {
+	if s.LastEventAt > s.UpdatedAt {
+		return s.LastEventAt
+	}
+	return s.UpdatedAt
+}
+
+// preferredSession returns the most relevant session of an agent for the
+// capsule icon click. Within the same status rank the most recently active
+// session wins; the input order breaks exact ties.
+func preferredSession(sessions []model.Session, agent string) (model.Session, bool) {
+	var best model.Session
+	bestRank, bestAt := -1, int64(-1)
+	found := false
+	for _, s := range sessions {
+		if s.Agent != agent {
+			continue
+		}
+		rank := jumpRank(s.Status)
+		at := sessionActivity(s)
+		if !found || rank > bestRank || (rank == bestRank && at > bestAt) {
+			best, bestRank, bestAt, found = s, rank, at, true
+		}
+	}
+	return best, found
+}
+
+// bestSessionForAgent returns the session key used when clicking an Agent
+// icon. The list comes from the snapshot, which is ordered by recency.
+func bestSessionKey(sessions []model.Session, agent string) (string, bool) {
+	s, ok := preferredSession(sessions, agent)
+	if !ok || strings.TrimSpace(s.Key) == "" {
+		return "", false
+	}
+	return s.Key, true
 }
 
 // StatusLabel returns the Chinese label shown for a session status.

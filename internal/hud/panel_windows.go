@@ -11,25 +11,15 @@ import (
 	"orbit/internal/model"
 )
 
+// headerSummary mirrors the capsule: only pending approvals and working
+// sessions are announced, never finished/error/session-count states.
 func headerSummary(sum Summary) string {
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 2)
 	if sum.Pending > 0 {
-		parts = append(parts, fmt.Sprintf("%d 待审批", sum.Pending))
+		parts = append(parts, fmt.Sprintf("%d 需要审批", sum.Pending))
 	}
 	if sum.Working > 0 {
 		parts = append(parts, fmt.Sprintf("%d 工作中", sum.Working))
-	}
-	if sum.Error > 0 {
-		parts = append(parts, fmt.Sprintf("%d 出错", sum.Error))
-	}
-	if sum.Done > 0 {
-		parts = append(parts, fmt.Sprintf("%d 已完成", sum.Done))
-	}
-	if len(parts) == 0 {
-		if sum.Total > 0 {
-			return fmt.Sprintf("%d 个会话", sum.Total)
-		}
-		return "待命"
 	}
 	return strings.Join(parts, " · ")
 }
@@ -161,7 +151,7 @@ func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		}
 		te.drawLine(c, sc.flash, int(x0+4), fy, 12, 400, fl, 1, int(innerW-8))
 	} else {
-		hint := "悬停展开 · 点击胶囊快捷操作 · 拖动停靠 · 滚轮缩放 · 右键更多"
+		hint := "点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键"
 		te.drawLine(c, hint, int(x0+4), fy, 11, 400, th.dim, 1, int(innerW-8))
 	}
 }
@@ -181,7 +171,7 @@ func drawApprovalCard(c *canvas, te *textEngine, sc *scene, a model.Approval, ro
 	c.strokeRoundRect(x, y, w, h, 14, 1.8, th.outline, th.outlineAlpha)
 
 	cy := rowY + rowApprovalH/2
-	drawBot(c, a.Agent, model.StatusWaitingApproval, rowX+28, cy, 32, 0, botAnim{})
+	drawBot(c, a.Agent, model.StatusWaitingApproval, rowX+28, cy, 32, sc.elapsed(), botAnim{})
 
 	_, _, resolvable := ApprovalDecisions(a)
 	textX := rowX + 50
@@ -253,7 +243,7 @@ func drawSessionRow(c *canvas, te *textEngine, sc *scene, idx int, rowX, rowY, r
 		c.fillRoundRect(rowX, rowY+1, rowW, rowSessionH-2, 13, th.rowHover, a)
 	}
 	cy := rowY + rowSessionH/2
-	drawBot(c, s.Agent, s.Status, rowX+20, cy, 24, 0, botAnim{talking: sc.talking[s.Agent]})
+	drawBot(c, s.Agent, s.Status, rowX+20, cy, 24, sc.elapsed(), botAnim{talking: sc.talking[s.Agent]})
 
 	statusText := StatusLabel(s.Status)
 	statusW := float64(te.measure(statusText, 11, 400))
@@ -279,7 +269,7 @@ func drawEmptyState(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	top := p.y + lay.spec.emptyRel
 	cx := p.x + lay.panelW/2
 	c.fillDots(cx+66, top+14, 28, 26, 2.0, 8, th.accent, 0.35)
-	drawBot(c, "", model.StatusIdle, cx, top+27, 44, 0, botAnim{})
+	drawBot(c, "", model.StatusIdle, cx, top+27, 44, sc.elapsed(), botAnim{})
 	bx, by, bw, bh := cx-104, top+50, 208.0, 40.0
 	c.fillRoundRect(bx+2, by+2.5, bw, bh, 16, th.shadow, th.shadowAlpha*0.75)
 	c.fillRoundRect(bx, by, bw, bh, 16, th.accentSoft, 1)

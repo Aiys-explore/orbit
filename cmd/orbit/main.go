@@ -344,7 +344,33 @@ func serve(args []string) int {
 				_, err := st.ResolveApproval(id, decision, "")
 				return err
 			},
-			OpenPanel:  func() { go openPanel(panelURL) },
+			OpenPanel: func() { go openPanel(panelURL) },
+			OpenSession: func(key string) error {
+				res, found := handler.OpenSession(key)
+				if !found {
+					return errors.New("会话不存在")
+				}
+				if res.OK {
+					return nil
+				}
+				if res.Reason != "" {
+					return errors.New(res.Reason)
+				}
+				return errors.New("无法跳转")
+			},
+			OpenAgent: func(agent string) error {
+				if handler.FocusApp == nil {
+					return errors.New("当前环境不支持窗口前置")
+				}
+				res := handler.FocusApp(agent)
+				if res.OK {
+					return nil
+				}
+				if res.Reason != "" {
+					return errors.New(res.Reason)
+				}
+				return errors.New("未能前置应用窗口")
+			},
 			OnQuit:     cancel,
 			ConfigPath: filepath.Join(config.DataDir(), "hud.json"),
 		}

@@ -16,6 +16,12 @@ func (h *hudWindow) onLButtonDown() {
 		h.downX, h.downY = pt.X, pt.Y
 		h.hasPressHit = false
 		h.pressHit = hitArea{}
+		h.hasPressCapZone = false
+		h.pressCapZone = hitArea{}
+		if z, ok := h.lay.capsuleHitAt(px, py); ok {
+			h.pressCapZone = z
+			h.hasPressCapZone = true
+		}
 		procSetCapture.Call(h.hwnd)
 		h.tick(now)
 		return
@@ -51,10 +57,14 @@ func (h *hudWindow) onLButtonUp() {
 	h.lmbDown = false
 	dragging := h.dragging
 	onCapsule := h.lmbDownOnCapsule
+	capZone := h.pressCapZone
+	hasCapZone := h.hasPressCapZone
 	hit := h.pressHit
 	hadHit := h.hasPressHit
 	h.dragging = false
 	h.lmbDownOnCapsule = false
+	h.hasPressCapZone = false
+	h.pressCapZone = hitArea{}
 	h.hasPressHit = false
 	h.pressHit = hitArea{}
 	h.pressKey = ""
@@ -66,8 +76,11 @@ func (h *hudWindow) onLButtonUp() {
 		h.setFlash("已停靠在"+edgeName(h.dock.Edge)+"边缘", false, now)
 	case onCapsule:
 		px, py, _ := h.canvasPoint()
-		h.triggerPoke(now, px, py)
-		h.toggleQuick(now)
+		// A zone only fires when the press and release land in the same
+		// capsule hot zone, so dragging across the Logo/icons never jumps.
+		if cur, ok := h.lay.capsuleHitAt(px, py); hasCapZone && ok && cur.key() == capZone.key() {
+			h.activateCapsuleHit(cur, px, py, now)
+		}
 	case hadHit:
 		px, py, _ := h.canvasPoint()
 		cur, ok := hitArea{}, false
@@ -85,6 +98,100 @@ func (h *hudWindow) onLButtonUp() {
 }
 
 // toggleQuick opens or closes the click quick-actions panel.
+// activateCapsuleHit runs the action attached to a capsule hot zone. The
+// zones never overlap: Logo opens the program panel, each Agent icon jumps
+// to that Agent, and the trailing status area toggles the quick actions.
+func (h *hudWindow) activateCapsuleHit(hit hitArea, px, py float64, now time.Time) {
+	switch hit.kind {
+	case capHitLogo:
+		h.openProgramPanel(now)
+	case capHitAgent:
+		if hit.id == "" {
+			h.toggleQuickFromCapsule(px, py, now)
+			return
+		}
+		h.jumpToAgent(hit.id, now)
+	case capHitRest:
+		h.toggleQuickFromCapsule(px, py, now)
+	}
+}
+
+func (h *hudWindow) toggleQuickFromCapsule(px, py float64, now time.Time) {
+	h.triggerPoke(now, px, py)
+	h.toggleQuick(now)
+}
+
+// dismissForJump closes the hover panel and quick actions and suppresses the
+// hover panel until the pointer leaves the capsule, so a click that switches
+// apps does not immediately pop the panel back open on the next tick.
+func (h *hudWindow) dismissForJump() {
+	h.suppress = true
+	h.hoverStart = time.Time{}
+	h.quickOn = false
+	h.open = 0
+}
+
+func (h *hudWindow) openProgramPanel(now time.Time) {
+	h.startReaction(now)
+	if h.demoMode {
+		h.setFlash("演示模式：仅演示状态", false, now)
+		return
+	}
+	h.dismissForJump()
+	if h.opts.OpenPanel != nil {
+		h.opts.OpenPanel()
+	}
+}
+
+func (h *hudWindow) jumpToSession(key string, now time.Time) {
+	if h.demoMode {
+		h.setFlash("演示模式：仅演示状态", false, now)
+		return
+	}
+	h.startReaction(now)
+	if h.opts.OpenSession == nil {
+		h.setFlash("未连接跳转服务", true, now)
+		return
+	}
+	if err := h.opts.OpenSession(key); err != nil {
+		h.setFlash("无法跳转："+err.Error(), true, now)
+		return
+	}
+	h.dismissForJump()
+}
+
+// jumpToAgent opens the Agent's most relevant conversation, or falls back to
+// foregrounding the Agent window when it has no tracked session or the
+// session jump itself fails.
+func (h *hudWindow) jumpToAgent(agent string, now time.Time) {
+	h.startReaction(now)
+	if h.demoMode {
+		h.setFlash("演示模式：仅演示状态", false, now)
+		return
+	}
+	if h.talkUntil == nil {
+		h.talkUntil = make(map[string]time.Time)
+	}
+	h.talkUntil[agent] = now.Add(950 * time.Millisecond)
+	if key, ok := bestSessionKey(h.view.sessions, agent); ok && h.opts.OpenSession != nil {
+		if err := h.opts.OpenSession(key); err != nil {
+			h.setFlash("无法跳转："+err.Error(), true, now)
+			return
+		}
+		h.dismissForJump()
+		return
+	}
+	if h.opts.OpenAgent != nil {
+		if err := h.opts.OpenAgent(agent); err != nil {
+			h.setFlash("无法跳转："+err.Error(), true, now)
+			return
+		}
+		h.dismissForJump()
+		return
+	}
+	h.setFlash("未连接跳转服务", true, now)
+}
+
 func (h *hudWindow) toggleQuick(now time.Time) {
 	h.quickOn = !h.quickOn
 	if h.quickOn {
@@ -192,19 +299,14 @@ func (h *hudWindow) activateHit(hit hitArea, now time.Time) {
 			h.setFlash("已拒绝", false, now)
 		}
 	case "session":
-		if h.demoMode {
-			h.setFlash("演示模式：仅演示状态", false, now)
-			return
-		}
-		if h.opts.OpenPanel != nil {
-			h.opts.OpenPanel()
-		}
+		h.jumpToSession(hit.sessionKey, now)
 	case "q-open":
 		if h.demoMode {
 			h.setFlash("演示模式：仅演示状态", false, now)
 			return
 		}
 		h.quickOn = false
+		h.hoverStart = time.Time{}
 		if h.opts.OpenPanel != nil {
 			h.opts.OpenPanel()
 		}

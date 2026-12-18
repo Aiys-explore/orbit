@@ -33,13 +33,29 @@ func viewFromSnapshot(snap model.Snapshot) hudView {
 	}
 }
 
+// hudFlight is a recent cross-agent message hop drawn in the capsule.
+type hudFlight struct {
+	from, to string
+	at       time.Time
+}
+
 func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
 	h.haveSnap = true
 	if h.talkUntil == nil {
 		h.talkUntil = make(map[string]time.Time)
 	}
-	for _, agent := range h.tracker.ingest(snap) {
+	cue := h.tracker.ingest(snap)
+	for _, agent := range cue.agents {
 		h.talkUntil[agent] = now.Add(1700 * time.Millisecond)
+	}
+	for _, f := range cue.flights {
+		h.flights = append(h.flights, hudFlight{from: f.from, to: f.to, at: now})
+	}
+	if len(h.flights) > 12 {
+		h.flights = h.flights[len(h.flights)-12:]
+	}
+	if len(cue.agents) > 0 || len(cue.flights) > 0 {
+		h.renderDirty = true
 	}
 	if h.demoMode {
 		return
@@ -123,7 +139,7 @@ func (h *hudWindow) setDemoMode(on bool, now time.Time) {
 var pokeMessages = [...]string{"在呢", "嗨", "嗯？", "收到"}
 
 func (h *hudWindow) triggerPoke(now time.Time, px, py float64) {
-	h.pokeAt = now
+	h.startReaction(now)
 	h.pokeX, h.pokeY = px, py
 	h.pokeMsg = pokeMessages[h.pokeCount%len(pokeMessages)]
 	h.pokeCount++
@@ -134,6 +150,46 @@ func (h *hudWindow) triggerPoke(now time.Time, px, py float64) {
 		h.talkUntil[m.Agent] = now.Add(950 * time.Millisecond)
 	}
 	h.renderDirty = true
+}
+
+// startReaction plays the capsule click wave (red outline, happy eyes, hop)
+// without replacing the status text with a click phrase.
+func (h *hudWindow) startReaction(now time.Time) {
+	h.pokeAt = now
+	h.pokeMsg = ""
+	h.renderDirty = true
+}
+
+// pruneFlights drops expired cross-agent hops.
+func (h *hudWindow) pruneFlights(now time.Time) {
+	if len(h.flights) == 0 {
+		return
+	}
+	kept := h.flights[:0]
+	for _, f := range h.flights {
+		d := now.Sub(f.at)
+		if d < 0 || d >= flightDur {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	h.flights = kept
+}
+
+// activeFlights returns the hops currently animating with their progress.
+func (h *hudWindow) activeFlights(now time.Time) []sceneFlight {
+	if len(h.flights) == 0 {
+		return nil
+	}
+	out := make([]sceneFlight, 0, len(h.flights))
+	for _, f := range h.flights {
+		d := now.Sub(f.at)
+		if d < 0 || d >= flightDur {
+			continue
+		}
+		out = append(out, sceneFlight{from: f.from, to: f.to, p: d.Seconds() / flightDur.Seconds()})
+	}
+	return out
 }
 
 func (h *hudWindow) refreshWork() {
@@ -167,6 +223,7 @@ func (h *hudWindow) tick(now time.Time) {
 		h.pollSnapshot(now)
 	}
 	h.updateDemo(now)
+	h.pruneFlights(now)
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -260,6 +317,11 @@ func (h *hudWindow) tick(now time.Time) {
 			h.hoverKey = hit.key()
 		}
 	}
+	if h.hoverKey == "" && !h.dragging {
+		if z, ok := h.lay.capsuleHitAt(px, py); ok {
+			h.hoverKey = z.key()
+		}
+	}
 	if h.hasPressHit && h.lmbDown {
 		if hit, ok := h.lay.quickHitAt(px, py); ok && h.quickOn && hit.key() == h.pressHit.key() {
 			h.pressKey = hit.key()
@@ -300,6 +362,72 @@ func (h *hudWindow) pokeActive(now time.Time) bool {
 	return d >= 0 && d <= pokeDurSecs
 }
 
+// Animation frame pacing: idle icons float and blink at a low frame rate,
+// active states (working, waiting, talking, open panel, cross-agent hop)
+// step faster, and the staggered click wave runs fastest for its short life.
+const (
+	idleAnimStep   = 150 * time.Millisecond
+	activeAnimStep = 100 * time.Millisecond
+	pokeAnimStep   = 50 * time.Millisecond
+)
+
+func (h *hudWindow) pokeWaveActive(now time.Time) bool {
+	if h.pokeAt.IsZero() {
+		return false
+	}
+	d := now.Sub(h.pokeAt).Seconds()
+	return d >= 0 && d < pokeWaveDur(len(AgentOrder))
+}
+
+func (h *hudWindow) animStep(now time.Time) time.Duration {
+	if h.pokeWaveActive(now) {
+		return pokeAnimStep
+	}
+	if h.open > 0.01 || h.quickVis > 0.01 || h.demoMode || len(h.flights) > 0 {
+		return activeAnimStep
+	}
+	for _, until := range h.talkUntil {
+		if now.Before(until) {
+			return activeAnimStep
+		}
+	}
+	for _, m := range h.view.marks {
+		if m.Status == model.StatusWorking || m.Status == model.StatusWaitingApproval {
+			return activeAnimStep
+		}
+	}
+	if len(h.view.approvals) > 0 {
+		return activeAnimStep
+	}
+	return idleAnimStep
+}
+
+// animKey quantizes the animation clock to the current frame pacing so every
+// frame boundary marks the scene dirty while idle time stays smooth.
+func (h *hudWindow) animKey(now time.Time) string {
+	step := h.animStep(now)
+	frame := int64(0)
+	if !h.start.IsZero() {
+		if e := now.Sub(h.start); e > 0 {
+			frame = int64(e / step)
+		}
+	}
+	return fmt.Sprintf("%d@%d", frame, int64(step/time.Millisecond))
+}
+
+// flightKey lists the active cross-agent hops so adding or expiring a hop
+// triggers a repaint.
+func (h *hudWindow) flightKey() string {
+	if len(h.flights) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, f := range h.flights {
+		fmt.Fprintf(&b, "%s>%s@%d;", f.from, f.to, f.at.UnixMilli())
+	}
+	return b.String()
+}
+
 // sceneKey is the visual signature of the HUD. When it matches the last
 // painted frame nothing changed, so the layered window is left alone.
 func (h *hudWindow) sceneKey(now time.Time) string {
@@ -312,7 +440,7 @@ func (h *hudWindow) sceneKey(now time.Time) string {
 	}
 	poke := ""
 	if h.pokeActive(now) {
-		poke = h.pokeMsg
+		poke = "1:" + h.pokeMsg
 	}
 	open, quick := 0, 0
 	if h.open > 0.01 {
@@ -321,9 +449,10 @@ func (h *hudWindow) sceneKey(now time.Time) string {
 	if h.quickVis > 0.01 {
 		quick = 1
 	}
-	return fmt.Sprintf("%s|%s|%d|%d|%d|%d|%v|%v|%v|%s|%s|%s|%s|%s",
+	return fmt.Sprintf("%s|%s|%d|%d|%d|%d|%v|%v|%v|%s|%s|%s|%s|%s|%s|%s",
 		h.themeKey, normalizeTheme(h.dock.Theme), h.viewGen, h.quickIdx, open, quick,
-		h.pinned, h.dragging, h.quickOn, h.hoverKey, h.pressKey, flash, h.talkKey(now), poke)
+		h.pinned, h.dragging, h.quickOn, h.hoverKey, h.pressKey, flash, h.talkKey(now), poke,
+		h.animKey(now), h.flightKey())
 }
 
 // refreshTheme resolves the configured appearance to a concrete palette.
@@ -370,6 +499,7 @@ func (h *hudWindow) render(now time.Time, px, py float64) {
 		now:          now,
 		start:        h.start,
 		talking:      h.talkingNow(now),
+		flights:      h.activeFlights(now),
 		hoverKey:     h.hoverKey,
 		pressKey:     h.pressKey,
 		flash:        h.flash,

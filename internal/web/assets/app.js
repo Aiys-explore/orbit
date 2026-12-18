@@ -449,10 +449,23 @@
     if (flights.length) scheduleFlights(flights);
   }
 
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  // Cross-agent talk effect: highlight the flow card, let both mascots talk,
+  // and fly a comic message dot from the sender bot to the receiver bot.
+  // The global CSS guard disables animations/transitions, so the hop uses
+  // the Web Animations API (element.animate) and runs only for this cue.
   function scheduleFlights(flights) {
+    if (prefersReducedMotion()) return;
+    const seen = new Set();
+    let idx = 0;
     for (const f of flights) {
       const flowEl = Array.from(document.querySelectorAll('.flow-card')).find(n => n.dataset.key === 'am:' + f.flowId) || null;
       if (flowEl) {
+        flowEl.classList.remove('is-fresh');
+        void flowEl.offsetWidth;
         flowEl.classList.add('is-fresh');
         if (flowEl._freshTimer) clearTimeout(flowEl._freshTimer);
         flowEl._freshTimer = setTimeout(() => {
@@ -462,7 +475,72 @@
       }
       triggerTalk(f.fromAgent);
       triggerTalk(f.toAgent);
+      const key = f.flowId + '|' + f.fromAgent + '|' + f.toAgent;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const delay = idx++ * 220;
+      setTimeout(() => launchFlight(f.fromAgent, f.toAgent, flowEl), delay);
     }
+  }
+
+  function visibleRect(node) {
+    if (!node) return null;
+    const r = node.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    return r;
+  }
+
+  function onScreenRect(node) {
+    const r = visibleRect(node);
+    if (!r) return null;
+    if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return null;
+    return r;
+  }
+
+  function findFlowBot(flowEl, dirClass, agent) {
+    if (flowEl) {
+      const node = flowEl.querySelector('.flow-node.' + dirClass + ' .bot');
+      if (node && onScreenRect(node)) return node;
+    }
+    for (const bot of document.querySelectorAll('.bot')) {
+      if (bot.dataset.agent === agent && onScreenRect(bot)) return bot;
+    }
+    return null;
+  }
+
+  function launchFlight(fromAgent, toAgent, flowEl) {
+    const a = findFlowBot(flowEl, 'flow-from', fromAgent);
+    const b = findFlowBot(flowEl, 'flow-to', toAgent);
+    const ra = onScreenRect(a);
+    const rb = onScreenRect(b);
+    if (!ra || !rb) return;
+    const x0 = ra.left + ra.width / 2;
+    const y0 = ra.top + ra.height / 2;
+    const x1 = rb.left + rb.width / 2;
+    const y1 = rb.top + rb.height / 2;
+    const meta = (window.HudBot && HudBot.META[fromAgent]) || {};
+    const color = meta.color || '#1b86c9';
+    const particle = el('span', { class: 'flight-particle' });
+    particle.style.setProperty('--flight-color', color);
+    particle.style.setProperty('--flight-ink', meta.deep || '#14233a');
+    document.body.append(particle);
+    const midX = (x0 + x1) / 2;
+    const midY = Math.min(y0, y1) - 26;
+    let anim = null;
+    if (particle.animate) {
+      anim = particle.animate([
+        { transform: 'translate(' + x0 + 'px,' + y0 + 'px) scale(.45)', opacity: 0 },
+        { offset: .16, opacity: 1 },
+        { offset: .58, transform: 'translate(' + midX + 'px,' + midY + 'px) scale(1.2)', opacity: 1 },
+        { transform: 'translate(' + x1 + 'px,' + y1 + 'px) scale(.4)', opacity: 0 }
+      ], { duration: 920, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'forwards' });
+    }
+    const cleanup = () => {
+      particle.remove();
+      if (b) HudBot.talk(b, 1500);
+    };
+    if (anim && anim.finished && anim.finished.then) anim.finished.then(cleanup, cleanup);
+    else setTimeout(cleanup, 960);
   }
 
   /* ---------- render ---------- */

@@ -25,18 +25,6 @@ func postOpenSession(t *testing.T, e *testEnv, key string) (int, map[string]any)
 	return code, out
 }
 
-func rejectOpenCalls(t *testing.T, e *testEnv) {
-	t.Helper()
-	e.srv.OpenURL = func(string) error {
-		t.Fatal("OpenURL should not be called")
-		return nil
-	}
-	e.srv.FocusApp = func(string) openapp.FocusResult {
-		t.Fatal("FocusApp should not be called")
-		return openapp.FocusResult{}
-	}
-}
-
 func TestOpenSessionCodexDeepLink(t *testing.T) {
 	e := newTestEnv(t)
 	const id = "01a281d1-f349-73c1-ba2d-ffd009f95bb8"
@@ -44,7 +32,7 @@ func TestOpenSessionCodexDeepLink(t *testing.T) {
 	var opened string
 	e.srv.OpenURL = func(u string) error { opened = u; return nil }
 	e.srv.FocusApp = func(string) openapp.FocusResult {
-		t.Fatal("FocusApp should not be called for codex")
+		t.Fatal("FocusApp should not be called when the codex deep link works")
 		return openapp.FocusResult{}
 	}
 
@@ -57,21 +45,63 @@ func TestOpenSessionCodexDeepLink(t *testing.T) {
 	}
 }
 
-func TestOpenSessionCodexRejectsBadIDAndOpenError(t *testing.T) {
+func TestOpenSessionCodexFallsBackToForeground(t *testing.T) {
 	e := newTestEnv(t)
+	// A non-UUID Codex session cannot be deep linked, so the Codex window is
+	// brought to the foreground instead.
 	seedSession(e, "codex", "not-a-uuid")
-	rejectOpenCalls(t, e)
+	var focused []string
+	e.srv.OpenURL = func(string) error {
+		t.Fatal("OpenURL should not be called for a non-UUID session")
+		return nil
+	}
+	e.srv.FocusApp = func(agent string) openapp.FocusResult {
+		focused = append(focused, agent)
+		return openapp.FocusResult{OK: true}
+	}
 	code, out := postOpenSession(t, e, "codex:not-a-uuid")
-	if code != http.StatusOK || out["ok"] != false || !strings.Contains(out["reason"].(string), "UUID") {
-		t.Fatalf("bad uuid = %d %+v", code, out)
+	if code != http.StatusOK || out["ok"] != true || out["action"] != "foreground" {
+		t.Fatalf("bad uuid fallback = %d %+v", code, out)
+	}
+	if _, hasReason := out["reason"]; hasReason {
+		t.Fatalf("successful fallback should not carry a reason: %+v", out)
 	}
 
+	// A failing deep link also falls back to foregrounding Codex.
 	const id = "01a281d1-f349-73c1-ba2d-ffd009f95bb8"
 	seedSession(e, "codex", id)
 	e.srv.OpenURL = func(string) error { return errors.New("boom") }
+	e.srv.FocusApp = func(agent string) openapp.FocusResult {
+		focused = append(focused, "fallback:"+agent)
+		return openapp.FocusResult{OK: true}
+	}
 	code, out = postOpenSession(t, e, "codex:"+id)
-	if code != http.StatusOK || out["ok"] != false || !strings.Contains(out["reason"].(string), "boom") {
-		t.Fatalf("open error = %d %+v", code, out)
+	if code != http.StatusOK || out["ok"] != true || out["action"] != "foreground" {
+		t.Fatalf("open error fallback = %d %+v", code, out)
+	}
+
+	// When both the deep link and the window focus fail, the reason mentions
+	// the deep-link failure first and then the focus failure.
+	e.srv.FocusApp = func(agent string) openapp.FocusResult {
+		focused = append(focused, "fail:"+agent)
+		return openapp.FocusResult{Reason: "Windows 未允许自动切换前台窗口"}
+	}
+	code, out = postOpenSession(t, e, "codex:"+id)
+	if code != http.StatusOK || out["ok"] != false || out["action"] != "foreground" {
+		t.Fatalf("both failed = %d %+v", code, out)
+	}
+	reason, _ := out["reason"].(string)
+	if !strings.Contains(reason, "boom") || !strings.Contains(reason, "Windows") {
+		t.Fatalf("combined reason = %q", reason)
+	}
+	want := []string{"codex", "fallback:codex", "fail:codex"}
+	if len(focused) != len(want) {
+		t.Fatalf("focused = %v, want %v", focused, want)
+	}
+	for i := range want {
+		if focused[i] != want[i] {
+			t.Fatalf("focused = %v, want %v", focused, want)
+		}
 	}
 }
 
@@ -111,17 +141,67 @@ func TestOpenSessionForegroundsZCodeAndMiniMax(t *testing.T) {
 	}
 }
 
-func TestOpenSessionUnsupportedAndMissing(t *testing.T) {
+func TestOpenSessionUnsupportedFallsBackToFocusAttempt(t *testing.T) {
 	e := newTestEnv(t)
 	seedSession(e, "claude", "c1")
-	rejectOpenCalls(t, e)
+	e.srv.OpenURL = func(string) error {
+		t.Fatal("OpenURL should not be called for claude")
+		return nil
+	}
+	// Agents without a session deep link are still sent to FocusApp; here the
+	// real openapp resolver reports that claude has no window target.
+	var focused []string
+	e.srv.FocusApp = func(agent string) openapp.FocusResult {
+		focused = append(focused, agent)
+		return openapp.FocusResult{Reason: "该 Agent 暂不支持窗口前置"}
+	}
 	code, out := postOpenSession(t, e, "claude:c1")
-	if code != http.StatusOK || out["ok"] != false || out["action"] != "none" {
+	if code != http.StatusOK || out["ok"] != false || out["action"] != "foreground" {
 		t.Fatalf("unsupported = %d %+v", code, out)
 	}
+	if !strings.Contains(out["reason"].(string), "暂不支持窗口前置") {
+		t.Fatalf("unsupported reason = %+v", out)
+	}
+	if len(focused) != 1 || focused[0] != "claude" {
+		t.Fatalf("focused = %v, want [claude]", focused)
+	}
+
+	// If a focus target exists for any agent, the same request succeeds via
+	// the foreground fallback.
+	e.srv.FocusApp = func(string) openapp.FocusResult { return openapp.FocusResult{OK: true} }
+	code, out = postOpenSession(t, e, "claude:c1")
+	if code != http.StatusOK || out["ok"] != true || out["action"] != "foreground" {
+		t.Fatalf("foregrounded unsupported = %d %+v", code, out)
+	}
+
 	code, raw := e.do(t, http.MethodPost, "/api/sessions/open", map[string]string{"key": "codex:missing"})
 	if code != http.StatusNotFound {
 		t.Fatalf("missing session = %d %s", code, raw)
+	}
+}
+
+func TestOpenSessionMethodSharedByHUDAndHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	seedSession(e, "zcode", "sess_z")
+	e.srv.FocusApp = func(agent string) openapp.FocusResult {
+		if agent != "zcode" {
+			t.Fatalf("FocusApp(%q), want zcode", agent)
+		}
+		return openapp.FocusResult{OK: true}
+	}
+	res, found := e.srv.OpenSession("zcode:sess_z")
+	if !found || !res.OK || res.Action != "foreground" || res.Agent != "zcode" || res.SessionID != "sess_z" {
+		t.Fatalf("OpenSession = %+v found=%v", res, found)
+	}
+	if _, found := e.srv.OpenSession("zcode:missing"); found {
+		t.Fatal("unknown session key should report found=false")
+	}
+	if _, found := e.srv.OpenSession("   "); found {
+		t.Fatal("blank session key should report found=false")
+	}
+	rows := readActionLog(t, e)
+	if len(rows) != 1 || rows[0]["key"] != "zcode:sess_z" || rows[0]["action"] != "foreground" || rows[0]["ok"] != true {
+		t.Fatalf("action log rows = %+v", rows)
 	}
 }
 

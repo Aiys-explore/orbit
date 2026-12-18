@@ -32,11 +32,27 @@ func charPaletteFor(agent string) charPalette {
 	}
 }
 
+// blinkClosed reports whether an agent's eyes are mid-blink at time t. The
+// blink window is long enough to land on at least one animation frame at the
+// idle frame rate, and each agent has its own phase so icons never blink in
+// lockstep.
+func blinkClosed(t, seed float64) bool {
+	period := 3.4 + 0.35*math.Sin(seed*1.7)
+	if period <= 0.5 {
+		period = 3.4
+	}
+	phase := math.Mod(t+seed*0.61, period)
+	if phase < 0 {
+		phase += period
+	}
+	return phase < 0.18
+}
+
 // drawGrokEyes paints the minimal pill/arch eyes used on every logo block.
-// Expressions live entirely in the eyes: open vertical pills at rest, tilted
-// narrow pills while working, tall pills while waiting, up-arched happy eyes
-// when done or clicked, and × marks on error. The pose is static — no blink
-// or talking pulse runs on a timer.
+// Expressions live in the eyes: open vertical pills at rest, tilted narrow
+// pills while working, tall pills while waiting, up-arched happy eyes when
+// done or clicked, and × marks on error. Idle/working/waiting eyes blink
+// closed briefly every few seconds; happy and error eyes stay fixed.
 func drawGrokEyes(c *canvas, X, Y func(float64) float64, u, fx, fy, fs, gap float64, ink color, status model.Status, t, seed, react float64, talking bool) {
 	if gap <= 0 {
 		gap = 5.4 * fs
@@ -62,6 +78,13 @@ func drawGrokEyes(c *canvas, X, Y func(float64) float64, u, fx, fy, fs, gap floa
 		c.strokeArc(exR, ay, r, th, -math.Pi*0.88, -math.Pi*0.12, ink, 0.96)
 		return
 	}
+	if blinkClosed(t, seed) {
+		w := 2.9 * s
+		for _, ex := range []float64{exL, exR} {
+			c.strokeSegment(ex-w, cy, ex+w, cy, 2.6*s, ink, 0.96)
+		}
+		return
+	}
 	w, h, tilt := 5.2*s, 9.4*s, 0.0
 	switch status {
 	case model.StatusWorking:
@@ -78,10 +101,27 @@ func drawGrokEyes(c *canvas, X, Y func(float64) float64, u, fx, fy, fs, gap floa
 
 // drawCharacter paints one head-only logo-block mascot inside a 72x72 box
 // centered at (bx, by). Each agent fuses its logo into a solid colour block
-// that leaves a clean centre for the eyes; poses are flat and static, with
-// only a small size change for done/error/click states.
+// that leaves a clean centre for the eyes; status keeps its small size
+// change for done/error/click states and time adds a slight breathing scale.
 func drawCharacter(c *canvas, agent string, status model.Status, bx, by, size, u, t, seed, react float64, talking bool) {
 	pal := charPaletteFor(agent)
+	scale := 1.0
+	switch status {
+	case model.StatusWorking:
+		scale += 0.035 * math.Sin(t*2*math.Pi/1.15+seed)
+	case model.StatusWaitingApproval:
+		scale += 0.030 * math.Sin(t*2*math.Pi/1.45+seed)
+	case model.StatusDone:
+		scale += 0.020 * math.Sin(t*2*math.Pi/2.8+seed)
+	case model.StatusError:
+		scale += 0.015 * math.Sin(t*2*math.Pi/2.8+seed)
+	default:
+		scale += 0.025 * math.Sin(t*2*math.Pi/2.4+seed)
+	}
+	if talking {
+		scale += 0.045 * math.Sin(t*2*math.Pi*2.2+seed)
+	}
+	u *= scale
 	X := func(v float64) float64 { return bx + (v-36)*u }
 	Y := func(v float64) float64 { return by + (v-36)*u }
 	switch agent {

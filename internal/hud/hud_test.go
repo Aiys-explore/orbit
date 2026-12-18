@@ -232,33 +232,75 @@ func TestTalkTracker(t *testing.T) {
 			{Key: "claude:1", Agent: "claude", LastEvent: "UserPromptSubmit", LastEventAt: 100},
 		},
 		Messages: []model.Message{{ID: "m1", Agent: "codex"}},
+		AgentMessages: []model.AgentMessage{
+			{ID: "am1", FromAgent: "codex", ToAgent: "zcode"},
+		},
 	}
-	if got := tt.ingest(base); len(got) != 0 {
-		t.Fatalf("first ingest should be silent, got %v", got)
+	cue := tt.ingest(base)
+	if len(cue.agents) != 0 || len(cue.flights) != 0 {
+		t.Fatalf("first ingest should be silent, got %+v", cue)
 	}
-	if got := tt.ingest(base); len(got) != 0 {
-		t.Fatalf("unchanged snapshot should be silent, got %v", got)
+	if cue = tt.ingest(base); len(cue.agents) != 0 || len(cue.flights) != 0 {
+		t.Fatalf("unchanged snapshot should be silent, got %+v", cue)
 	}
 
 	next := base
 	next.Messages = append([]model.Message{{ID: "m2", Agent: "codex"}}, base.Messages...)
-	if got := tt.ingest(next); len(got) != 1 || got[0] != "codex" {
-		t.Fatalf("new message agents = %v, want [codex]", got)
+	if cue = tt.ingest(next); len(cue.agents) != 1 || cue.agents[0] != "codex" || len(cue.flights) != 0 {
+		t.Fatalf("new message = %+v, want agents [codex]", cue)
 	}
 
 	next2 := next
 	next2.Sessions = []model.Session{
 		{Key: "claude:1", Agent: "claude", LastEvent: "Stop", LastEventAt: 200},
 	}
-	if got := tt.ingest(next2); len(got) != 1 || got[0] != "claude" {
-		t.Fatalf("session event agents = %v, want [claude]", got)
+	if cue = tt.ingest(next2); len(cue.agents) != 1 || cue.agents[0] != "claude" {
+		t.Fatalf("session event = %+v, want agents [claude]", cue)
 	}
 
 	next3 := next2
 	next3.Sessions = append(append([]model.Session{}, next2.Sessions...),
 		model.Session{Key: "zcode:9", Agent: "zcode", LastEvent: "UserPromptSubmit", LastEventAt: 300})
 	next3.Messages = append([]model.Message{{ID: "m3", Agent: "zcode"}}, next2.Messages...)
-	if got := tt.ingest(next3); len(got) != 1 || got[0] != "zcode" {
-		t.Fatalf("duplicate agent events = %v, want [zcode]", got)
+	if cue = tt.ingest(next3); len(cue.agents) != 1 || cue.agents[0] != "zcode" {
+		t.Fatalf("duplicate agent events = %+v, want agents [zcode]", cue)
+	}
+
+	// A new cross-agent root makes both Agents talk and records one hop
+	// from sender to receiver. Replies that arrive with the new root do not
+	// add a reverse hop on the same poll.
+	next4 := next3
+	next4.AgentMessages = []model.AgentMessage{
+		{ID: "am2", FromAgent: "codex", ToAgent: "minimax-code", Replies: []model.AgentReply{
+			{ID: "ar1", FromAgent: "minimax-code"},
+		}},
+		{ID: "am1", FromAgent: "codex", ToAgent: "zcode"},
+	}
+	cue = tt.ingest(next4)
+	if len(cue.agents) != 2 || cue.agents[0] != "codex" || cue.agents[1] != "minimax-code" {
+		t.Fatalf("new agent message agents = %v, want [codex minimax-code]", cue.agents)
+	}
+	if len(cue.flights) != 1 || cue.flights[0] != (talkFlight{from: "codex", to: "minimax-code"}) {
+		t.Fatalf("new agent message flights = %+v", cue.flights)
+	}
+
+	// A new reply on an existing root hops back to the root's sender.
+	next5 := next4
+	next5.AgentMessages = []model.AgentMessage{
+		{ID: "am2", FromAgent: "codex", ToAgent: "minimax-code", Replies: []model.AgentReply{
+			{ID: "ar1", FromAgent: "minimax-code"},
+			{ID: "ar2", FromAgent: "minimax-code"},
+		}},
+		{ID: "am1", FromAgent: "codex", ToAgent: "zcode"},
+	}
+	cue = tt.ingest(next5)
+	if len(cue.agents) != 2 || cue.agents[0] != "minimax-code" || cue.agents[1] != "codex" {
+		t.Fatalf("reply agents = %v, want [minimax-code codex]", cue.agents)
+	}
+	if len(cue.flights) != 1 || cue.flights[0] != (talkFlight{from: "minimax-code", to: "codex"}) {
+		t.Fatalf("reply flights = %+v", cue.flights)
+	}
+	if cue = tt.ingest(next5); len(cue.agents) != 0 || len(cue.flights) != 0 {
+		t.Fatalf("unchanged agent messages should be silent, got %+v", cue)
 	}
 }

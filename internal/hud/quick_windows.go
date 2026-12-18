@@ -88,7 +88,7 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		}
 		te.drawLine(c, sc.flash, int(math.Round(rowX+2)), int(math.Round(fy)), 12, 400, fl, 1, int(rowW-4))
 	} else {
-		te.drawLine(c, "点胶囊收起 · 悬停胶囊看详情", int(math.Round(rowX+2)), int(math.Round(fy)),
+		te.drawLine(c, "点状态区收起 · 悬停胶囊看详情", int(math.Round(rowX+2)), int(math.Round(fy)),
 			11, 400, th.dim, 1, int(rowW-4))
 	}
 }

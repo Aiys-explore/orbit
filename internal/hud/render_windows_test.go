@@ -262,11 +262,23 @@ func TestPanelSpecAndHelpers(t *testing.T) {
 	if got := sessionTitle(model.Session{Key: "x", SessionID: "sid"}); got != "sid" {
 		t.Fatalf("sessionTitle = %q", got)
 	}
-	if got := capsuleStatus(Summary{Pending: 2, Working: 3}); !strings.Contains(got, "待审批") {
+	if got := capsuleStatus(Summary{Pending: 2, Working: 3}); got != "2 需要审批" {
 		t.Fatalf("capsuleStatus pending = %q", got)
 	}
-	if got := capsuleStatus(Summary{}); got != "待命" {
-		t.Fatalf("capsuleStatus empty = %q", got)
+	if got := capsuleStatus(Summary{Working: 3}); got != "3 工作中" {
+		t.Fatalf("capsuleStatus working = %q", got)
+	}
+	for _, sum := range []Summary{
+		{},
+		{Total: 4, Done: 3, Error: 1},
+		{Total: 2, Done: 2},
+	} {
+		if got := capsuleStatus(sum); got != "" {
+			t.Fatalf("capsuleStatus(%+v) = %q, want empty", sum, got)
+		}
+	}
+	if got := capsuleTrailingText(Summary{Total: 2, Done: 2}); got != "⋯" {
+		t.Fatalf("capsuleTrailingText(empty status) = %q", got)
 	}
 }
 
@@ -331,7 +343,7 @@ func TestRenderSceneAndBots(t *testing.T) {
 			model.StatusIdle, model.StatusWorking, model.StatusWaitingApproval,
 			model.StatusDone, model.StatusError,
 		} {
-			drawBot(cb, agent, st, 70, 70, 48, 2.3, botAnim{talking: st == model.StatusWorking, poke: 0.2, index: 1})
+			drawBot(cb, agent, st, 70, 70, 48, 2.3, botAnim{talking: st == model.StatusWorking, pokeOn: true, pokeElapsed: 0.2, index: 1})
 		}
 	}
 	if countOpaque(cb) == 0 {
@@ -343,12 +355,14 @@ func TestActivateHit(t *testing.T) {
 	var gotID, gotDecision string
 	var resolveErr error
 	opened := false
+	var jumped string
 	h := &hudWindow{opts: Options{
 		Resolve: func(id, decision string) error {
 			gotID, gotDecision = id, decision
 			return resolveErr
 		},
-		OpenPanel: func() { opened = true },
+		OpenPanel:   func() { opened = true },
+		OpenSession: func(key string) error { jumped = key; return nil },
 	}}
 	now := time.Now()
 	h.activateHit(hitArea{kind: "allow", id: "apr1", decision: "allow_once"}, now)
@@ -364,14 +378,26 @@ func TestActivateHit(t *testing.T) {
 	if !h.flashBad || !strings.Contains(h.flash, "操作失败") {
 		t.Fatalf("error flash = %q bad=%v", h.flash, h.flashBad)
 	}
-	h.activateHit(hitArea{kind: "session", id: "codex:2"}, now)
-	if !opened {
-		t.Fatal("session hit should call OpenPanel")
+	h.flash, h.flashBad = "", false
+	h.activateHit(hitArea{kind: "session", id: "codex:2", sessionKey: "codex:2"}, now)
+	if opened {
+		t.Fatal("session hit must jump to the session, not open the web panel")
+	}
+	if jumped != "codex:2" {
+		t.Fatalf("session hit jumped to %q, want codex:2", jumped)
+	}
+	if h.flashBad {
+		t.Fatalf("successful session jump should not flash an error: %q", h.flash)
 	}
 	h2 := &hudWindow{}
 	h2.activateHit(hitArea{kind: "allow", id: "apr3", decision: "allow_once"}, now)
 	if !h2.flashBad {
 		t.Fatal("missing Resolve callback should report an error flash")
+	}
+	h3 := &hudWindow{}
+	h3.activateHit(hitArea{kind: "session", id: "codex:2", sessionKey: "codex:2"}, now)
+	if !h3.flashBad || !strings.Contains(h3.flash, "未连接") {
+		t.Fatalf("missing OpenSession callback flash = %q bad=%v", h3.flash, h3.flashBad)
 	}
 }
 
@@ -436,11 +462,11 @@ func TestPanelHintTextFitsWithoutTruncation(t *testing.T) {
 		t.Fatalf("newTextEngine: %v", err)
 	}
 	defer te.close()
-	hint := "悬停展开 · 点击胶囊快捷操作 · 拖动停靠 · 滚轮缩放 · 右键更多"
+	hint := "点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键"
 	if w, maxW := te.measure(hint, 11, 400), int(panelWidth-2*panelPad-8); w > maxW {
 		t.Fatalf("panel hint width %d > %d", w, maxW)
 	}
-	quickHint := "点胶囊收起 · 悬停胶囊看详情"
+	quickHint := "点状态区收起 · 悬停胶囊看详情"
 	if w, maxW := te.measure(quickHint, 11, 400), int(quickWidth-2*quickPad-4); w > maxW {
 		t.Fatalf("quick hint width %d > %d", w, maxW)
 	}
@@ -495,29 +521,55 @@ func TestCapsuleStatusWidthUsesMinFontAtMinScale(t *testing.T) {
 	lay := computeLayout(te, view, dock, Rect{X: 0, Y: 0, W: 1920, H: 1080})
 	s := MinScale
 	slots := len(view.marks)
-	statusW := float64(te.measure(capsuleStatus(view.sum), minStatusFontPx, 600))
+	statusW := float64(te.measure(capsuleTrailingText(view.sum), minStatusFontPx, 400))
+	if pokeW := float64(te.measure(pokeMessages[0], minStatusFontPx, 400)); pokeW > statusW {
+		statusW = pokeW
+	}
 	botsW := float64(slots)*botSlot*s - 2*s
 	pad := capsulePad * s
 	want := pad + capsuleLogo*s + 8*s + botsW + 10*s + 7*s + 5*s + statusW + pad
 	if diff := lay.capsuleSize.w - want; diff > 0.01 || diff < -0.01 {
 		t.Fatalf("capsule width at %.0f%% = %.2f, want %.2f (status text measured at %dpx)", s*100, lay.capsuleSize.w, want, minStatusFontPx)
 	}
-	smallW := float64(te.measure(capsuleStatus(view.sum), 9, 600))
+	smallW := float64(te.measure(capsuleTrailingText(view.sum), 9, 400))
 	if statusW <= smallW {
 		t.Fatalf("status width at %dpx (%.0f) should exceed 9px width (%.0f)", minStatusFontPx, statusW, smallW)
 	}
+	// With no approval/working summary the capsule still reserves room for
+	// the placeholder and the longest click phrase, so nothing overflows.
+	emptyView := view
+	emptyView.sum = Summary{Total: 3, Done: 3}
+	emptyLay := computeLayout(te, emptyView, dock, Rect{X: 0, Y: 0, W: 1920, H: 1080})
+	emptyStatus := float64(te.measure("⋯", minStatusFontPx, 400))
+	emptyPoke := float64(te.measure(pokeMessages[0], minStatusFontPx, 400))
+	wantEmpty := pad + capsuleLogo*s + 8*s + botsW + 10*s + 7*s + 5*s + emptyPoke + pad
+	if diff := emptyLay.capsuleSize.w - wantEmpty; diff > 0.01 || diff < -0.01 {
+		t.Fatalf("empty capsule width = %.2f, want %.2f (placeholder %.0f, poke reserve %.0f)", emptyLay.capsuleSize.w, wantEmpty, emptyStatus, emptyPoke)
+	}
 }
 
-func TestPokeReactionIsStaticForEverySlot(t *testing.T) {
-	if got := pokeReactionPhase(-1); got != -1 {
-		t.Fatalf("inactive poke phase = %v, want -1", got)
+func TestPokeReactionStartsOnFirstFrameAndStaggers(t *testing.T) {
+	// Every slot is already reacting on the first tick (elapsed 0).
+	for i := 0; i < len(AgentOrder); i++ {
+		if got := (botAnim{pokeOn: true, pokeElapsed: 0, index: i}).reaction(); got != 0 {
+			t.Fatalf("slot %d at elapsed 0 = %v, want 0", i, got)
+		}
 	}
-	for _, elapsed := range []float64{0, 0.02, pokeDurSecs} {
-		phase := pokeReactionPhase(elapsed)
-		for i := 0; i < len(AgentOrder); i++ {
-			if got := (botAnim{poke: phase, index: i}).reaction(); got < 0 {
-				t.Fatalf("elapsed %.2f slot %d reaction = %v, want active", elapsed, i, got)
-			}
+	// Halfway through the wave earlier slots are further along than later
+	// ones, and the whole wave ends before the poke outline expires.
+	mid := 0.3
+	first := (botAnim{pokeOn: true, pokeElapsed: mid, index: 0}).reaction()
+	last := (botAnim{pokeOn: true, pokeElapsed: mid, index: len(AgentOrder) - 1}).reaction()
+	if first <= last {
+		t.Fatalf("reaction should ripple: slot0=%v last=%v", first, last)
+	}
+	end := pokeWaveDur(len(AgentOrder)) + 0.01
+	if end > pokeDurSecs {
+		t.Fatalf("poke wave duration %.2f exceeds poke outline %.2f", end, pokeDurSecs)
+	}
+	for i := 0; i < len(AgentOrder); i++ {
+		if got := (botAnim{pokeOn: true, pokeElapsed: end, index: i}).reaction(); got >= 0 {
+			t.Fatalf("slot %d after wave = %v, want inactive", i, got)
 		}
 	}
 }
@@ -601,5 +653,30 @@ func TestSceneKeyTracksVisualState(t *testing.T) {
 	h.open = 1
 	if got := h.sceneKey(pokeNow); got == base {
 		t.Fatal("open panel should change sceneKey")
+	}
+}
+
+func TestHeadingPillHasNoDecorativeRedDot(t *testing.T) {
+	te, err := newTextEngine()
+	if err != nil {
+		t.Fatalf("newTextEngine: %v", err)
+	}
+	defer te.close()
+	const label = "快捷操作"
+	for _, theme := range []string{ThemeDark, ThemeLight, ThemeWarm} {
+		th := paletteFor(theme)
+		c := newCanvas(200, 40)
+		tw := te.measure(label, 12, 400)
+		end := drawHeadingPill(c, te, label, 10, 20, 12, th)
+		if want := 10 + float64(tw) + 24; end != want {
+			t.Fatalf("%s pill width = %.1f, want %.1f", theme, end-10, want-10)
+		}
+		// The old decorative dot sat at (x+10, cy). With symmetric padding
+		// that pixel is now plain pill accent, never the pop red colour.
+		got := c.pix[20*c.w+20]
+		want := packPixel(1, th.accent.r, th.accent.g, th.accent.b)
+		if got != want {
+			t.Fatalf("%s pill left padding = %#x, want accent %#x", theme, got, want)
+		}
 	}
 }

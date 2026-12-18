@@ -51,56 +51,100 @@ func agentSeed(agent string) float64 {
 // botAnim carries the per-mark animation inputs beyond time and status.
 type botAnim struct {
 	talking bool
-	// poke is the seconds elapsed since the last capsule click; values <= 0
-	// mean no click reaction is playing.
-	poke float64
-	// index is the mark's slot in the capsule, used to stagger reactions.
+	// pokeOn reports whether a capsule click reaction is playing and
+	// pokeElapsed is how many seconds ago it started. The zero value keeps
+	// the bot in its normal idle animation.
+	pokeOn      bool
+	pokeElapsed float64
+	// index is the mark's slot in the capsule, used to stagger the reaction
+	// wave. Slots before their stagger time hold the first reaction frame.
 	index int
 }
 
 // reaction returns the click reaction progress in 0..1, or -1 when inactive.
+// At elapsed 0 every slot reports 0 (happy eyes, anticipation pose) so the
+// very first frame after a click already reacts on all icons; the hop then
+// ripples slot by slot.
 func (a botAnim) reaction() float64 {
-	if a.poke <= 0 {
+	if !a.pokeOn {
 		return -1
 	}
-	q := a.poke - float64(a.index)*pokeReactStagger
-	if q <= 0 || q >= pokeReactDur {
+	q := a.pokeElapsed - float64(a.index)*pokeReactStagger
+	if q < 0 {
+		q = 0
+	}
+	if q >= pokeReactDur {
 		return -1
 	}
 	return q / pokeReactDur
 }
 
+// botBob is the vertical offset (in CSS pixels) of the mascot at time t.
+// Idle/done icons float gently, working and waiting icons bob faster, a
+// talking icon adds a quick excited bounce and the click reaction hops once
+// per wave slot.
+func botBob(status model.Status, t, seed, react float64, talking bool, u float64) float64 {
+	if react >= 0 {
+		return -math.Sin(math.Pi*react)*4.8*u + math.Sin(2*math.Pi*react)*0.7*u
+	}
+	amp, period := 2.6, 2.4
+	switch status {
+	case model.StatusWorking:
+		amp, period = 3.0, 1.15
+	case model.StatusWaitingApproval:
+		amp, period = 3.0, 1.45
+	case model.StatusError:
+		amp, period = 1.4, 2.8
+	case model.StatusDone:
+		amp, period = 2.0, 2.8
+	}
+	bob := math.Sin(t*2*math.Pi/period+seed) * amp * u
+	if talking {
+		bob += math.Sin(t*2*math.Pi/0.42+seed) * 1.8 * u
+	}
+	return bob
+}
+
 // drawBot renders one flat, inked logo-head mascot in a size x size box
-// centered at (cx, cy). Status picks a static ring, expression and badge; a
-// click reaction adds happy eyes and spark dots. Nothing is driven by
-// wall-clock time, so an idle HUD only redraws when state changes.
+// centered at (cx, cy). t is the animation clock in seconds; status picks
+// the ring, expression and badge, while time drives the light idle float,
+// blinking eyes, pulsing work dots, breathing approval ring, talking bubble
+// dots and the click reaction wave.
 func drawBot(c *canvas, agent string, status model.Status, cx, cy, size, t float64, anim botAnim) {
 	if size <= 2 {
 		return
 	}
 	main, _ := agentPalette(agent)
 	u := size / 72.0
+	seed := agentSeed(agent)
 	react := anim.reaction()
-	bx, by := cx, cy
+	bob := botBob(status, t, seed, react, anim.talking, u)
+	bx, by := cx, cy+bob
 
 	switch status {
 	case model.StatusWaitingApproval:
-		// Static amber ring instead of a breathing glow.
-		c.strokeArc(bx, by, size*0.50, size*0.045, -math.Pi, math.Pi, colAmber, 0.95)
+		// Amber ring breathes slowly by scaling its radius around the icon.
+		pulse := 0.5 + 0.5*math.Sin(t*2*math.Pi/1.45+seed)
+		r := size * 0.50 * (1 + 0.035*pulse)
+		c.strokeArc(bx, by, r, size*0.045, -math.Pi, math.Pi, colAmber, 0.95)
 	case model.StatusWorking:
-		// Three fixed thinking dots on the upper-left arc.
-		for _, ang := range []float64{-2.55, -2.25, -1.95} {
-			c.fillCircle(bx+math.Cos(ang)*size*0.50, by+math.Sin(ang)*size*0.50, size*0.05, main, 0.95)
+		// Three thinking dots on the upper-left arc pulse in sequence.
+		for i, ang := range []float64{-2.55, -2.25, -1.95} {
+			pulse := 0.5 + 0.5*math.Sin(t*2*math.Pi*1.5-float64(i)*1.05)
+			r := size * (0.036 + 0.034*pulse)
+			c.fillCircle(bx+math.Cos(ang)*size*0.50, by+math.Sin(ang)*size*0.50, r, main, 0.95)
 		}
 	}
 
-	drawCharacter(c, agent, status, bx, by, size, u, t, 0, react, anim.talking)
+	drawCharacter(c, agent, status, bx, by, size, u, t, seed, react, anim.talking)
 
 	if react >= 0 {
+		// Two spark dots twinkle while the reaction wave is active.
 		for i := 0; i < 2; i++ {
 			ang := -math.Pi*0.78 + float64(i)*math.Pi*0.52
-			rr := size * 0.52
-			c.fillCircle(bx+math.Cos(ang)*rr, by+math.Sin(ang)*rr, size*0.05, colYellow, 1)
+			rr := size * (0.52 + 0.025*math.Sin(math.Pi*react))
+			tw := 0.5 + 0.5*math.Sin(t*2*math.Pi*4+float64(i)*2.2)
+			c.fillCircle(bx+math.Cos(ang)*rr, by+math.Sin(ang)*rr, size*0.05*(0.75+0.4*tw), colYellow, 0.7+0.3*tw)
 		}
 	}
 
@@ -134,7 +178,9 @@ func drawBot(c *canvas, agent string, status model.Status, cx, cy, size, t float
 		c.strokeRoundRect(bx0, by0, bw, bh, 8*u, 1.2*u, colInk, 0.75)
 		for i := 0; i < 3; i++ {
 			dx := bx0 + (6.5+float64(i)*6.5)*u
-			c.fillCircle(dx, by0+8.2*u, 1.7*u, colInk, 0.9)
+			// Typing-indicator dots bounce one after another.
+			lift := math.Max(0, math.Sin(t*2*math.Pi*3.2-float64(i)*0.95)) * 1.7 * u
+			c.fillCircle(dx, by0+8.2*u-lift, 1.7*u, colInk, 0.9)
 		}
 	}
 }

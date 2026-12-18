@@ -26,6 +26,12 @@ const (
 	capsuleTall   = 54.0
 	capsuleNarrow = 54.0
 
+	// Capsule hot-zone kinds. The capsule is split into the leading Logo,
+	// one zone per Agent icon and the trailing status area.
+	capHitLogo  = "logo"
+	capHitAgent = "agent"
+	capHitRest  = "rest"
+
 	quickWidth       = 340.0
 	quickPad         = 12.0
 	quickHeaderH     = 28.0
@@ -46,8 +52,8 @@ func (r rectF) contains(px, py float64) bool {
 }
 
 type hitArea struct {
-	kind       string // "allow", "deny" or "session"
-	id         string // approval id or session key
+	kind       string // "allow", "deny", "session", "logo", "agent" or "rest"
+	id         string // approval id, session key, agent id or zone name
 	decision   string
 	sessionKey string
 	x, y, w, h float64
@@ -165,6 +171,7 @@ type hudLayout struct {
 
 	capsuleSize rectF // w, h only
 	capsule     rectF
+	capHits     []hitArea
 	panel       rectF
 	panelW      float64
 	panelH      float64
@@ -206,21 +213,28 @@ func statusFontPx(scale float64) int {
 	return px
 }
 
+// capsuleStatus returns the only two activity summaries the capsule shows:
+// pending approvals first, then working sessions. Anything else stays empty
+// so the capsule never advertises finished/error/session-count states.
 func capsuleStatus(sum Summary) string {
 	switch {
 	case sum.Pending > 0:
-		return fmt.Sprintf("%d 待审批", sum.Pending)
+		return fmt.Sprintf("%d 需要审批", sum.Pending)
 	case sum.Working > 0:
 		return fmt.Sprintf("%d 工作中", sum.Working)
-	case sum.Error > 0:
-		return fmt.Sprintf("%d 出错", sum.Error)
-	case sum.Done > 0:
-		return fmt.Sprintf("%d 已完成", sum.Done)
-	case sum.Total > 0:
-		return fmt.Sprintf("%d 个会话", sum.Total)
 	default:
-		return "待命"
+		return ""
 	}
+}
+
+// capsuleTrailingText is the label painted in the capsule's trailing zone
+// when no approval or working summary is shown: a muted ellipsis marks the
+// click target for the quick actions without posing as a status.
+func capsuleTrailingText(sum Summary) string {
+	if status := capsuleStatus(sum); status != "" {
+		return status
+	}
+	return "⋯"
 }
 
 func clampRange(v, lo, hi float64) float64 {
@@ -283,7 +297,12 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 		slots = 1
 	}
 	if lay.horizontal {
-		statusW := float64(te.measure(capsuleStatus(view.sum), statusFontPx(s), 400))
+		statusW := float64(te.measure(capsuleTrailingText(view.sum), statusFontPx(s), 400))
+		// Reserve room for the longest click phrase so a poke message never
+		// outgrows the capsule when no approval/working summary is shown.
+		if pw := float64(te.measure(pokeMessages[0], statusFontPx(s), 400)); pw > statusW {
+			statusW = pw
+		}
 		botsW := float64(slots)*botSlot*s - 2*s
 		pad := capsulePad * s
 		lay.capsuleSize = rectF{
@@ -318,6 +337,7 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 		cx := clampRange(work.X+dock.Offset*work.W-lay.originX, sw/2+8, CanvasW-sw/2-8)
 		lay.capsule = rectF{x: cx - sw/2, y: 8, w: sw, h: sh}
 	}
+	lay.capHits = buildCapsuleHits(&lay, slots, view.marks)
 
 	pw, ph := lay.panelW, lay.panelH
 	var px, py float64
@@ -431,6 +451,63 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 		})
 	}
 	return lay
+}
+
+// buildCapsuleHits splits the capsule into adjacent, non-overlapping hot
+// zones that match the geometry drawCapsule paints: the leading Logo, one
+// cell per Agent slot, then the trailing status area. Zones touch without
+// gaps so the pointer never crosses a dead strip between Logo and icons.
+func buildCapsuleHits(lay *hudLayout, slots int, marks []AgentMark) []hitArea {
+	if slots < 1 {
+		slots = 1
+	}
+	s := lay.scaleFactor()
+	cap := lay.capsule
+	pad := capsulePad * s
+	logo := capsuleLogo * s
+	slot := botSlot * s
+	gap := 8 * s
+	hits := make([]hitArea, 0, slots+2)
+	agentAt := func(i int) string {
+		if i >= 0 && i < len(marks) {
+			return marks[i].Agent
+		}
+		return ""
+	}
+	if lay.horizontal {
+		logoEnd := cap.x + pad + logo + gap
+		hits = append(hits, hitArea{kind: capHitLogo, id: "logo", x: cap.x, y: cap.y, w: logoEnd - cap.x, h: cap.h})
+		x := logoEnd
+		for i := 0; i < slots; i++ {
+			hits = append(hits, hitArea{kind: capHitAgent, id: agentAt(i), x: x, y: cap.y, w: slot, h: cap.h})
+			x += slot
+		}
+		if restW := cap.x + cap.w - x; restW > 0 {
+			hits = append(hits, hitArea{kind: capHitRest, id: "rest", x: x, y: cap.y, w: restW, h: cap.h})
+		}
+		return hits
+	}
+	logoEnd := cap.y + 11*s + logo + gap
+	hits = append(hits, hitArea{kind: capHitLogo, id: "logo", x: cap.x, y: cap.y, w: cap.w, h: logoEnd - cap.y})
+	y := logoEnd
+	for i := 0; i < slots; i++ {
+		hits = append(hits, hitArea{kind: capHitAgent, id: agentAt(i), x: cap.x, y: y, w: cap.w, h: slot})
+		y += slot
+	}
+	if restH := cap.y + cap.h - y; restH > 0 {
+		hits = append(hits, hitArea{kind: capHitRest, id: "rest", x: cap.x, y: y, w: cap.w, h: restH})
+	}
+	return hits
+}
+
+// capsuleHitAt resolves a point inside the capsule to its hot zone.
+func (lay *hudLayout) capsuleHitAt(px, py float64) (hitArea, bool) {
+	for _, h := range lay.capHits {
+		if h.contains(px, py) {
+			return h, true
+		}
+	}
+	return hitArea{}, false
 }
 
 func (lay *hudLayout) hitAt(px, py float64, panelActive bool) (hitArea, bool) {
