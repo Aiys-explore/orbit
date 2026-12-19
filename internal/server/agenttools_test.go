@@ -3,11 +3,16 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"orbit/internal/acp"
 	"orbit/internal/hooks"
+	"orbit/internal/model"
+	"orbit/internal/store"
 )
 
 func hookCallWithChain(t *testing.T, e *testEnv, agent, payload, chain string) (int, string) {
@@ -190,6 +195,79 @@ func TestACPMiniMaxHooksRecordChainForMCPCaller(t *testing.T) {
 	}
 	if got := replyToolName("minimax-code"); got != "mcp__agent-hud__send_message" {
 		t.Fatalf("minimax reply tool = %q", got)
+	}
+}
+
+func agentSessionIsSelf(out map[string]any, client, id string) bool {
+	rows, _ := out["sessions"].([]any)
+	for _, r := range rows {
+		row, ok := r.(map[string]any)
+		if ok && row["client"] == client && row["id"] == id && row["self"] == true {
+			return true
+		}
+	}
+	return false
+}
+
+func TestACPMiniMaxIdentityAfterReloadAndFailClosed(t *testing.T) {
+	e := newTestEnv(t)
+	key := e.st.EnsureSession("minimax-code", "acp-m1", "MiniMax ACP · Test", true)
+	e.st.UpdateSession(key, func(s *model.Session) { s.HookPIDs = []int{9999} })
+
+	// Reloading the persisted store clears in-memory hook process chains.
+	reloaded := store.New(filepath.Join(e.dir, "state.json"))
+	sess, ok := reloaded.GetSession(key)
+	if !ok || len(sess.HookPIDs) != 0 {
+		t.Fatalf("reloaded session = %+v ok=%v", sess, ok)
+	}
+	srv := New(reloaded, e.token, `C:\fake\orbit.exe`, "test", acp.NewManager(reloaded))
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	env := &testEnv{srv: srv, st: reloaded, ts: ts, dir: e.dir, token: e.token}
+
+	// A stale chain from before the restart must not attribute the caller.
+	_, out := callAgentTool(t, env, "send_message", map[string]any{"client": "minimax-code", "ancestors": []int{9999}}, map[string]any{"to": "acp-m1", "text": "hi"})
+	reason, _ := out["reason"].(string)
+	if out["delivered"] != false || !strings.Contains(reason, "无法判断") {
+		t.Fatalf("stale chain send_message = %+v", out)
+	}
+
+	// The session-scoped env injected on resume identifies the ACP session
+	// even while HookPIDs are empty.
+	_, out = callAgentTool(t, env, "list_sessions", map[string]any{"client": "minimax-code", "envSessionId": "acp-m1"}, map[string]any{})
+	if !agentSessionIsSelf(out, "minimax-code", "acp-m1") {
+		t.Fatalf("envSessionId did not resolve ACP session as self: %+v", out)
+	}
+
+	// An unknown env id is refused and must not create a ghost session.
+	_, out = callAgentTool(t, env, "send_message", map[string]any{"client": "minimax-code", "envSessionId": "ghost-1"}, map[string]any{"to": "acp-m1", "text": "hi"})
+	reason, _ = out["reason"].(string)
+	if out["delivered"] != false || !strings.Contains(reason, "无法判断") {
+		t.Fatalf("unknown env send_message = %+v", out)
+	}
+	if _, ok := reloaded.GetSession("minimax-code:ghost-1"); ok {
+		t.Fatal("unknown env id created a ghost session")
+	}
+
+	// Two ACP sessions sharing the same hook chain are ambiguous; refuse
+	// instead of guessing which one is the caller.
+	reloaded.EnsureSession("minimax-code", "acp-m2", "MiniMax ACP · Test 2", true)
+	for _, id := range []string{"acp-m1", "acp-m2"} {
+		payload := `{"hook_event_name":"PreToolUse","session_id":"` + id + `","tool_name":"bash","tool_input":{}}`
+		if code, body := hookCallWithChain(t, env, "minimax-code", payload, "777,666"); code != 200 {
+			t.Fatalf("acp duplicate hook = %d %s", code, body)
+		}
+	}
+	_, out = callAgentTool(t, env, "send_message", map[string]any{"client": "minimax-code", "ancestors": []int{777}}, map[string]any{"to": "acp-m2", "text": "hi"})
+	reason, _ = out["reason"].(string)
+	if out["delivered"] != false || !strings.Contains(reason, "无法判断") {
+		t.Fatalf("ambiguous chain send_message = %+v", out)
+	}
+
+	// Explicit env identity remains authoritative when the chain is ambiguous.
+	_, out = callAgentTool(t, env, "list_sessions", map[string]any{"client": "minimax-code", "envSessionId": "acp-m1", "ancestors": []int{777}}, map[string]any{})
+	if !agentSessionIsSelf(out, "minimax-code", "acp-m1") {
+		t.Fatalf("explicit env id should win over ambiguous chain: %+v", out)
 	}
 }
 

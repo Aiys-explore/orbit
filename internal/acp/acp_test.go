@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -226,6 +227,23 @@ func helperMain() {
 					_ = f.Close()
 				}
 			}
+			var resumeParams struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(msg.Params, &resumeParams)
+			if resumeParams.SessionID == "acp-invalid" {
+				helperSend(out, map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32000, "message": "session not found"},
+				})
+				continue
+			}
+			if delay := os.Getenv("ACP_TEST_RESUME_DELAY_MS"); delay != "" {
+				if ms, derr := strconv.Atoi(delay); derr == nil && ms > 0 {
+					time.Sleep(time.Duration(ms) * time.Millisecond)
+				}
+			}
 			helperSend(out, map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
@@ -346,6 +364,7 @@ func TestManagerResumeKeepsExistingSession(t *testing.T) {
 		s.Status = model.StatusIdle
 		s.CWD = cwd
 		s.LastMessage = "原有消息"
+		s.HookPIDs = []int{111, 222}
 	})
 	mgr := NewManager(st)
 	mgr.SetMCPExe(`C:\Program Files\Orbit\orbit.exe`)
@@ -364,6 +383,9 @@ func TestManagerResumeKeepsExistingSession(t *testing.T) {
 	sess, ok := st.GetSession(key)
 	if !ok || !sess.ACPManaged || sess.Status != model.StatusIdle || sess.CWD != cwd || sess.LastMessage != "原有消息" {
 		t.Fatalf("session after resume = %+v ok=%v", sess, ok)
+	}
+	if len(sess.HookPIDs) != 0 {
+		t.Fatalf("stale hook pids after resume = %+v", sess.HookPIDs)
 	}
 	status := mgr.Status(fields)
 	if !status.Running || status.Sessions != 1 || status.Error != "" {
@@ -390,6 +412,10 @@ func TestManagerResumeKeepsExistingSession(t *testing.T) {
 		McpServers []struct {
 			Name    string `json:"name"`
 			Command string `json:"command"`
+			Env     []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"env"`
 		} `json:"mcpServers"`
 	}
 	if err := json.Unmarshal([]byte(lines[0]), &params); err != nil {
@@ -398,6 +424,91 @@ func TestManagerResumeKeepsExistingSession(t *testing.T) {
 	if params.SessionID != "acp-existing-1" || params.Cwd != cwd || len(params.McpServers) != 1 ||
 		params.McpServers[0].Name != "agent-hud" || params.McpServers[0].Command != `C:\Program Files\Orbit\orbit.exe` {
 		t.Fatalf("resume params = %+v", params)
+	}
+	if env := params.McpServers[0].Env; len(env) != 1 || env[0].Name != "ORBIT_MCP_SESSION_ID" || env[0].Value != "acp-existing-1" {
+		t.Fatalf("resume mcp env = %+v", env)
+	}
+}
+
+func TestManagerResumeClearsStaleChainBeforeRequestKeepsNewChain(t *testing.T) {
+	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := []string{exe, "-test.run=^TestACPHelperProcess$", "--", "--helper"}
+	cwd := t.TempDir()
+	resumeLog := filepath.Join(t.TempDir(), "session-resume.jsonl")
+	t.Setenv("ACP_TEST_RESUME_LOG", resumeLog)
+	t.Setenv("ACP_TEST_RESUME_DELAY_MS", "250")
+
+	st := store.New(filepath.Join(t.TempDir(), "state.json"))
+	key := st.EnsureSession("minimax-code", "acp-race-1", "MiniMax ACP · Orbit", true)
+	st.UpdateSession(key, func(s *model.Session) { s.HookPIDs = []int{111, 222} })
+	mgr := NewManager(st)
+	defer mgr.Stop()
+
+	type resumeResult struct {
+		key string
+		err error
+	}
+	done := make(chan resumeResult, 1)
+	go func() {
+		got, err := mgr.Resume("acp-race-1", cwd, fields)
+		done <- resumeResult{got, err}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if data, rerr := os.ReadFile(resumeLog); rerr == nil && strings.Contains(string(data), "acp-race-1") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("session/resume request was not observed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sess, _ := st.GetSession(key)
+	if len(sess.HookPIDs) != 0 {
+		t.Fatalf("stale hook pids should be cleared before session/resume: %+v", sess.HookPIDs)
+	}
+	// Simulate a hook arriving while session/resume is still in flight.
+	st.UpdateSession(key, func(s *model.Session) { s.HookPIDs = []int{4321, 8765} })
+
+	select {
+	case res := <-done:
+		if res.err != nil || res.key != key {
+			t.Fatalf("Resume = %q err=%v", res.key, res.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Resume did not finish")
+	}
+	sess, _ = st.GetSession(key)
+	if len(sess.HookPIDs) != 2 || sess.HookPIDs[0] != 4321 || sess.HookPIDs[1] != 8765 {
+		t.Fatalf("new hook chain recorded during resume was lost: %+v", sess.HookPIDs)
+	}
+}
+
+func TestManagerResumeInvalidSessionDoesNotAttach(t *testing.T) {
+	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := []string{exe, "-test.run=^TestACPHelperProcess$", "--", "--helper"}
+	cwd := t.TempDir()
+	st := store.New(filepath.Join(t.TempDir(), "state.json"))
+	mgr := NewManager(st)
+	defer mgr.Stop()
+
+	if _, err := mgr.Resume("acp-invalid", cwd, fields); err == nil || !strings.Contains(err.Error(), "session/resume 失败") {
+		t.Fatalf("Resume invalid error = %v", err)
+	}
+	if status := mgr.Status(fields); status.Sessions != 0 {
+		t.Fatalf("invalid resume attached sessions: %+v", status)
+	}
+	if _, ok := st.GetSession("minimax-code:acp-invalid"); ok {
+		t.Fatal("invalid resume created a session entry")
 	}
 }
 
@@ -504,6 +615,7 @@ func TestManagerACPFlow(t *testing.T) {
 		t.Fatalf("final message = %+v", finalMsg)
 	}
 
+	st.UpdateSession(key, func(s *model.Session) { s.HookPIDs = []int{777} })
 	mgr.Stop()
 	if status := mgr.Status(fields); status.Running || status.Sessions != 0 {
 		t.Fatalf("status after stop = %+v", status)
@@ -511,6 +623,9 @@ func TestManagerACPFlow(t *testing.T) {
 	sess, _ = st.GetSession(key)
 	if sess.Status != model.StatusIdle || sess.LastMessage != "ACP 会话已停止" {
 		t.Fatalf("session after stop = %+v", sess)
+	}
+	if len(sess.HookPIDs) != 0 {
+		t.Fatalf("hook pids after ACP stop = %+v", sess.HookPIDs)
 	}
 	if err := mgr.SendPrompt(key, "msg-x", "hi"); err == nil {
 		t.Fatal("SendPrompt after stop should fail")

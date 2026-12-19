@@ -138,7 +138,7 @@ Orbit 内置 MCP stdio 服务，让一个 Agent 会话调用另一个 Agent 会�
 - `send_message`：向 `to` 发送 `text`；`reply_to` 用于回复一条收到的消息（可省略 `to`，默认回到原发送方）。不带 `reply_to` 的新消息默认要求对方回复；带 `reply_to` 的回复默认不再要求回复，传 `require_reply: true` 才会附上要求继续回复的尾行。兼容旧参数 `delivery: "queue"`；`delivery: "steer"` 会被明确拒绝，`model` 与 `replaces` 暂不支持。消息首行带 `[Orbit · 来自 <客户端> · <消息 id> · 会话 <会话 id>]`，要求回复时末行给出对应客户端的 `send_message` 工具名和 `reply_to`。
 - `get_replies`：读取自己发出的消息的回复，支持 `id`、`wait`（0–20 秒长轮询）和 `again`。回复到达后保留 1 小时；`state` 为 `waiting` / `replied` / `read` / `expired` / `refused` / `notKept`。返回尚未自动投递的回复时会取消排队中的自动投递副本，避免重复；已自动投递或已读的回复标记为 `read`。
 
-调用方识别：Codex 从调用 `_meta` 中的线程标识识别；Claude Code 等从会话环境变量识别；ZCode 等通过 hook 与 MCP 进程的祖先链匹配会话。无法判断调用方时不会匿名发送。
+调用方识别：Codex 从调用 `_meta` 中的线程标识识别；Claude Code 从 `CLAUDE_CODE_SESSION_ID`、恢复后的 ACP 会话从 MCP 配置注入的 `ORBIT_MCP_SESSION_ID` 识别（环境变量中的会话标识必须已存在于 Orbit，未知标识不会创建新会话）；ZCode 等通过 hook 与 MCP 进程的祖先链匹配会话。无法判断调用方时不会匿名发送。
 
 回复回传路径：被回复方若正在 Codex 回合中，回复在该回合结束时由 `Stop` hook 注入；空闲 Codex 通过 `codex queue ... --resume` 启动新回合；ACP 会话立即投递；其他已安装 hooks 的会话在回合结束时注入（空闲时等到下一回合结束）。MiniMax Code 的 hooks-only 会话不接收跨 Agent 消息。无论自动投递何时完成，发送方始终可以用 `get_replies` 读取。
 
@@ -155,7 +155,7 @@ ACP 是 **Agent Client Protocol**（Agent 客户端协议）：外部客户端�
 1. 准备 `mcode acp`（默认命令）或设置环境变量 `ORBIT_MCODE_ACP_CMD` 覆盖命令，例如 `npx -y @minimax-ai/code-acp acp`。Windows 上通过 `npx` 等 `.cmd`/`.bat` 包装器启动也受支持；首次运行会由 code-acp 自动把 `@minimax-ai/code` 安装到 `~/.minimax-code/acp-releases/`（需要可从 npm 安装原生 SQLite 依赖）。
 2. 在面板「MiniMax Code · ACP 托管会话」点击卡片展开设置，填写工作目录与启动命令，再点击「启动托管会话」。
 3. 启动后可新建 ACP 会话；审批和消息都通过 ACP JSON-RPC 完成。MiniMax 原生 hooks 仍会写入 `hooks.json`，面板会忽略同一会话由 ACP 和 hooks 产生的重复事件。
-4. 跨 Agent 消息：Orbit 在 `session/new` 中向 ACP 会话注入自己的 MCP 服务（`agent-hud`，`orbit.exe mcp --client=minimax-code`），因此 ACP 托管会话拥有 `list_sessions`、`send_message`、`get_replies`，可以与其他 Agent 会话互发消息；回复提示里的工具名为 `mcp__agent-hud__send_message`。ACP 会话同时触发的 MiniMax 原生 hooks 只用于记录识别 MCP 调用方的进程链，不再更新会话状态，避免与 ACP 事件重复。
+4. 跨 Agent 消息：Orbit 在 `session/new` 中向 ACP 会话注入自己的 MCP 服务（`agent-hud`，`orbit.exe mcp --client=minimax-code`），因此 ACP 托管会话拥有 `list_sessions`、`send_message`、`get_replies`，可以与其他 Agent 会话互发消息；回复提示里的工具名为 `mcp__agent-hud__send_message`。恢复会话（`session/resume`）时会在 MCP 配置的 `env` 中注入 `ORBIT_MCP_SESSION_ID=<sessionId>`，并在发起恢复前清空旧 `HookPIDs`，避免重启后依赖 hook 祖先链或误用旧进程链。ACP 会话同时触发的 MiniMax 原生 hooks 只用于记录识别 MCP 调用方的进程链，不再更新会话状态，避免与 ACP 事件重复。
 
 ## 命令行
 

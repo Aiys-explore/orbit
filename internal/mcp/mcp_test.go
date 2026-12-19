@@ -205,6 +205,51 @@ func TestMCPClaudeEnvSession(t *testing.T) {
 	}
 }
 
+func TestMCPMiniMaxEnvSession(t *testing.T) {
+	env := newMCPTestEnv(t)
+	env.st.EnsureSession("minimax-code", "acp-env-1", "MiniMax ACP · Test", true)
+
+	// A resumed ACP session receives ORBIT_MCP_SESSION_ID in its MCP env.
+	t.Setenv("ORBIT_MCP_SESSION_ID", "acp-env-1")
+	responses := runMCP(t, "minimax-code", []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`,
+	})
+	var out struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal([]byte(toolText(t, responses[0])), &out); err != nil {
+		t.Fatalf("decode list_sessions: %v", err)
+	}
+	found := false
+	for _, row := range out.Sessions {
+		if row["client"] == "minimax-code" && row["id"] == "acp-env-1" && row["self"] == true {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("ORBIT_MCP_SESSION_ID session not resolved as self: %+v", out.Sessions)
+	}
+
+	// An unknown env id fails closed and does not create a ghost session.
+	t.Setenv("ORBIT_MCP_SESSION_ID", "acp-env-ghost")
+	responses = runMCP(t, "minimax-code", []string{
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"acp-env-1","text":"hi"}}}`,
+	})
+	var refused struct {
+		Delivered bool   `json:"delivered"`
+		Reason    string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(toolText(t, responses[0])), &refused); err != nil {
+		t.Fatalf("decode send_message refusal: %v", err)
+	}
+	if refused.Delivered || !strings.Contains(refused.Reason, "无法判断") {
+		t.Fatalf("unknown env send_message = %+v", refused)
+	}
+	if _, ok := env.st.GetSession("minimax-code:acp-env-ghost"); ok {
+		t.Fatal("unknown env id created a ghost session")
+	}
+}
+
 func TestMCPDaemonUnavailable(t *testing.T) {
 	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
 	responses := runMCP(t, "codex", []string{

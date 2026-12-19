@@ -177,17 +177,28 @@ func (m *Manager) ensureProcessLocked(cwd string, configured []string) (*process
 	return p, cwd, nil
 }
 
-func (m *Manager) mcpServerConfig() []any {
+// mcpServerConfig returns the Orbit MCP server entry passed to ACP
+// session/new or session/resume. When sessionID is known (resume), it is
+// injected as ORBIT_MCP_SESSION_ID so MCP calls are attributed even before a
+// fresh hook process chain has been recorded (for example after Orbit restarts).
+func (m *Manager) mcpServerConfig(sessionID string) []any {
 	m.mu.Lock()
 	mcpExe := m.mcpExe
 	m.mu.Unlock()
 	mcpServers := []any{}
 	if mcpExe != "" {
+		env := []any{}
+		if id := strings.TrimSpace(sessionID); id != "" {
+			env = append(env, map[string]any{
+				"name":  "ORBIT_MCP_SESSION_ID",
+				"value": id,
+			})
+		}
 		mcpServers = append(mcpServers, map[string]any{
 			"name":    "agent-hud",
 			"command": mcpExe,
 			"args":    []string{"mcp", "--client=minimax-code"},
-			"env":     []any{},
+			"env":     env,
 		})
 	}
 	return mcpServers
@@ -224,7 +235,7 @@ func (m *Manager) Start(cwd string, configured []string) (string, error) {
 	newCtx, cancelNew := context.WithTimeout(p.ctx, 90*time.Second)
 	raw, err := p.conn.Request(newCtx, "session/new", map[string]any{
 		"cwd":        cwd,
-		"mcpServers": m.mcpServerConfig(),
+		"mcpServers": m.mcpServerConfig(""),
 	})
 	cancelNew()
 	if err != nil {
@@ -270,11 +281,16 @@ func (m *Manager) Resume(sessionID, cwd string, configured []string) (string, er
 	if existing != nil {
 		return existing.key, nil
 	}
+	// Drop a process chain left over from a previous ACP runtime before
+	// asking the new one to resume. Any hook fired while session/resume is in
+	// flight can still record the new chain and must not be cleared again in
+	// attachSession.
+	m.store.ClearHookPIDs("minimax-code:" + sessionID)
 	resumeCtx, cancelResume := context.WithTimeout(p.ctx, 90*time.Second)
 	_, err = p.conn.Request(resumeCtx, "session/resume", map[string]any{
 		"sessionId":  sessionID,
 		"cwd":        cwd,
-		"mcpServers": m.mcpServerConfig(),
+		"mcpServers": m.mcpServerConfig(sessionID),
 	})
 	cancelResume()
 	if err != nil {
@@ -392,6 +408,7 @@ func (m *Manager) onExit(p *process, err error) {
 		m.store.UpdateSession(s.key, func(sess *model.Session) {
 			sess.Status = model.StatusIdle
 			sess.CurrentTool = ""
+			sess.HookPIDs = nil
 			if expected {
 				sess.LastMessage = "ACP 会话已停止"
 			} else {

@@ -19,6 +19,19 @@ func (s *Store) UpdateSession(key string, fn func(*model.Session)) {
 	s.changedLocked()
 }
 
+// ClearHookPIDs drops the in-memory process chain used for MCP caller
+// attribution without changing the session's activity timestamp.
+func (s *Store) ClearHookPIDs(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[key]
+	if sess == nil || len(sess.HookPIDs) == 0 {
+		return
+	}
+	sess.HookPIDs = nil
+	s.changedLocked()
+}
+
 // GetSession returns a copy of one session.
 func (s *Store) GetSession(key string) (model.Session, bool) {
 	s.mu.Lock()

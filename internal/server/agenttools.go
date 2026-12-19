@@ -94,7 +94,10 @@ func (s *Server) resolveCaller(c agentCallerPayload) (model.Session, bool) {
 		if sess, ok := s.matchKnownSession(client, id); ok {
 			return sess, true
 		}
-		return s.Store.EnsureAgentSession(client, strings.TrimPrefix(id, client+":")), true
+		// An env id (CLAUDE_CODE_SESSION_ID, ORBIT_MCP_SESSION_ID, ...) must
+		// point at a session Orbit already knows about. Never turn a stale or
+		// unknown id into a ghost session: fail closed instead.
+		return model.Session{}, false
 	}
 	sessions := s.Store.Sessions()
 	found := matchSessionsByChain(sessions, c.Ancestors)
