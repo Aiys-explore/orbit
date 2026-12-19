@@ -4,9 +4,12 @@ package openapp
 
 import (
 	"errors"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -36,6 +39,15 @@ var (
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 	procCloseHandle                = kernel32.NewProc("CloseHandle")
 	procGetCurrentThreadId         = kernel32.NewProc("GetCurrentThreadId")
+	procCreateToolhelp32Snapshot   = kernel32.NewProc("CreateToolhelp32Snapshot")
+	procProcess32FirstW            = kernel32.NewProc("Process32FirstW")
+	procProcess32NextW             = kernel32.NewProc("Process32NextW")
+)
+
+const (
+	th32csSnapProcess  = 0x00000002
+	summonWaitTimeout  = 2500 * time.Millisecond
+	summonPollInterval = 80 * time.Millisecond
 )
 
 const (
@@ -112,7 +124,7 @@ func focusEnumProc(hwnd, _ uintptr) uintptr {
 	return 1
 }
 
-func processBaseName(pid uint32) string {
+func processImagePath(pid uint32) string {
 	handle, _, _ := procOpenProcess.Call(processQueryLimitedInformation, 0, uintptr(pid))
 	if handle == 0 {
 		return ""
@@ -125,11 +137,103 @@ func processBaseName(pid uint32) string {
 	if ok == 0 || size == 0 {
 		return ""
 	}
-	full := syscall.UTF16ToString(buf[:size])
+	return syscall.UTF16ToString(buf[:size])
+}
+
+func processBaseName(pid uint32) string {
+	full := processImagePath(pid)
 	if i := strings.LastIndexAny(full, `\/`); i >= 0 {
 		full = full[i+1:]
 	}
 	return full
+}
+
+type processEntry32W struct {
+	Size            uint32
+	Usage           uint32
+	ProcessID       uint32
+	DefaultHeapID   uintptr
+	ModuleID        uint32
+	Threads         uint32
+	ParentProcessID uint32
+	PriClassBase    int32
+	Flags           uint32
+	ExeFile         [260]uint16
+}
+
+// findRunningExe returns the executable path of a running process for agent,
+// or "" when the app is not running. It lets FocusAgent wake a background app
+// whose window was closed.
+func findRunningExe(agent string) string {
+	names := ProcessNames(agent)
+	if len(names) == 0 {
+		return ""
+	}
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		wanted[strings.ToLower(name)] = true
+	}
+	snap, _, _ := procCreateToolhelp32Snapshot.Call(th32csSnapProcess, 0)
+	if snap == 0 || snap == ^uintptr(0) {
+		return ""
+	}
+	defer procCloseHandle.Call(snap)
+	var entry processEntry32W
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	ok, _, _ := procProcess32FirstW.Call(snap, uintptr(unsafe.Pointer(&entry)))
+	for ok != 0 {
+		name := syscall.UTF16ToString(entry.ExeFile[:])
+		if wanted[strings.ToLower(name)] {
+			if path := processImagePath(entry.ProcessID); path != "" {
+				return path
+			}
+		}
+		ok, _, _ = procProcess32NextW.Call(snap, uintptr(unsafe.Pointer(&entry)))
+	}
+	return ""
+}
+
+// launchDetached starts the app executable again so an already-running
+// Electron instance receives its second-instance event and reveals its main
+// window. The short-lived second process is left to exit on its own.
+func launchDetached(exe string) error {
+	cmd := exec.Command(exe)
+	cmd.Dir = filepath.Dir(exe)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
+
+// supportsSummon reports whether FocusAgent should relaunch a running app to
+// reveal a closed window. ZCode and MiniMax Code keep running after their
+// window is closed and show/create the main window on a second launch.
+func supportsSummon(agent string) bool {
+	return agent == "zcode" || agent == "minimax-code"
+}
+
+// summonAppWindow relaunches a running app with a closed window and waits for
+// its main window to become visible. attempted is false when the app is not
+// running (nothing was launched).
+func summonAppWindow(agent string, runningExe func(string) string, launch func(string) error, findWindow func(string) uintptr, timeout, interval time.Duration) (hwnd uintptr, attempted bool) {
+	exe := runningExe(agent)
+	if exe == "" {
+		return 0, false
+	}
+	if err := launch(exe); err != nil {
+		return 0, true
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if hwnd := findWindow(agent); hwnd != 0 {
+			return hwnd, true
+		}
+		if !time.Now().Before(deadline) {
+			return 0, true
+		}
+		time.Sleep(interval)
+	}
 }
 
 func findAppWindow(agent string) uintptr {
@@ -158,6 +262,16 @@ func isForeground(hwnd uintptr) bool {
 
 func focusAgent(agent string) FocusResult {
 	hwnd := findAppWindow(agent)
+	if hwnd == 0 && supportsSummon(agent) {
+		var attempted bool
+		hwnd, attempted = summonAppWindow(agent, findRunningExe, launchDetached, findAppWindow, summonWaitTimeout, summonPollInterval)
+		if hwnd == 0 {
+			if attempted {
+				return FocusResult{Reason: "未找到 " + appDisplayName(agent) + " 窗口，已尝试唤醒运行中的应用但窗口未出现"}
+			}
+			return FocusResult{Reason: "未找到 " + appDisplayName(agent) + " 窗口（应用可能未运行）"}
+		}
+	}
 	if hwnd == 0 {
 		return FocusResult{Reason: "未找到 " + appDisplayName(agent) + " 窗口（应用可能未运行）"}
 	}

@@ -183,7 +183,7 @@ func (te *textEngine) font(px, weight int) uintptr {
 		1, // DEFAULT_CHARSET
 		0, // OUT_DEFAULT_PRECIS
 		0, // CLIP_DEFAULT_PRECIS
-		4, // ANTIALIASED_QUALITY
+		5, // CLEARTYPE_QUALITY; masks take max(R,G,B), so only coverage survives
 		0, // DEFAULT_PITCH | FF_DONTCARE
 		uintptr(unsafe.Pointer(face)),
 	)

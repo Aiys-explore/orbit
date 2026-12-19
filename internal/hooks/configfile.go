@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,6 +187,96 @@ func containsOurs(root map[string]any, agent string) bool {
 				if isOurs(h, agent) {
 					found = true
 				}
+			}
+		}
+	}
+	return found
+}
+
+// normalizeExeText makes executable paths comparable across slash styles,
+// case differences and PowerShell single-quote escaping.
+func normalizeExeText(s string) string {
+	s = strings.ToLower(s)
+	s = strings.ReplaceAll(s, `''`, "'")
+	return strings.ReplaceAll(s, `\`, "/")
+}
+
+// handlerRunsExe reports whether any string in a hook handler launches exe,
+// including PowerShell -EncodedCommand payloads used for commandWindows.
+func handlerRunsExe(v any, exe string) bool {
+	needle := normalizeExeText(strings.TrimSpace(exe))
+	if needle == "" {
+		return false
+	}
+	hit := false
+	var walk func(any)
+	walk = func(x any) {
+		if hit {
+			return
+		}
+		switch t := x.(type) {
+		case string:
+			lower := strings.ToLower(t)
+			if i := strings.Index(lower, "-encodedcommand "); i >= 0 {
+				b64 := strings.TrimSpace(t[i+len("-encodedcommand "):])
+				if raw, err := base64.StdEncoding.DecodeString(b64); err == nil && len(raw)%2 == 0 {
+					var b strings.Builder
+					b.Grow(len(raw) / 2)
+					for j := 0; j+1 < len(raw); j += 2 {
+						b.WriteRune(rune(uint16(raw[j]) | uint16(raw[j+1])<<8))
+					}
+					t = b.String()
+				}
+			}
+			if strings.Contains(normalizeExeText(t), needle) {
+				hit = true
+			}
+		case map[string]any:
+			for _, v := range t {
+				walk(v)
+			}
+		case []any:
+			for _, v := range t {
+				walk(v)
+			}
+		}
+	}
+	walk(v)
+	return hit
+}
+
+// hooksInstalledFor reports whether Orbit's handlers exist and every one of
+// them launches the current executable. A handler left over from an older
+// install path still matches isOurs, but on Windows its commandWindows entry
+// would fail, so it must not be reported as connected.
+func hooksInstalledFor(root map[string]any, agent, exe string) bool {
+	hooks, ok := root["hooks"].(map[string]any)
+	if !ok {
+		return false
+	}
+	target := hooks
+	if agent == "zcode" {
+		if ev, ok := hooks["events"].(map[string]any); ok {
+			target = ev
+		} else {
+			return false
+		}
+	}
+	found := false
+	for _, v := range target {
+		for _, g := range groupsAsSlice(v) {
+			group, ok := g.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, h := range groupsAsSlice(group["hooks"]) {
+				if !isOurs(h, agent) {
+					continue
+				}
+				if strings.TrimSpace(exe) != "" && !handlerRunsExe(h, exe) {
+					return false
+				}
+				found = true
 			}
 		}
 	}

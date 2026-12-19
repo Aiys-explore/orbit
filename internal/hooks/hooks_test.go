@@ -224,6 +224,60 @@ func TestCodexInstallUninstall(t *testing.T) {
 	}
 }
 
+func TestStatusDetectsStaleHookExecutable(t *testing.T) {
+	isolateAgentConfigs(t)
+	oldExe := `C:\Users\me\AgentHUD-Go\orbit.exe`
+	newExe := `C:\Users\me\Orbit\orbit.exe`
+	cases := []struct {
+		agent string
+		path  string
+	}{
+		{"codex", CodexConfigPath()},
+		{"minimax-code", MiniMaxConfigPath()},
+	}
+	for _, tc := range cases {
+		if _, err := Install(tc.agent, oldExe); err != nil {
+			t.Fatalf("%s install old: %v", tc.agent, err)
+		}
+		if !Status(tc.agent, oldExe).HooksInstalled {
+			t.Fatalf("%s not reported installed for its own exe", tc.agent)
+		}
+		if Status(tc.agent, newExe).HooksInstalled {
+			t.Fatalf("%s stale hooks reported installed for new exe", tc.agent)
+		}
+		// Half-migrated config: the plain command was updated, the encoded
+		// commandWindows entry still points at the removed executable.
+		root, err := readJSONObject(tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := findHandler(t, root["hooks"].(map[string]any)["Stop"], tc.agent)
+		cmd, _ := h["command"].(string)
+		h["command"] = strings.ReplaceAll(cmd, oldExe, newExe)
+		if err := writeJSONObject(tc.path, root); err != nil {
+			t.Fatal(err)
+		}
+		if Status(tc.agent, newExe).HooksInstalled {
+			t.Fatalf("%s half-migrated hooks reported installed", tc.agent)
+		}
+		if _, err := Install(tc.agent, newExe); err != nil {
+			t.Fatalf("%s reinstall: %v", tc.agent, err)
+		}
+		if !Status(tc.agent, newExe).HooksInstalled {
+			t.Fatalf("%s not reported installed after reinstall", tc.agent)
+		}
+		root, err = readJSONObject(tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h = findHandler(t, root["hooks"].(map[string]any)["Stop"], tc.agent)
+		decoded := decodePS(h["commandWindows"].(string))
+		if !strings.Contains(decoded, newExe) || strings.Contains(decoded, oldExe) {
+			t.Fatalf("%s decoded command = %q", tc.agent, decoded)
+		}
+	}
+}
+
 func TestZCodeInstallUninstall(t *testing.T) {
 	isolateAgentConfigs(t)
 	path := ZCodeConfigPath()

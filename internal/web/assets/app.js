@@ -43,6 +43,7 @@
   let source = null;
   let acpLoaded = false;
   let acpForm = { cwd: '', command: '' };
+  let acpOpen = false;
   let acpBot = null;
   let gateBot = null;
   let selectedKey = '';
@@ -1441,16 +1442,28 @@
 
   /* ---------- agent clients ---------- */
 
+  function applyClientOpen(card) {
+    const r = card._refs;
+    const open = !!card._open;
+    card.classList.toggle('is-open', open);
+    r.head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    setHidden(r.body, !open);
+  }
+
   function createClient(c) {
     const card = el('article', { class: 'card client-card' });
     const botHost = el('span', { class: 'bot-slot' });
     const bot = HudBot.create(c.agent, c.hooksInstalled ? 'done' : 'idle');
     botHost.append(bot);
     const title = el('strong', { class: 'title' });
+    const sub = el('span', { class: 'client-sub' });
+    const titleBox = el('span', { class: 'client-title' }, title, sub);
     const statePill = el('span', { class: 'pill' });
     const missingPill = el('span', { class: 'pill', text: '未检测到客户端' });
-    const head = el('div', { class: 'card-head' },
-      botHost, title, statePill, missingPill, el('span', { class: 'spacer' }));
+    const chevron = el('span', { class: 'client-chevron', text: '›', 'aria-hidden': 'true' });
+    const head = el('button', {
+      class: 'client-head', type: 'button', 'aria-expanded': 'false'
+    }, botHost, titleBox, statePill, missingPill, chevron);
     const path = el('div', { class: 'meta mono config-path' });
     const chips = el('div', { class: 'chips' });
     const note = el('div', { class: 'meta-line note' });
@@ -1458,9 +1471,18 @@
     const uninstallBtn = el('button', { class: 'btn danger', text: '卸载', on: { click: () => clientAction(c, 'uninstall') } });
     const unsupported = el('button', { class: 'btn', text: '后续版本支持', disabled: true });
     const actions = el('div', { class: 'actions' }, installBtn, uninstallBtn, unsupported);
-    card.append(head, path, chips, note, actions);
-    card._refs = { bot, title, statePill, missingPill, path, chips, note, installBtn, uninstallBtn, unsupported };
+    const body = el('div', { class: 'client-body hidden' }, path, chips, note, actions);
+    const bodyId = 'client-body-' + String(c.agent || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    body.id = bodyId;
+    head.setAttribute('aria-controls', bodyId);
+    card.append(head, body);
+    card._refs = { bot, title, sub, statePill, missingPill, path, chips, note, installBtn, uninstallBtn, unsupported, head, body };
     card._chipsKey = '';
+    card._open = false;
+    head.addEventListener('click', () => {
+      card._open = !card._open;
+      applyClientOpen(card);
+    });
     return card;
   }
 
@@ -1471,6 +1493,12 @@
     r.statePill.className = 'pill ' + (c.hooksInstalled ? 'done' : 'idle');
     setHidden(r.missingPill, !!c.installed);
     HudBot.setState(r.bot, c.hooksInstalled ? 'done' : 'idle');
+    const hookCount = (c.events || []).length;
+    let subText = '';
+    if (c.hooksInstalled) subText = hookCount ? (hookCount + ' 个 hooks') : '';
+    else if (c.supportsHook) subText = '支持 hooks 接入';
+    setText(r.sub, subText);
+    setHidden(r.sub, !subText);
     setText(r.path, c.configPath || '');
     setHidden(r.path, !c.configPath);
     const evKey = (c.events || []).join(',');
@@ -1493,6 +1521,7 @@
     setText(r.installBtn, busy.has(installKey) ? '处理中…' : (c.hooksInstalled ? '重新安装' : '安装 hooks'));
     r.uninstallBtn.disabled = blocked;
     setText(r.uninstallBtn, busy.has(uninstallKey) ? '处理中…' : '卸载');
+    applyClientOpen(card);
   }
 
   async function clientAction(c, action) {
@@ -1579,6 +1608,21 @@
       busy.delete('acp:stop');
       render();
     }
+  }
+
+  function applyACPOpen() {
+    const card = $('acp-card');
+    const head = $('acp-toggle');
+    const body = $('acp-body');
+    if (!card || !head || !body) return;
+    card.classList.toggle('is-open', acpOpen);
+    head.setAttribute('aria-expanded', acpOpen ? 'true' : 'false');
+    setHidden(body, !acpOpen);
+  }
+
+  function toggleACP() {
+    acpOpen = !acpOpen;
+    applyACPOpen();
   }
 
   /* ---------- roadmap: per-session timeline ---------- */
@@ -2661,6 +2705,8 @@
     $('acp-command-input').addEventListener('input', (e) => { acpForm.command = e.target.value; });
     $('acp-start').addEventListener('click', startACP);
     $('acp-stop').addEventListener('click', stopACP);
+    $('acp-toggle').addEventListener('click', toggleACP);
+    applyACPOpen();
 
     let initialView = 'workbench';
     try {

@@ -42,6 +42,32 @@ func TestLogoPNG(t *testing.T) {
 	}
 }
 
+func TestLogoPNGHasBlueSatellite(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(PNG()))
+	if err != nil {
+		t.Fatalf("decode logo.png: %v", err)
+	}
+	// The satellite sits at (55.75, 21.42) in the 64x64 mark grid.
+	const scale = 512.0 / MarkGrid
+	dotX, dotY, _ := MarkSatellite()
+	c := color.NRGBAModel.Convert(img.At(int(dotX*scale), int(dotY*scale))).(color.NRGBA)
+	if c.A < 200 {
+		t.Fatalf("satellite alpha = %d, want opaque", c.A)
+	}
+	if int(c.B) <= int(c.R)+40 {
+		t.Fatalf("satellite color = %+v, want blue (not red)", c)
+	}
+	// The whole brand mark must be free of red/pink accent pixels now.
+	for y := 0; y < 512; y += 4 {
+		for x := 0; x < 512; x += 4 {
+			p := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if p.A > 128 && int(p.R) > int(p.G)+60 && int(p.R) > int(p.B)+60 {
+				t.Fatalf("logo pixel (%d,%d) = %+v looks red", x, y, p)
+			}
+		}
+	}
+}
+
 func TestMarkGeometry(t *testing.T) {
 	if d := MarkSDF(MarkCenter, MarkCenter); d > 0 {
 		t.Fatalf("mark center SDF = %v, pulse should cross the center", d)

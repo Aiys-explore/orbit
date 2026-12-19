@@ -127,6 +127,22 @@ func TestBrandMarkPaintAndThemes(t *testing.T) {
 		if countOpaque(c) < 250 {
 			t.Fatalf("%s: drawLogo painted %d pixels", key, countOpaque(c))
 		}
+		// The old red overlay dot sat at (0.84, 0.16) of the logo box; the
+		// shared mark itself has no artwork there.
+		if c.pix[10*64+53] != 0 {
+			t.Fatalf("%s: logo still paints a separate accent dot at %#x", key, c.pix[10*64+53])
+		}
+		// The shared mark's satellite at (55.75, 21.42) stays blue, never red.
+		sat := c.pix[21*64+55]
+		a := float64(sat>>24) / 255
+		if a < 0.9 {
+			t.Fatalf("%s: satellite pixel alpha = %.2f, want opaque", key, a)
+		}
+		r := float64((sat>>16)&0xff) / a
+		b := float64(sat&0xff) / a
+		if b <= r+40 {
+			t.Fatalf("%s: satellite color r=%.0f b=%.0f, want blue", key, r, b)
+		}
 		themePixels[key] = c
 	}
 	if pixelsEqual(themePixels[ThemeDark], themePixels[ThemeLight]) ||

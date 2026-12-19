@@ -151,6 +151,48 @@ func TestAgentListSessionsAndCallerResolution(t *testing.T) {
 	}
 }
 
+func TestACPMiniMaxHooksRecordChainForMCPCaller(t *testing.T) {
+	e := newTestEnv(t)
+	key := e.st.EnsureSession("minimax-code", "acp-m1", "MiniMax ACP · Test", true)
+
+	// The ACP runtime also fires user hooks. They must stay ignored for
+	// session state, but their process chain is kept so the session's Orbit
+	// MCP server can be attributed to this ACP session.
+	code, body := hookCallWithChain(t, e, "minimax-code",
+		`{"hook_event_name":"PreToolUse","session_id":"acp-m1","tool_name":"bash","tool_input":{"command":"echo hi"}}`, "900,800,700")
+	if code != 200 {
+		t.Fatalf("acp duplicate hook = %d %s", code, body)
+	}
+	sess, ok := e.st.GetSession(key)
+	if !ok {
+		t.Fatal("acp session missing")
+	}
+	if len(sess.HookPIDs) != 3 || sess.HookPIDs[0] != 900 || sess.HookPIDs[1] != 800 || sess.HookPIDs[2] != 700 {
+		t.Fatalf("hook pids = %+v", sess.HookPIDs)
+	}
+	if sess.Status != "idle" || sess.LastEvent == "PreToolUse" {
+		t.Fatalf("duplicate hook should not mutate acp session: %+v", sess)
+	}
+
+	_, out := callAgentTool(t, e, "list_sessions", map[string]any{"client": "minimax-code", "ancestors": []int{800, 700}}, map[string]any{})
+	found := false
+	for _, r := range out["sessions"].([]any) {
+		row := r.(map[string]any)
+		if row["client"] == "minimax-code" && row["id"] == "acp-m1" {
+			found = true
+			if row["self"] != true {
+				t.Fatalf("acp session should resolve self via process chain: %+v", row)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("acp session missing: %+v", out)
+	}
+	if got := replyToolName("minimax-code"); got != "mcp__agent-hud__send_message" {
+		t.Fatalf("minimax reply tool = %q", got)
+	}
+}
+
 func TestCallerChainDoesNotCrossClients(t *testing.T) {
 	e := newTestEnv(t)
 	hookCallWithChain(t, e, "minimax-code", `{"hook_event_name":"UserPromptSubmit","session_id":"m1","prompt":"mm"}`, "900,800")

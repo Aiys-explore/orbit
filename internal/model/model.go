@@ -47,7 +47,10 @@ type Session struct {
 	Internal bool `json:"internal,omitempty"`
 }
 
-const codexAppGeneratedMarker = "this is an app-generated request"
+const (
+	codexAppGeneratedMarker  = "this is an app-generated request"
+	codexMemoryWritingMarker = "## memory writing agent"
+)
 
 func hasFoldPrefix(s, prefix string) bool {
 	s = strings.TrimSpace(s)
@@ -57,11 +60,15 @@ func hasFoldPrefix(s, prefix string) bool {
 	return strings.EqualFold(s[:len(prefix)], prefix)
 }
 
-// IsCodexAppGeneratedPrompt reports whether a Codex hook prompt came from the
-// desktop app itself (for example the suggested-next-message generator)
-// rather than from the user.
-func IsCodexAppGeneratedPrompt(agent, prompt string) bool {
-	return agent == "codex" && hasFoldPrefix(prompt, codexAppGeneratedMarker)
+func isCodexInternalText(s string) bool {
+	return hasFoldPrefix(s, codexAppGeneratedMarker) || hasFoldPrefix(s, codexMemoryWritingMarker)
+}
+
+// IsCodexInternalPrompt reports whether a Codex hook prompt came from the
+// desktop app itself (for example the suggested-next-message generator or the
+// background memory consolidation/writing agent) rather than from the user.
+func IsCodexInternalPrompt(agent, prompt string) bool {
+	return agent == "codex" && isCodexInternalText(prompt)
 }
 
 // IsInternal reports whether the session is an agent-internal background
@@ -73,7 +80,38 @@ func (s Session) IsInternal() bool {
 	if s.Agent != "codex" {
 		return false
 	}
-	return hasFoldPrefix(s.Title, codexAppGeneratedMarker) || hasFoldPrefix(s.LastMessage, codexAppGeneratedMarker)
+	if isCodexInternalText(s.Title) || isCodexInternalText(s.LastMessage) {
+		return true
+	}
+	return s.isEmptyEndedCodexSession()
+}
+
+// IsInternalMarker reports whether the session carries an explicit internal
+// marker (the persisted flag or a known internal prompt/title). It excludes
+// derived empty ended sessions, which must stay able to become visible again
+// if the same thread is later used for a real conversation.
+func (s Session) IsInternalMarker() bool {
+	if s.Internal {
+		return true
+	}
+	if s.Agent != "codex" {
+		return false
+	}
+	return isCodexInternalText(s.Title) || isCodexInternalText(s.LastMessage)
+}
+
+// isEmptyEndedCodexSession reports whether a Codex thread ended without any
+// conversation content or title. The desktop app creates and ends such
+// placeholder threads, which never show up in its own session history.
+func (s Session) isEmptyEndedCodexSession() bool {
+	return s.Agent == "codex" &&
+		!s.ACPManaged &&
+		s.Status == StatusIdle &&
+		s.LastEvent == "SessionEnd" &&
+		s.CurrentTool == "" &&
+		strings.TrimSpace(s.Title) == "" &&
+		strings.TrimSpace(s.AppTitle) == "" &&
+		strings.TrimSpace(s.LastMessage) == ""
 }
 
 // ApprovalOption is one selectable answer for an approval or question.

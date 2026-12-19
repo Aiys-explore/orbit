@@ -414,7 +414,7 @@ func replyToolName(client string) string {
 	switch client {
 	case "codex":
 		return "mcp__agent_hud__send_message"
-	case "claude", "deepseek", "zcode", "kimi", "qoder", "workbuddy", "codebuddy":
+	case "claude", "deepseek", "zcode", "kimi", "qoder", "workbuddy", "codebuddy", "minimax-code":
 		return "mcp__agent-hud__send_message"
 	default:
 		return "send_message"

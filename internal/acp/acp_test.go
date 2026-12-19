@@ -208,10 +208,30 @@ func helperMain() {
 			})
 		case "session/new":
 			sessionCount++
+			if outPath := os.Getenv("ACP_TEST_SESSION_NEW_LOG"); outPath != "" {
+				if f, ferr := os.OpenFile(outPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); ferr == nil {
+					_, _ = f.Write(append(bytes.TrimSpace(msg.Params), '\n'))
+					_ = f.Close()
+				}
+			}
 			helperSend(out, map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
 				"result":  map[string]any{"sessionId": fmt.Sprintf("acp-fake-%d", sessionCount)},
+			})
+		case "session/resume":
+			if outPath := os.Getenv("ACP_TEST_RESUME_LOG"); outPath != "" {
+				if f, ferr := os.OpenFile(outPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); ferr == nil {
+					_, _ = f.Write(append(bytes.TrimSpace(msg.Params), '\n'))
+					_ = f.Close()
+				}
+			}
+			helperSend(out, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"modes": map[string]any{"currentModeId": "default", "availableModes": []any{}},
+				},
 			})
 		case "session/prompt":
 			promptID = msg.ID
@@ -255,6 +275,129 @@ func helperMain() {
 				},
 			})
 		}
+	}
+}
+
+func TestManagerStartAdvertisesOrbitMCPServer(t *testing.T) {
+	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newLog := filepath.Join(t.TempDir(), "session-new.jsonl")
+	t.Setenv("ACP_TEST_SESSION_NEW_LOG", newLog)
+	fields := []string{exe, "-test.run=^TestACPHelperProcess$", "--", "--helper"}
+
+	st := store.New(filepath.Join(t.TempDir(), "state.json"))
+	mgr := NewManager(st)
+	mgr.SetMCPExe(`C:\Program Files\Orbit\orbit.exe`)
+	defer mgr.Stop()
+
+	if _, err := mgr.Start(t.TempDir(), fields); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	data, err := os.ReadFile(newLog)
+	if err != nil {
+		t.Fatalf("read session/new log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("session/new calls = %d: %s", len(lines), data)
+	}
+	var params struct {
+		Cwd        string `json:"cwd"`
+		McpServers []struct {
+			Name    string   `json:"name"`
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Env     []any    `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &params); err != nil {
+		t.Fatalf("decode session/new params %q: %v", lines[0], err)
+	}
+	if len(params.McpServers) != 1 {
+		t.Fatalf("mcpServers = %+v", params.McpServers)
+	}
+	server := params.McpServers[0]
+	if server.Name != "agent-hud" || server.Command != `C:\Program Files\Orbit\orbit.exe` ||
+		len(server.Args) != 2 || server.Args[0] != "mcp" || server.Args[1] != "--client=minimax-code" ||
+		server.Env == nil || len(server.Env) != 0 {
+		t.Fatalf("mcp server = %+v", server)
+	}
+}
+
+func TestManagerResumeKeepsExistingSession(t *testing.T) {
+	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := []string{exe, "-test.run=^TestACPHelperProcess$", "--", "--helper"}
+	cwd := t.TempDir()
+	newLog := filepath.Join(t.TempDir(), "session-new.jsonl")
+	resumeLog := filepath.Join(t.TempDir(), "session-resume.jsonl")
+	t.Setenv("ACP_TEST_SESSION_NEW_LOG", newLog)
+	t.Setenv("ACP_TEST_RESUME_LOG", resumeLog)
+
+	st := store.New(filepath.Join(t.TempDir(), "state.json"))
+	key := st.EnsureSession("minimax-code", "acp-existing-1", "MiniMax ACP · Orbit", true)
+	st.UpdateSession(key, func(s *model.Session) {
+		s.Status = model.StatusIdle
+		s.CWD = cwd
+		s.LastMessage = "原有消息"
+	})
+	mgr := NewManager(st)
+	mgr.SetMCPExe(`C:\Program Files\Orbit\orbit.exe`)
+	defer mgr.Stop()
+
+	if _, err := mgr.Resume(" ", cwd, fields); err == nil {
+		t.Fatal("Resume with empty id should fail")
+	}
+	got, err := mgr.Resume("acp-existing-1", cwd, fields)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if got != key {
+		t.Fatalf("key = %q want %q", got, key)
+	}
+	sess, ok := st.GetSession(key)
+	if !ok || !sess.ACPManaged || sess.Status != model.StatusIdle || sess.CWD != cwd || sess.LastMessage != "原有消息" {
+		t.Fatalf("session after resume = %+v ok=%v", sess, ok)
+	}
+	status := mgr.Status(fields)
+	if !status.Running || status.Sessions != 1 || status.Error != "" {
+		t.Fatalf("status = %+v", status)
+	}
+	// Resuming again reuses the attached session and sends no second request.
+	if again, err := mgr.Resume("acp-existing-1", cwd, fields); err != nil || again != key {
+		t.Fatalf("second Resume = %q err=%v", again, err)
+	}
+	if _, err := os.Stat(newLog); !os.IsNotExist(err) {
+		t.Fatalf("resume should not call session/new: %v", err)
+	}
+	data, err := os.ReadFile(resumeLog)
+	if err != nil {
+		t.Fatalf("read resume log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("session/resume calls = %d: %s", len(lines), data)
+	}
+	var params struct {
+		SessionID  string `json:"sessionId"`
+		Cwd        string `json:"cwd"`
+		McpServers []struct {
+			Name    string `json:"name"`
+			Command string `json:"command"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &params); err != nil {
+		t.Fatalf("decode resume params %q: %v", lines[0], err)
+	}
+	if params.SessionID != "acp-existing-1" || params.Cwd != cwd || len(params.McpServers) != 1 ||
+		params.McpServers[0].Name != "agent-hud" || params.McpServers[0].Command != `C:\Program Files\Orbit\orbit.exe` {
+		t.Fatalf("resume params = %+v", params)
 	}
 }
 

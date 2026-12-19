@@ -121,9 +121,10 @@ func pokeWaveDur(slots int) float64 {
 }
 
 // drawLogo paints the Orbit mark directly from shared geometry so each HUD
-// theme can color it, with a small red satellite dot as the comic accent.
-// The mark has no background tile, so it sits cleanly on the capsule and
-// panels.
+// theme can color it. The mark already contains its blue satellite dot; it
+// deliberately adds no separate red accent, because red dots on the capsule
+// read as unread indicators. The mark has no background tile, so it sits
+// cleanly on the capsule and panels.
 func drawLogo(c *canvas, x, y, size float64, th *hudPalette) {
 	if size <= 1 {
 		return
@@ -135,12 +136,6 @@ func drawLogo(c *canvas, x, y, size float64, th *hudPalette) {
 		return
 	}
 	drawOrbitMark(c, x, y, size, th.logoStops)
-	if size >= 12 {
-		r := size * 0.16
-		cx, cy := x+size*0.84, y+size*0.16
-		c.strokeArc(cx, cy, r, size*0.06, -math.Pi, math.Pi, th.outline, th.outlineAlpha)
-		c.fillCircle(cx, cy, r, th.pop, 1)
-	}
 }
 
 // drawHeadingPill paints the blue section pill used by the panel and
@@ -148,7 +143,7 @@ func drawLogo(c *canvas, x, y, size float64, th *hudPalette) {
 // red dots in the capsule read as unread indicators, so the pill is just
 // the label with symmetric padding.
 func drawHeadingPill(c *canvas, te *textEngine, label string, x, cy float64, fontPx int, th *hudPalette) float64 {
-	const pillH = 22.0
+	const pillH = 24.0
 	tw := te.measure(label, fontPx, 400)
 	pillW := float64(tw) + 24
 	y := cy - pillH/2
@@ -235,7 +230,7 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		c.fillCircle(bx, by, br, th.yellow, 1)
 		c.strokeArc(bx, by, br, 1.4*s, -math.Pi, math.Pi, th.outline, th.outlineAlpha)
 		te.drawCentered(c, fmt.Sprintf("%d", sc.view.sum.Pending), bx, int(math.Round(by)),
-			scaledFontPx(10, s), 400, th.onYellow, 1)
+			scaledFontPx(11, s), 400, th.onYellow, 1)
 	}
 
 	botTime := sc.elapsed()

@@ -204,7 +204,7 @@ func deepSeekStatus(exe string) model.ClientInfo {
 		}
 	}
 	root, err := readJSONObject(info.ConfigPath)
-	hookFile := err == nil && containsOurs(root, "deepseek")
+	hookFile := err == nil && hooksInstalledFor(root, "deepseek", exe)
 	info.HooksInstalled = hookFile && mounted
 	switch {
 	case !info.Installed:

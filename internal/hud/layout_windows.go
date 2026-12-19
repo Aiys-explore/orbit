@@ -202,11 +202,11 @@ func scaledFontPx(base int, scale float64) int {
 // minStatusFontPx is the smallest pixel size used for the capsule status text
 // and click phrases. The capsule shrinks with the dock scale, but its text
 // never drops below this size so it stays legible at 70%.
-const minStatusFontPx = 13
+const minStatusFontPx = 14
 
 // statusFontPx returns the pixel size of the capsule status text.
 func statusFontPx(scale float64) int {
-	px := scaledFontPx(14, scale)
+	px := scaledFontPx(15, scale)
 	if px < minStatusFontPx {
 		px = minStatusFontPx
 	}

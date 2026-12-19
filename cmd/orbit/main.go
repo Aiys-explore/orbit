@@ -273,6 +273,7 @@ func serve(args []string) int {
 		fmt.Printf("已清理 %d 个超过 30 天的非活跃会话\n", n)
 	}
 	acpMgr := acp.NewManager(st)
+	acpMgr.SetMCPExe(exe)
 	handler := server.New(st, token, exe, version, acpMgr)
 	panelHost = webview2.New(config.DataDir(), panelEdgeFlags)
 	handler.OpenPanel = func() { go openPanel(panelURL) }

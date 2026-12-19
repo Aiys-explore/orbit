@@ -62,6 +62,7 @@ type Manager struct {
 	proc     *process
 	sessions map[string]*acpSession
 	command  string
+	mcpExe   string
 	lastErr  string
 	stderr   *ringBuffer
 }
@@ -73,6 +74,15 @@ func NewManager(st *store.Store) *Manager {
 		sessions: map[string]*acpSession{},
 		stderr:   newRingBuffer(4096),
 	}
+}
+
+// SetMCPExe sets the Orbit executable that ACP sessions receive as their
+// cross-agent MCP server (mcp --client=minimax-code). An empty exe disables
+// MCP injection.
+func (m *Manager) SetMCPExe(exe string) {
+	m.mu.Lock()
+	m.mcpExe = strings.TrimSpace(exe)
+	m.mu.Unlock()
 }
 
 // Status reports whether the ACP bridge can run.
@@ -98,11 +108,9 @@ func (m *Manager) Status(configured []string) model.ACPStatus {
 	return st
 }
 
-// Start launches the ACP process if needed and creates a new session in cwd.
-func (m *Manager) Start(cwd string, configured []string) (string, error) {
-	m.startMu.Lock()
-	defer m.startMu.Unlock()
-
+// ensureProcessLocked resolves cwd, launches the ACP process when needed and
+// runs the initialize handshake for a fresh process. Callers must hold m.startMu.
+func (m *Manager) ensureProcessLocked(cwd string, configured []string) (*process, string, error) {
 	if strings.TrimSpace(cwd) == "" {
 		if h, err := os.UserHomeDir(); err == nil {
 			cwd = h
@@ -112,15 +120,15 @@ func (m *Manager) Start(cwd string, configured []string) (string, error) {
 	}
 	abs, err := filepath.Abs(cwd)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("工作目录不存在: %s", abs)
+		return nil, "", fmt.Errorf("工作目录不存在: %s", abs)
 	}
 	cwd = abs
 	fields := CommandFields(configured)
 	if len(fields) == 0 {
-		return "", errors.New("ACP 命令为空")
+		return nil, "", errors.New("ACP 命令为空")
 	}
 
 	m.mu.Lock()
@@ -141,7 +149,7 @@ func (m *Manager) Start(cwd string, configured []string) (string, error) {
 		p, err = m.spawn(fields, cwd)
 		if err != nil {
 			m.setErr(err)
-			return "", err
+			return nil, "", err
 		}
 		spawned = true
 		m.mu.Lock()
@@ -163,14 +171,60 @@ func (m *Manager) Start(cwd string, configured []string) (string, error) {
 		if initErr != nil {
 			m.setErr(initErr)
 			m.dropProcess(p)
-			return "", fmt.Errorf("ACP initialize 失败: %w", initErr)
+			return nil, "", fmt.Errorf("ACP initialize 失败: %w", initErr)
 		}
 	}
+	return p, cwd, nil
+}
 
+func (m *Manager) mcpServerConfig() []any {
+	m.mu.Lock()
+	mcpExe := m.mcpExe
+	m.mu.Unlock()
+	mcpServers := []any{}
+	if mcpExe != "" {
+		mcpServers = append(mcpServers, map[string]any{
+			"name":    "agent-hud",
+			"command": mcpExe,
+			"args":    []string{"mcp", "--client=minimax-code"},
+			"env":     []any{},
+		})
+	}
+	return mcpServers
+}
+
+func (m *Manager) attachSession(p *process, sessionID, cwd string) string {
+	m.mu.Lock()
+	if m.proc == p {
+		m.lastErr = ""
+	}
+	m.mu.Unlock()
+	key := m.store.EnsureSession("minimax-code", sessionID, "MiniMax ACP · "+filepath.Base(cwd), true)
+	m.store.UpdateSession(key, func(s *model.Session) {
+		s.Status = model.StatusIdle
+		s.CWD = cwd
+	})
+	s := &acpSession{id: sessionID, key: key, queue: make(chan promptItem, 32), proc: p}
+	m.mu.Lock()
+	m.sessions[sessionID] = s
+	m.mu.Unlock()
+	go m.worker(p, s)
+	return key
+}
+
+// Start launches the ACP process if needed and creates a new session in cwd.
+func (m *Manager) Start(cwd string, configured []string) (string, error) {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+
+	p, cwd, err := m.ensureProcessLocked(cwd, configured)
+	if err != nil {
+		return "", err
+	}
 	newCtx, cancelNew := context.WithTimeout(p.ctx, 90*time.Second)
 	raw, err := p.conn.Request(newCtx, "session/new", map[string]any{
 		"cwd":        cwd,
-		"mcpServers": []any{},
+		"mcpServers": m.mcpServerConfig(),
 	})
 	cancelNew()
 	if err != nil {
@@ -188,24 +242,51 @@ func (m *Manager) Start(cwd string, configured []string) (string, error) {
 	if err := json.Unmarshal(raw, &result); err != nil || result.SessionID == "" {
 		return "", fmt.Errorf("ACP session/new 返回无效: %s", string(raw))
 	}
-	m.mu.Lock()
-	if m.proc == p {
-		m.lastErr = ""
-	}
-	m.mu.Unlock()
-	key := m.store.EnsureSession("minimax-code", result.SessionID, "MiniMax ACP · "+filepath.Base(cwd), true)
+	key := m.attachSession(p, result.SessionID, cwd)
 	m.store.UpdateSession(key, func(s *model.Session) {
-		s.Status = model.StatusIdle
-		s.CWD = cwd
 		s.LastMessage = "ACP 会话已建立"
 	})
-
-	s := &acpSession{id: result.SessionID, key: key, queue: make(chan promptItem, 32), proc: p}
-	m.mu.Lock()
-	m.sessions[result.SessionID] = s
-	m.mu.Unlock()
-	go m.worker(p, s)
 	return key, nil
+}
+
+// Resume attaches an existing MiniMax Code session to a fresh or already
+// running ACP process without creating a new session id. The existing state
+// entry and its message history are kept.
+func (m *Manager) Resume(sessionID, cwd string, configured []string) (string, error) {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", errors.New("ACP sessionId 为空")
+	}
+	p, cwd, err := m.ensureProcessLocked(cwd, configured)
+	if err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	existing := m.sessions[sessionID]
+	m.mu.Unlock()
+	if existing != nil {
+		return existing.key, nil
+	}
+	resumeCtx, cancelResume := context.WithTimeout(p.ctx, 90*time.Second)
+	_, err = p.conn.Request(resumeCtx, "session/resume", map[string]any{
+		"sessionId":  sessionID,
+		"cwd":        cwd,
+		"mcpServers": m.mcpServerConfig(),
+	})
+	cancelResume()
+	if err != nil {
+		m.setErr(err)
+		select {
+		case <-p.conn.Done():
+			m.dropProcess(p)
+		default:
+		}
+		return "", fmt.Errorf("ACP session/resume 失败: %w", err)
+	}
+	return m.attachSession(p, sessionID, cwd), nil
 }
 
 func (m *Manager) dropProcess(p *process) {

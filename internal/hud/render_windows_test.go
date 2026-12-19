@@ -447,7 +447,7 @@ func TestStatusFontPxFloor(t *testing.T) {
 		scale float64
 		want  int
 	}{
-		{MinScale, 13}, {0.75, 13}, {0.8, 13}, {0.85, 13}, {0.9, 13}, {DefaultScale, 14}, {MaxScale, 20},
+		{MinScale, 14}, {0.75, 14}, {0.8, 14}, {0.85, 14}, {0.9, 14}, {DefaultScale, 15}, {MaxScale, 21},
 	}
 	for _, tc := range cases {
 		if got := statusFontPx(tc.scale); got != tc.want {
@@ -463,11 +463,11 @@ func TestPanelHintTextFitsWithoutTruncation(t *testing.T) {
 	}
 	defer te.close()
 	hint := "点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键"
-	if w, maxW := te.measure(hint, 11, 400), int(panelWidth-2*panelPad-8); w > maxW {
+	if w, maxW := te.measure(hint, 12, 400), int(panelWidth-2*panelPad-8); w > maxW {
 		t.Fatalf("panel hint width %d > %d", w, maxW)
 	}
 	quickHint := "点状态区收起 · 悬停胶囊看详情"
-	if w, maxW := te.measure(quickHint, 11, 400), int(quickWidth-2*quickPad-4); w > maxW {
+	if w, maxW := te.measure(quickHint, 12, 400), int(quickWidth-2*quickPad-4); w > maxW {
 		t.Fatalf("quick hint width %d > %d", w, maxW)
 	}
 }

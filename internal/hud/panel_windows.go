@@ -104,8 +104,8 @@ func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	innerW := p.w - 2*pad
 	headerCY := p.y + pad + headerH/2
 	drawLogo(c, x0, headerCY-12, 24, th)
-	drawHeadingPill(c, te, "Orbit", x0+24+7, headerCY, 13, th)
-	te.drawRight(c, headerSummary(sc.view.sum), p.x+p.w-pad, int(math.Round(headerCY)), 12, 400, th.muted, 1)
+	drawHeadingPill(c, te, "Orbit", x0+24+7, headerCY, 14, th)
+	te.drawRight(c, headerSummary(sc.view.sum), p.x+p.w-pad, int(math.Round(headerCY)), 13, 400, th.muted, 1)
 
 	spec := lay.spec
 	if !spec.hasBody {
@@ -120,14 +120,14 @@ func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		if spec.hasExtraApprovals {
 			extra := len(sc.view.approvals) - len(spec.approvalRel)
 			te.drawLine(c, fmt.Sprintf("还有 %d 条待审批", extra), int(x0+4),
-				int(p.y+spec.extraApprovalsRel+extraLineH/2), 12, 400, th.amberText, 1, 0)
+				int(p.y+spec.extraApprovalsRel+extraLineH/2), 13, 400, th.amberText, 1, 0)
 		}
 		if spec.sectionDividerRel >= 0 {
 			c.fillRoundRect(x0, p.y+spec.sectionDividerRel, innerW, 1.5, 0.75, th.divider, th.dividerAlpha)
 		}
 		if len(spec.sessionRel) > 0 {
 			te.drawLine(c, fmt.Sprintf("会话 · %d", len(sc.view.sessions)), int(x0+4),
-				int(p.y+spec.sessionsHeaderRel+10), 12, 400, th.muted, 1, 0)
+				int(p.y+spec.sessionsHeaderRel+10), 13, 400, th.muted, 1, 0)
 			for i, rel := range spec.sessionRel {
 				if i >= len(sc.view.sessions) {
 					break
@@ -137,7 +137,7 @@ func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			if spec.hasExtraSessions {
 				extra := len(sc.view.sessions) - len(spec.sessionRel)
 				te.drawLine(c, fmt.Sprintf("还有 %d 个会话", extra), int(x0+4),
-					int(p.y+spec.extraSessionsRel+extraLineH/2), 12, 400, th.muted, 1, 0)
+					int(p.y+spec.extraSessionsRel+extraLineH/2), 13, 400, th.muted, 1, 0)
 			}
 		}
 	}
@@ -149,10 +149,10 @@ func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		if sc.flashBad {
 			fl = th.redText
 		}
-		te.drawLine(c, sc.flash, int(x0+4), fy, 12, 400, fl, 1, int(innerW-8))
+		te.drawLine(c, sc.flash, int(x0+4), fy, 13, 400, fl, 1, int(innerW-8))
 	} else {
 		hint := "点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键"
-		te.drawLine(c, hint, int(x0+4), fy, 11, 400, th.dim, 1, int(innerW-8))
+		te.drawLine(c, hint, int(x0+4), fy, 12, 400, th.dim, 1, int(innerW-8))
 	}
 }
 
@@ -182,8 +182,8 @@ func drawApprovalCard(c *canvas, te *textEngine, sc *scene, a model.Approval, ro
 	if textMaxW < 40 {
 		textMaxW = 40
 	}
-	te.drawLine(c, approvalTitle(a), int(math.Round(textX)), int(math.Round(rowY+20)), 13, 400, th.text, 1, textMaxW)
-	te.drawLine(c, approvalDetail(a), int(math.Round(textX)), int(math.Round(rowY+42)), 12, 400, th.muted, 1, textMaxW)
+	te.drawLine(c, approvalTitle(a), int(math.Round(textX)), int(math.Round(rowY+20)), 14, 400, th.text, 1, textMaxW)
+	te.drawLine(c, approvalDetail(a), int(math.Round(textX)), int(math.Round(rowY+42)), 13, 400, th.muted, 1, textMaxW)
 
 	if !resolvable {
 		pillW, pillH := 92.0, 26.0
@@ -191,7 +191,7 @@ func drawApprovalCard(c *canvas, te *textEngine, sc *scene, a model.Approval, ro
 		pillY := cy - pillH/2
 		c.fillRoundRect(pillX, pillY, pillW, pillH, 13, th.pillBG, th.pillAlpha)
 		c.strokeRoundRect(pillX, pillY, pillW, pillH, 13, 1.4, th.amberText, 0.8)
-		te.drawCentered(c, "Agent 内审批", pillX+pillW/2, int(math.Round(cy)), 11, 400, th.pillText, 1)
+		te.drawCentered(c, "Agent 内审批", pillX+pillW/2, int(math.Round(cy)), 12, 400, th.pillText, 1)
 		return
 	}
 
@@ -212,7 +212,7 @@ func drawApprovalCard(c *canvas, te *textEngine, sc *scene, a model.Approval, ro
 		c.fillRoundRect(allowX, by, btnW, btnH, btnH/2, th.ink, 0.20)
 	}
 	c.strokeRoundRect(allowX, by, btnW, btnH, btnH/2, 1.6, th.outline, th.outlineAlpha)
-	te.drawCentered(c, "允许", allowX+btnW/2, int(math.Round(cy)), 12, 400, colWhite, 1)
+	te.drawCentered(c, "允许", allowX+btnW/2, int(math.Round(cy)), 13, 400, colWhite, 1)
 
 	denyHover := sc.hoverKey == denyKey
 	denyPress := sc.pressKey == denyKey
@@ -227,7 +227,7 @@ func drawApprovalCard(c *canvas, te *textEngine, sc *scene, a model.Approval, ro
 		c.fillRoundRect(denyX, by, btnW, btnH, btnH/2, th.ink, 0.18)
 	}
 	c.strokeRoundRect(denyX, by, btnW, btnH, btnH/2, 1.6, th.pop, 1)
-	te.drawCentered(c, "拒绝", denyX+btnW/2, int(math.Round(cy)), 12, 400, th.denyText, 1)
+	te.drawCentered(c, "拒绝", denyX+btnW/2, int(math.Round(cy)), 13, 400, th.denyText, 1)
 }
 
 func drawSessionRow(c *canvas, te *textEngine, sc *scene, idx int, rowX, rowY, rowW float64, th *hudPalette) {
@@ -246,11 +246,11 @@ func drawSessionRow(c *canvas, te *textEngine, sc *scene, idx int, rowX, rowY, r
 	drawBot(c, s.Agent, s.Status, rowX+20, cy, 24, sc.elapsed(), botAnim{talking: sc.talking[s.Agent]})
 
 	statusText := StatusLabel(s.Status)
-	statusW := float64(te.measure(statusText, 11, 400))
+	statusW := float64(te.measure(statusText, 12, 400))
 	statusCol := th.statusColor(s.Status)
 	rightX := rowX + rowW - 10
 	labelX := rightX - statusW
-	te.drawLine(c, statusText, int(math.Round(labelX)), int(math.Round(cy)), 11, 400, statusCol, 1, int(statusW)+4)
+	te.drawLine(c, statusText, int(math.Round(labelX)), int(math.Round(cy)), 12, 400, statusCol, 1, int(statusW)+4)
 	dotX := labelX - 8
 	c.fillCircle(dotX, cy, 3.0, statusCol, 1)
 
@@ -260,7 +260,7 @@ func drawSessionRow(c *canvas, te *textEngine, sc *scene, idx int, rowX, rowY, r
 	if textMaxW < 40 {
 		textMaxW = 40
 	}
-	te.drawLine(c, title, int(math.Round(textX)), int(math.Round(cy)), 12, 400, th.text, 1, textMaxW)
+	te.drawLine(c, title, int(math.Round(textX)), int(math.Round(cy)), 13, 400, th.text, 1, textMaxW)
 }
 
 func drawEmptyState(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
@@ -276,6 +276,6 @@ func drawEmptyState(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	c.strokeRoundRect(bx, by, bw, bh, 16, 1.6, th.outline, th.outlineAlpha)
 	c.fillCircle(cx-6, by+bh+3, 4.5, th.accentSoft, 1)
 	c.strokeArc(cx-6, by+bh+3, 4.5, 1.4, 0.15*math.Pi, 0.85*math.Pi, th.outline, th.outlineAlpha)
-	te.drawCentered(c, "暂无进行中的会话", cx, int(math.Round(top+64)), 13, 400, th.text, 1)
-	te.drawCentered(c, "在 Agent 中发起任务后会显示在这里", cx, int(math.Round(top+80)), 11, 400, th.muted, 1)
+	te.drawCentered(c, "暂无进行中的会话", cx, int(math.Round(top+64)), 14, 400, th.text, 1)
+	te.drawCentered(c, "在 Agent 中发起任务后会显示在这里", cx, int(math.Round(top+80)), 12, 400, th.muted, 1)
 }

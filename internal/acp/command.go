@@ -44,13 +44,7 @@ func buildExec(fields []string, dir string) (*exec.Cmd, error) {
 	}
 	lower := strings.ToLower(path)
 	if runtime.GOOS == "windows" && (strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat")) {
-		parts := []string{quoteCmdArg(path)}
-		for _, a := range fields[1:] {
-			parts = append(parts, quoteCmdArg(a))
-		}
-		cmd := exec.Command("cmd.exe", "/d", "/s", "/c", strings.Join(parts, " "))
-		cmd.Dir = dir
-		return cmd, nil
+		return buildCmdExec(path, fields[1:], dir), nil
 	}
 	cmd := exec.Command(path, fields[1:]...)
 	cmd.Dir = dir

@@ -44,8 +44,8 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	rowW := p.w - 2*quickPad
 	headerCY := p.y + quickPad + quickHeaderH/2
 	drawLogo(c, rowX, headerCY-10, 20, th)
-	drawHeadingPill(c, te, "快捷操作", rowX+20+7, headerCY, 12, th)
-	te.drawRight(c, headerSummary(sc.view.sum), p.x+p.w-quickPad, int(math.Round(headerCY)), 11, 400, th.muted, 1)
+	drawHeadingPill(c, te, "快捷操作", rowX+20+7, headerCY, 13, th)
+	te.drawRight(c, headerSummary(sc.view.sum), p.x+p.w-quickPad, int(math.Round(headerCY)), 12, 400, th.muted, 1)
 
 	y := p.y + quickPad + quickHeaderH
 	if n := len(sc.view.approvals); n > 0 {
@@ -55,7 +55,7 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		}
 		headCY := y + quickCardHeadH/2
 		te.drawLine(c, fmt.Sprintf("待审批 %d / %d", idx+1, n), int(math.Round(rowX+2)),
-			int(math.Round(headCY)), 11, 400, th.amberText, 1, 0)
+			int(math.Round(headCY)), 12, 400, th.amberText, 1, 0)
 		if n > 1 {
 			drawQuickPager(c, te, sc, rowX+rowW, y, headCY, th)
 		}
@@ -86,10 +86,10 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		if sc.flashBad {
 			fl = th.redText
 		}
-		te.drawLine(c, sc.flash, int(math.Round(rowX+2)), int(math.Round(fy)), 12, 400, fl, 1, int(rowW-4))
+		te.drawLine(c, sc.flash, int(math.Round(rowX+2)), int(math.Round(fy)), 13, 400, fl, 1, int(rowW-4))
 	} else {
 		te.drawLine(c, "点状态区收起 · 悬停胶囊看详情", int(math.Round(rowX+2)), int(math.Round(fy)),
-			11, 400, th.dim, 1, int(rowW-4))
+			12, 400, th.dim, 1, int(rowW-4))
 	}
 }
 
@@ -114,7 +114,7 @@ func drawQuickPager(c *canvas, te *textEngine, sc *scene, rightX, y, centerY flo
 		}
 		c.fillRoundRect(b.x, y+1, 24, quickCardHeadH-2, 9, fill, 1)
 		c.strokeRoundRect(b.x, y+1, 24, quickCardHeadH-2, 9, 1.2, th.outline, th.outlineAlpha)
-		te.drawCentered(c, b.glyph, b.x+12, int(math.Round(centerY)), 13, 400, col, 1)
+		te.drawCentered(c, b.glyph, b.x+12, int(math.Round(centerY)), 14, 400, col, 1)
 	}
 }
 
@@ -129,8 +129,8 @@ func drawQuickRow(c *canvas, te *textEngine, sc *scene, key, label, hint string,
 		c.fillRoundRect(x, y+2, w, quickRowH-4, 13, th.rowHover, a)
 	}
 	cy := y + quickRowH/2
-	te.drawLine(c, label, int(math.Round(x+10)), int(math.Round(cy)), 13, 400, th.text, 1, 0)
+	te.drawLine(c, label, int(math.Round(x+10)), int(math.Round(cy)), 14, 400, th.text, 1, 0)
 	if hint != "" {
-		te.drawRight(c, hint, x+w-10, int(math.Round(cy)), 11, 400, th.muted, 1)
+		te.drawRight(c, hint, x+w-10, int(math.Round(cy)), 12, 400, th.muted, 1)
 	}
 }

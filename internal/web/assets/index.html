@@ -194,44 +194,50 @@
         <div class="section-head">
           <h2>Agent 接入</h2>
           <span class="count" id="count-agents">0 个已接入</span>
-          <span class="desc">只增删本应用的 hooks 配置，不影响其他设置</span>
+          <span class="desc">只增删本应用的 hooks 配置，不影响其他设置 · 点击卡片展开详情</span>
         </div>
-        <div id="agents-list" class="grid"></div>
+        <div id="agents-list" class="client-list"></div>
       </section>
       <section id="acp" aria-label="MiniMax Code ACP 托管会话">
         <div class="section-head">
           <h2>MiniMax Code · ACP 托管会话</h2>
-          <span class="desc">由 Orbit 自己启动并托管会话，可在面板中直接审批与回复</span>
+          <span class="desc">由 Orbit 自己启动并托管会话 · 点击卡片展开设置</span>
         </div>
         <article class="card acp-card" id="acp-card">
-          <div class="card-head">
+          <button class="client-head acp-head" id="acp-toggle" type="button" aria-expanded="false" aria-controls="acp-body">
             <span class="bot-slot" id="acp-bot"></span>
-            <strong class="title">托管会话</strong>
+            <span class="client-title">
+              <strong class="title">托管会话</strong>
+              <span class="client-sub" id="acp-sub">用 ACP 协议由 Orbit 启动并驱动一个 MiniMax Code 会话</span>
+            </span>
             <span class="pill error" id="acp-cmd-pill">未找到命令</span>
             <span class="pill" id="acp-run-pill">未运行</span>
             <span class="pill accent hidden" id="acp-sessions-pill"></span>
-          </div>
-          <div class="acp-explain">
-            <p><strong>ACP</strong> 是 <strong>Agent Client Protocol</strong>（Agent 客户端协议）：外部客户端可以按这套协议启动并驱动一个代码 Agent，接管它的对话和工具调用审批。</p>
-            <p>Orbit 作为客户端运行 <code>mcode acp</code> 后，新会话就由 Orbit 托管，消息和审批都会直接出现在本面板里。</p>
-            <p class="acp-vs">和上面的「安装 hooks」不冲突：<strong>hooks</strong> 是旁观你在 MiniMax Code 应用里已有的会话；<strong>ACP 托管</strong>是让 Orbit 自己新开一个会话。平时在 MiniMax Code 应用里聊天，不需要启动这里。</p>
-          </div>
-          <div class="meta mono" id="acp-command"></div>
-          <div class="notice error hidden" id="acp-error"></div>
-          <div class="notice info hidden" id="acp-hint"></div>
-          <div class="form-grid">
-            <label class="field">
-              <span class="field-label">工作目录</span>
-              <input id="acp-cwd" type="text" placeholder="留空则使用用户主目录" aria-label="工作目录" autocomplete="off">
-            </label>
-            <label class="field">
-              <span class="field-label">启动命令</span>
-              <input id="acp-command-input" type="text" placeholder="默认：mcode acp" aria-label="ACP 启动命令" autocomplete="off">
-            </label>
-          </div>
-          <div class="actions">
-            <button class="btn primary" id="acp-start" type="button">启动托管会话</button>
-            <button class="btn danger" id="acp-stop" type="button" disabled>停止托管进程</button>
+            <span class="client-chevron" aria-hidden="true">›</span>
+          </button>
+          <div class="client-body hidden" id="acp-body">
+            <div class="acp-explain">
+              <p><strong>ACP</strong> 是 <strong>Agent Client Protocol</strong>（Agent 客户端协议）：外部客户端可以按这套协议启动并驱动一个代码 Agent，接管它的对话和工具调用审批。</p>
+              <p>Orbit 作为客户端运行 <code>mcode acp</code> 后，新会话就由 Orbit 托管，消息和审批都会直接出现在本面板里。</p>
+              <p class="acp-vs">和上面的「安装 hooks」不冲突：<strong>hooks</strong> 是旁观你在 MiniMax Code 应用里已有的会话；<strong>ACP 托管</strong>是让 Orbit 自己新开一个会话。平时在 MiniMax Code 应用里聊天，不需要启动这里。</p>
+            </div>
+            <div class="meta mono" id="acp-command"></div>
+            <div class="notice error hidden" id="acp-error"></div>
+            <div class="notice info hidden" id="acp-hint"></div>
+            <div class="form-grid">
+              <label class="field">
+                <span class="field-label">工作目录</span>
+                <input id="acp-cwd" type="text" placeholder="留空则使用用户主目录" aria-label="工作目录" autocomplete="off">
+              </label>
+              <label class="field">
+                <span class="field-label">启动命令</span>
+                <input id="acp-command-input" type="text" placeholder="默认：mcode acp" aria-label="ACP 启动命令" autocomplete="off">
+              </label>
+            </div>
+            <div class="actions">
+              <button class="btn primary" id="acp-start" type="button">启动托管会话</button>
+              <button class="btn danger" id="acp-stop" type="button" disabled>停止托管进程</button>
+            </div>
           </div>
         </article>
       </section>

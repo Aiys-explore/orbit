@@ -27,8 +27,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.ProcessChain = parsePIDList(r.Header.Get("X-Orbit-Process-Chain"))
 	// ACP-managed MiniMax Code sessions receive their events over ACP; the same
-	// runtime also fires user hooks, so ignore those duplicates here.
+	// runtime also fires user hooks, so ignore those duplicates here. Keep the
+	// hook process chain so MCP calls made from the same runtime (the ACP
+	// session's Orbit MCP server) can be attributed to this session.
 	if agent == "minimax-code" && ev.SessionID != "" && s.Store.IsACPManaged(agent, ev.SessionID) {
+		if len(ev.ProcessChain) > 0 {
+			s.Store.UpdateSession(agent+":"+ev.SessionID, func(sess *model.Session) {
+				sess.HookPIDs = append([]int(nil), ev.ProcessChain...)
+			})
+		}
 		writeRawJSON(w, hooks.EmptyResponse())
 		return
 	}

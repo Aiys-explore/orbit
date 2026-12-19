@@ -33,26 +33,26 @@ var (
 	universalStops = []markStop{
 		hexStop(0.00, "#06b6d4"),
 		hexStop(0.38, "#3b82f6"),
-		hexStop(0.68, "#8b5cf6"),
-		hexStop(1.00, "#ec4899"),
+		hexStop(0.68, "#3b82f6"),
+		hexStop(1.00, "#3b82f6"),
 	}
 	darkStops = []markStop{
 		hexStop(0.00, "#22d3ee"),
 		hexStop(0.38, "#3b82f6"),
-		hexStop(0.68, "#8b5cf6"),
-		hexStop(1.00, "#ec4899"),
+		hexStop(0.68, "#3b82f6"),
+		hexStop(1.00, "#3b82f6"),
 	}
 	lightStops = []markStop{
 		hexStop(0.00, "#0891b2"),
 		hexStop(0.38, "#2563eb"),
-		hexStop(0.68, "#7c3aed"),
-		hexStop(1.00, "#db2777"),
+		hexStop(0.68, "#2563eb"),
+		hexStop(1.00, "#2563eb"),
 	}
 	warmStops = []markStop{
 		hexStop(0.00, "#0f766e"),
-		hexStop(0.38, "#b45309"),
-		hexStop(0.68, "#9a5b2f"),
-		hexStop(1.00, "#b0506a"),
+		hexStop(0.38, "#1b78b5"),
+		hexStop(0.68, "#1b78b5"),
+		hexStop(1.00, "#1b78b5"),
 	}
 )
 

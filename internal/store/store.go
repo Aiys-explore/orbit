@@ -71,7 +71,7 @@ func (s *Store) load() {
 			v.ExternalWait = false
 			v.CurrentTool = ""
 			v.HookPIDs = nil
-			if v.IsInternal() {
+			if v.IsInternalMarker() {
 				v.Internal = true
 			}
 			s.sessions[k] = v
@@ -187,7 +187,7 @@ func (s *Store) ApplyHookEvent(ev model.HookEvent) (string, string) {
 	if ev.Model != "" {
 		sess.Model = ev.Model
 	}
-	if ev.Name == "UserPromptSubmit" && model.IsCodexAppGeneratedPrompt(ev.Agent, ev.Prompt) {
+	if ev.Name == "UserPromptSubmit" && model.IsCodexInternalPrompt(ev.Agent, ev.Prompt) {
 		sess.Internal = true
 	}
 	sess.LastEvent = ev.Name

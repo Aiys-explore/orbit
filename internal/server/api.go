@@ -200,13 +200,15 @@ func splitCommandLine(s string) []string {
 
 func (s *Server) handleACPStart(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Cwd     string `json:"cwd"`
-		Command string `json:"command"`
+		Cwd             string `json:"cwd"`
+		Command         string `json:"command"`
+		ResumeSessionID string `json:"resumeSessionId"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		body = struct {
-			Cwd     string `json:"cwd"`
-			Command string `json:"command"`
+			Cwd             string `json:"cwd"`
+			Command         string `json:"command"`
+			ResumeSessionID string `json:"resumeSessionId"`
 		}{}
 	}
 	settings := config.LoadSettings()
@@ -220,7 +222,15 @@ func (s *Server) handleACPStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	key, err := s.ACP.Start(settings.ACPCwd, settings.ACPCommand)
+	var (
+		key string
+		err error
+	)
+	if resumeID := strings.TrimSpace(body.ResumeSessionID); resumeID != "" {
+		key, err = s.ACP.Resume(resumeID, settings.ACPCwd, settings.ACPCommand)
+	} else {
+		key, err = s.ACP.Start(settings.ACPCwd, settings.ACPCommand)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

@@ -3,8 +3,8 @@
     <linearGradient id="orbit-logo" gradientUnits="userSpaceOnUse" x1="8" y1="32" x2="56" y2="32">
       <stop offset="0" stop-color="#06b6d4"/>
       <stop offset="0.38" stop-color="#3b82f6"/>
-      <stop offset="0.68" stop-color="#8b5cf6"/>
-      <stop offset="1" stop-color="#ec4899"/>
+      <stop offset="0.68" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#3b82f6"/>
     </linearGradient>
   </defs>
   <path d="M54.64 30.82 A26 14 -24 1 1 48.02 15.96" fill="none" stroke="url(#orbit-logo)" stroke-width="3.8" stroke-linecap="round"/>

@@ -307,7 +307,7 @@ func Status(agent, exe string) model.ClientInfo {
 	}
 	root, err := readJSONObject(info.ConfigPath)
 	if err == nil {
-		info.HooksInstalled = containsOurs(root, agent)
+		info.HooksInstalled = hooksInstalledFor(root, agent, exe)
 	}
 	info.Events = EventNames(agent)
 	return info
