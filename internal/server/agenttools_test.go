@@ -520,3 +520,147 @@ func TestGetRepliesWaitPickUpAndRefusals(t *testing.T) {
 		t.Fatalf("get_replies unknown id = %+v", out)
 	}
 }
+
+func TestGetRepliesReturnsEachDuplicateReplyOnce(t *testing.T) {
+	e := newTestEnv(t)
+	installAgentHooks(t, e, "codex", "zcode")
+	hookCallWithChain(t, e, "codex", `{"hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"codex"}`, "500")
+	hookCallWithChain(t, e, "zcode", `{"hook_event_name":"UserPromptSubmit","session_id":"z3","prompt":"zcode"}`, "810")
+	hookCallWithChain(t, e, "zcode", `{"hook_event_name":"Stop","session_id":"z3"}`, "810")
+	codexCaller := map[string]any{"client": "codex", "metaSessionId": "c1"}
+	zcodeCaller := map[string]any{"client": "zcode", "ancestors": []int{810}}
+
+	code, out := callAgentTool(t, e, "send_message", zcodeCaller, map[string]any{"to": "c1", "text": "问题"})
+	if code != 200 || out["delivered"] != true {
+		t.Fatalf("zcode send = %d %+v", code, out)
+	}
+	msgID := out["id"].(string)
+	hookCallWithChain(t, e, "codex", `{"hook_event_name":"Stop","session_id":"c1"}`, "500")
+
+	var replyIDs []string
+	for _, text := range []string{"第一份回复", "第二份回复"} {
+		code, out = callAgentTool(t, e, "send_message", codexCaller, map[string]any{"reply_to": msgID, "text": text})
+		if code != 200 || out["delivered"] != true {
+			t.Fatalf("codex reply %q = %d %+v", text, code, out)
+		}
+		replyIDs = append(replyIDs, out["id"].(string))
+	}
+	if replyIDs[0] == replyIDs[1] {
+		t.Fatalf("duplicate reply ids = %v", replyIDs)
+	}
+
+	_, out = callAgentTool(t, e, "get_replies", zcodeCaller, map[string]any{"id": msgID})
+	row := out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "replied" {
+		t.Fatalf("reply row = %+v", row)
+	}
+	replies := row["replies"].([]any)
+	if len(replies) != 2 {
+		t.Fatalf("replies = %+v, want both replies", replies)
+	}
+	for i, text := range []string{"第一份回复", "第二份回复"} {
+		if replies[i].(map[string]any)["text"] != text {
+			t.Fatalf("reply %d = %+v", i, replies[i])
+		}
+	}
+	_, out = callAgentTool(t, e, "get_replies", zcodeCaller, map[string]any{"id": msgID})
+	row = out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "read" || row["readBefore"] != float64(2) || row["replies"] != nil {
+		t.Fatalf("read row after duplicate replies = %+v", row)
+	}
+	_, stopBody := hookCallWithChain(t, e, "zcode", `{"hook_event_name":"Stop","session_id":"z3"}`, "810")
+	if strings.TrimSpace(stopBody) != "{}" {
+		t.Fatalf("zcode stop after get_replies = %s", stopBody)
+	}
+}
+
+func TestSendMessageRefusesOfflineTarget(t *testing.T) {
+	e := newTestEnv(t)
+	e.st.EnsureAgentSession("codex", "c-off")
+	e.st.EnsureAgentSession("zcode", "z-off")
+	caller := map[string]any{"client": "codex", "metaSessionId": "c-off"}
+
+	_, out := callAgentTool(t, e, "list_sessions", caller, map[string]any{})
+	found := false
+	for _, r := range out["sessions"].([]any) {
+		row := r.(map[string]any)
+		if row["client"] == "zcode" && row["id"] == "z-off" {
+			found = true
+			if row["reachable"] != false || !strings.Contains(row["reason"].(string), "未安装 Orbit hooks") {
+				t.Fatalf("offline zcode row = %+v", row)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("offline zcode session missing from list: %+v", out)
+	}
+	code, out := callAgentTool(t, e, "send_message", caller, map[string]any{"to": "z-off", "text": "hi"})
+	if code != 200 || out["delivered"] != false || !strings.Contains(out["reason"].(string), "未安装 Orbit hooks") {
+		t.Fatalf("send to offline target = %d %+v", code, out)
+	}
+	if msgs := e.state(t).Messages; len(msgs) != 0 {
+		t.Fatalf("offline refusal queued messages: %+v", msgs)
+	}
+}
+
+func TestGetRepliesFinalizeRefetchesWhenDeliveryStarts(t *testing.T) {
+	e := newTestEnv(t)
+	parent := e.st.AddAgentMessage(model.AgentMessage{
+		ID: "am-race", FromKey: "codex:c1", FromAgent: "codex", FromSessionID: "c1",
+		ToKey: "zcode:z1", ToAgent: "zcode", ToSessionID: "z1", Text: "question", Asked: true,
+	})
+	replyMsg := model.AgentMessage{
+		ID: "am-race-reply", FromKey: "zcode:z1", FromAgent: "zcode", FromSessionID: "z1",
+		ToKey: "codex:c1", ToAgent: "codex", ToSessionID: "c1",
+		Text: "looks good", ReplyTo: parent.ID, DeliveryMessageID: "dm-race", State: "queued",
+	}
+	reply := model.AgentReply{
+		ID: "am-race-reply", MessageID: parent.ID, FromKey: "zcode:z1", FromAgent: "zcode",
+		FromSessionID: "z1", Text: "looks good", DeliveryMessageID: "dm-race",
+	}
+	dm := model.Message{
+		ID: "dm-race", Agent: "codex", SessionKey: "codex:c1", SessionID: "c1",
+		Text: "reply delivered", Status: "queued",
+	}
+	if _, ok := e.st.RecordAgentReply(parent.ID, reply, replyMsg, &dm); !ok {
+		t.Fatal("RecordAgentReply failed")
+	}
+
+	rows, given, reason := e.srv.agentReplyRows("codex:c1", parent.ID, false, e.srv.nowMs())
+	if len(rows) != 1 || rows[0]["state"] != "replied" || len(given[parent.ID]) != 1 {
+		t.Fatalf("initial rows = %+v given=%+v reason=%q", rows, given, reason)
+	}
+	// Simulate auto-delivery starting after get_replies built its rows.
+	if !e.st.BeginDelivery("dm-race", "codex-queue") {
+		t.Fatal("BeginDelivery failed")
+	}
+	rows, reason = e.srv.finalizeReplyRows("codex:c1", parent.ID, false, rows, given, reason)
+	if len(rows) != 1 || rows[0]["state"] != "read" {
+		t.Fatalf("rows after concurrent delivery = %+v reason=%q", rows, reason)
+	}
+	if _, has := rows[0]["replies"]; has {
+		t.Fatalf("raced reply was still returned: %+v", rows[0])
+	}
+	if e.st.DeliveryStatus("dm-race") != "delivering" {
+		t.Fatalf("dm-race status = %q, want delivering", e.st.DeliveryStatus("dm-race"))
+	}
+	got, _ := e.st.GetAgentMessage(parent.ID)
+	if len(got.Replies) != 1 || got.Replies[0].Read {
+		t.Fatalf("reply after race = %+v, want unread while delivery is in flight", got.Replies)
+	}
+
+	// again:true still returns the reply once without marking it read or
+	// cancelling the in-flight delivery.
+	rowsAgain, givenAgain, reasonAgain := e.srv.agentReplyRows("codex:c1", parent.ID, true, e.srv.nowMs())
+	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "replied" || len(givenAgain[parent.ID]) != 1 {
+		t.Fatalf("again rows = %+v given=%+v reason=%q", rowsAgain, givenAgain, reasonAgain)
+	}
+	rowsAgain, _ = e.srv.finalizeReplyRows("codex:c1", parent.ID, true, rowsAgain, givenAgain, reasonAgain)
+	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "replied" {
+		t.Fatalf("again rows after finalize = %+v", rowsAgain)
+	}
+	got, _ = e.st.GetAgentMessage(parent.ID)
+	if got.Replies[0].Read || e.st.DeliveryStatus("dm-race") != "delivering" {
+		t.Fatalf("again:true mutated in-flight reply: %+v status=%q", got.Replies[0], e.st.DeliveryStatus("dm-race"))
+	}
+}

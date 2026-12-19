@@ -90,7 +90,7 @@ go build -o orbit.exe ./cmd/orbit
 
 ### Codex
 
-- 消息投递：会话处于工作中或等待审批时，消息在 `Stop` hook 通过 `decision: "block"` 续跑注入；会话空闲或已完成时通过 `codex queue --thread <id> --message <text> --resume` 加入线程。
+- 消息投递：会话处于工作中或等待审批时，消息在 `Stop` hook 通过 `decision: "block"` 续跑注入；会话空闲或已完成时通过 `codex queue --thread <id> --message <text> --resume` 加入线程。`codex queue` 默认 2 分钟超时，超时或非零退出标为失败（超时注明结果未确认）；退出 0 的 `delivered` 只表示消息已成功交给 Codex CLI 队列，不代表模型已经处理。
 - 为了不拖慢每次工具调用，没有安装 `PreToolUse` / `PostToolUse`，面板只显示会话级别状态。
 
 ### DeepSeek Harness
@@ -136,16 +136,17 @@ Orbit 内置 MCP stdio 服务，让一个 Agent 会话调用另一个 Agent 会�
 
 - `list_sessions`：列出最近 24 小时活跃的主会话以及自身会话。每项包含 `id`、`client`、`title`、`project`、`state`、`model`、`reachable`、`reason`、`steerable`、`self`。`reachable` 为 `true` 表示现在可投递，`false` 表示不可投递并附原因，`null` 表示会话空闲、要等到下一回合结束时才能注入。
 - `send_message`：向 `to` 发送 `text`；`reply_to` 用于回复一条收到的消息（可省略 `to`，默认回到原发送方）。不带 `reply_to` 的新消息默认要求对方回复；带 `reply_to` 的回复默认不再要求回复，传 `require_reply: true` 才会附上要求继续回复的尾行。兼容旧参数 `delivery: "queue"`；`delivery: "steer"` 会被明确拒绝，`model` 与 `replaces` 暂不支持。消息首行带 `[Orbit · 来自 <客户端> · <消息 id> · 会话 <会话 id>]`，要求回复时末行给出对应客户端的 `send_message` 工具名和 `reply_to`。
-- `get_replies`：读取自己发出的消息的回复，支持 `id`、`wait`（0–20 秒长轮询）和 `again`。回复到达后保留 1 小时；`state` 为 `waiting` / `replied` / `read` / `expired` / `refused` / `notKept`。返回尚未自动投递的回复时会取消排队中的自动投递副本，避免重复；已自动投递或已读的回复标记为 `read`。
+- `get_replies`：读取自己发出的消息的回复，支持 `id`、`wait`（0–20 秒长轮询）和 `again`。回复到达后保留 1 小时；`state` 为 `waiting` / `replied` / `read` / `expired` / `refused` / `notKept`。返回尚未自动投递的回复时会取消排队中的自动投递副本，避免重复；若自动投递已进入 `delivering` 或 `delivered`，则不再以 `replied` 返回该回复，而是标记为 `read`；已自动投递或已读的回复同样标记为 `read`。自动投递失败或被取消不会阻塞读取。
 
 调用方识别：Codex 从调用 `_meta` 中的线程标识识别；Claude Code 从 `CLAUDE_CODE_SESSION_ID`、恢复后的 ACP 会话从 MCP 配置注入的 `ORBIT_MCP_SESSION_ID` 识别（环境变量中的会话标识必须已存在于 Orbit，未知标识不会创建新会话）；ZCode 等通过 hook 与 MCP 进程的祖先链匹配会话。无法判断调用方时不会匿名发送。
 
-回复回传路径：被回复方若正在 Codex 回合中，回复在该回合结束时由 `Stop` hook 注入；空闲 Codex 通过 `codex queue ... --resume` 启动新回合；ACP 会话立即投递；其他已安装 hooks 的会话在回合结束时注入（空闲时等到下一回合结束）。MiniMax Code 的 hooks-only 会话不接收跨 Agent 消息。无论自动投递何时完成，发送方始终可以用 `get_replies` 读取。
+回复回传路径：被回复方若正在 Codex 回合中，回复在该回合结束时由 `Stop` hook 注入；空闲 Codex 通过 `codex queue ... --resume` 启动新回合（`delivered` 仅表示命令退出 0、消息已进入 Codex CLI 队列，不代表模型已处理）；ACP 会话立即投递；其他已安装 hooks 的会话在回合结束时注入（空闲时等到下一回合结束）。MiniMax Code 的 hooks-only 会话不接收跨 Agent 消息。无论自动投递何时完成，发送方始终可以用 `get_replies` 读取。
 
 ## 审批与消息
 
 - **审批**：Claude Code / Codex / ZCode 的 `PermissionRequest` 会显示为「待审批」，可在网页面板或 HUD 上允许或拒绝（HUD 上只提供「允许 / 拒绝」两个按钮，对应审批选项中的首个 allow 与 reject 选项；若审批没有明确的允许与拒绝选项，HUD 不显示按钮，需在网页面板处理）。MiniMax Code 的 hooks 审批只在面板与 HUD 显示「等待 MiniMax Code 内审批」，不可操作。
 - **消息**：在会话详情底部的回复框输入消息并发送。Claude Code / Codex / ZCode 以及 DSH 通过 `Stop` hook 把排队消息作为续跑指令送回（`{"decision":"block","reason":"..."}`）；MiniMax Code 的 ACP 会话通过 `session/prompt` 发送。
+- **消息状态与中断恢复**：消息状态为 `queued`（排队中，等待 Stop hook 注入）、`delivering`（正在发送）、`delivered`（已送达）或 `failed`（失败，`error` 写出原因）；被 `get_replies` 读取而取消的自动投递副本为 `cancelled`。ACP 会话的 `session/prompt` 请求期间保持 `delivering`，成功返回后才标 `delivered`；prompt 失败标 `failed` 并记录错误。ACP 进程退出时，仍在排队的消息标 `failed`（消息未发送），正在发送的消息标 `failed`（投递结果未确认）；Orbit 重启加载 `state.json` 时，残留的 `delivering` 会归一化为 `failed`（上次投递结果未确认），并同步更新跨 Agent 消息与回复的自动投递状态。失败或中断的消息不会自动重试，避免重复投递；需要时重新发送或通过 `get_replies` 读取回复。Codex 空闲投递通过 `codex queue` 执行，默认 2 分钟超时；即使退出 0 标为 `delivered`，也只表示消息已交给 Codex CLI 队列，不代表模型已经处理；超时或非零退出标 `failed`，超时原因会注明“投递结果未确认”。
 - **SSE**：面板通过 `/api/events` 实时刷新会话、审批和消息状态。
 
 ## MiniMax Code ACP（可选）
@@ -189,6 +190,7 @@ go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 - 跨 Agent MCP：`list_sessions` / `send_message` / `get_replies` 的工具 schema、MCP 协议握手与工具调用、调用方识别（Codex `_meta`、Claude 环境变量、进程祖先链）、长轮询、回复保留与过期、已读/取消重复投递、拒绝发给自身或不可达会话、拒绝 `steer` / `model` / `replaces`、daemon 不可用提示。
 - 临时配置目录下的真实可执行文件端到端：hook shim 调用、审批等待/返回、排队消息在 Stop hook 注入、面板安装/卸载 hooks、单实例复用、托盘优雅退出、PowerShell 编码命令包装 stdin 转发、网页桌面宽度验收。
 - 跨 Agent 对话测试（`go test ./...` 已提交）：MCP 协议握手与工具调用（Codex `_meta`、Claude 环境变量、daemon 不可用）、调用方识别与不跨客户端匹配、会话列表、双向发送与回复状态（`waiting`/`replied`/`read`/`expired`/`refused`）、长轮询与等待上限、拒绝发给自己或不可达会话、拒绝 `steer`/`model`/`replaces`、Stop hook 注入排队消息、Codex 活跃会话走 Stop 续跑、空闲会话走 `codex queue --thread ... --message ... --resume` 投递（Windows 下分别覆盖纯 `.cmd` 批处理桩与同目录 `.ps1` 优先两种 shim，修复了 `cmd.exe /c` 参数被写成字面 `\"` 导致 `is not recognized` 的问题）；Codex TOML 与 ZCode JSON 的 MCP 安装/卸载保留其他条目、注释与空行，不接管旧 `agent-hud.exe` 条目。双客户端真实可执行文件互发仅做过临时配置目录验证，未固化为仓库测试（见下方「未在本机真机验证」）。
+- 投递状态机与重启恢复（`go test ./...`）：ACP 请求期间保持 `delivering`、成功后才 `delivered`，prompt 错误与进程中途退出区分“消息未发送/投递结果未确认”，队列满返回错误；`Store.load` 将残留 `delivering` 归一化为失败并同步 AgentMessage 与回复状态且不自动重试；`codex queue` 非零退出与超时标 `failed`；`get_replies` 与 `BeginDelivery` 竞态下不会重复返回或取消已开始的投递，重复回复只交付一次，离线/未安装 hooks 的目标会被拒绝。
 - 真实 daemon 与真实 Codex/ZCode 配置下：`orbit status` 正常，`orbit.exe mcp --client=codex` / `--client=zcode` 的 `list_sessions` 能读回真实会话状态。
 - 路线图时间线（`go test ./...` 已提交）：hooks 事件与审批流转按顺序记录（`prompt` / `tool` / `approval` / `approval_resolved` / `stop` 的标签、摘要、状态、引用与时间戳，审批过期与取消同样落事件且不重复）；每会话 60 条环形上限与快照全局 600 条上限、超限保留最新；内部会话不记录也不进入快照；时间线随 `state.json` 持久化并在重载后不产生 ID 冲突、旧 `state.json` 按 `LastEvent` 补种单点事件、会话清理同步移除历史；HTTP 接口空状态返回 `timeline: []`、完整 hook 流程后 `/api/state` 返回 5 条预期事件；`TestRoadmapTimelineAPI` 断言首页/脚本/样式包含单会话时间线结构（`#roadmap-sessions`、`#roadmap-filters`、`rt-timeline`、「查看原消息」等）且不再包含旧泳道、时间范围与详情条标记。无头 Edge（CDP）在临时实例上（6 个隔离 fixture 会话 + 通过 `/api/hooks/codex` 实时注入的会话）验收了单会话路线图：左侧会话列表与切换、按时间升序并默认滚到底部、「全部 13 / 互发 8 / 出错 3」筛选结果与计数、回复分支展开「查看原消息」（发送方/接收方/时间/原文）、轮次过程展开（9 条步骤）、「活动记录」聚合卡、无结束记录的轮次、空会话与空筛选态（含「查看全部记录」）、「查看对方」切换路线图内会话、「在工作台打开 ↗」跳详情并可返回；实时 hook 注入后 SSE 更新出现「进行中」并在 Stop 后转为「本轮完成」，重绘后已展开的过程/原消息保持展开且滚动位置不变；暗夜、日光、暖纸三套主题与 1184×811、1000×700、700×800 视口截图核对无横向溢出、控制台无错误。
 - 圆润漫画风 HUD 与资源占用（离屏渲染预览 + 隔离真实实例 + 生产实测）：HUD 改为与网页面板一致的哆啦A梦式圆润漫画风——夜空蓝调 / 蓝天白卡 / 泛黄旧纸三主题，平涂胶囊 + 深蓝描边 + 柔和偏移投影，面板与快捷操作盘为圆角纸面 + 蓝底「Orbit」「快捷操作」胶囊标题与红点，绿色「允许」/ 浅红「拒绝」胶囊按钮，网点 + 蓝灰机器人 + 蓝色对话气泡空状态，蓝色轨道 + 朱红卫星点 Logo；删除全部渐变描边、发光、扫光、呼吸、弹跳、摇晃、眨眼与脉冲动画，状态改用静态圆环/小点/气泡/眼型/徽标，点击反馈为朱红描边 + 状态短语 + 所有色块同时显示的弯弧笑眼/黄色星点/静态气泡（单帧静态，不按时间错峰，约 1.3 秒后按状态签名自动复原）。`go test ./...` 全过（含 `TestClickPokeInteraction` 点击短语与过期、`TestPokeReactionIsStaticForEverySlot` 与 `TestRenderPokeAndDemoPhases`（点击后首帧与反应中间帧逐像素一致，每个色块都已进入反应）、`TestApplySnapshotOnlyMarksDirtyOnChange` 与 `TestSceneKeyTracksVisualState`（快照未变不置脏、`viewGen` 只在视图变化时递增、`sceneKey` 随提示/气泡/点击/hover/面板过期变化）、三主题对比度与 70% 缩放可读性回归）；19 张离屏预览（三主题胶囊/面板/空状态、快捷盘含与不含审批、五阶段演示、点击、提示、70% 缩放）逐张人工核对无裁切、可读。隔离真实实例（临时 `ORBIT_DATA_DIR`，`serve --no-tray --no-browser --port 57482`）：`computer_app_state` 截图确认真实分层窗口；用真实桌面鼠标点击胶囊打开快捷操作盘，点「切换外观」依次暖纸 → 跟随系统（解析为日光）→ 暗夜，每次底部绿色提示「已切换外观：…」，再点胶囊收起快捷盘、悬停展开暗夜面板；10 秒 CPU 窗口空闲 16ms（0.16%，工作集 27.7MB、私有 56.0MB、21 线程），面板悬停展开 0ms（0.00%，工作集 39.1MB、私有 60.7MB）；同机改造前生产基线 203ms/10s（2.03%，工作集 49.0MB、私有 63.5MB、25 线程）。生产部署（14 会话 / 214 条时间线，Codex 10 / ZCode 3 / MiniMax Code 1）：`computer_app_state` 截图确认真实 HUD 已是圆润蓝白漫画风（70% 缩放，3 个 Agent 色块与摘要「8 已完成」和快照一致，`AggregateAgents` 只画有会话的 Agent）且网页面板显示正常；重打包部署后空闲 daemon 四轮 10 秒窗口 CPU 0.0 / 15.6 / 31.3 / 78.1ms（0.00%–0.78%，工作集 37.2–38.3MB、私有 57.6–58.8MB、22–23 线程；更早同版本实例为 15.6–62.5ms、工作集 47.9–48.4MB、私有 61.1–61.7MB、25 线程）；WebView2 面板（6 个进程，无截图/UIA 干扰）多轮 10 秒窗口均为 0ms（0.00%），进程组工作集 347.7–364.5MB、私有 104.7–108.8MB。`hudView` 不含 `Snapshot.Now`，快照不变时不重绘，tick 内仍有 20 次/秒光标检测、10 次/秒工作区查询、100ms 内存快照与 5 秒有效期的应用内标题缓存刷新等后台轮询；Windows 进程 CPU 计时粒度为 15.6ms，故 10 秒窗口读数呈 15.6 / 31.3 / 62.5 / 78.1ms 的台阶，同条件下隔离实例为 16ms。

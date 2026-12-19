@@ -89,6 +89,17 @@ func (s *Store) load() {
 			m.Replies[i].AutoPending = false
 		}
 	}
+	// A message left in "delivering" when the previous process stopped has an
+	// unknown outcome. Mark it failed instead of leaving it in flight forever;
+	// never retry automatically because the agent may already have processed it.
+	for _, m := range s.messages {
+		if m == nil || m.Status != "delivering" {
+			continue
+		}
+		m.Status = "failed"
+		m.Error = "Orbit 重启，上次投递结果未确认"
+		s.applyDeliveryLocked(m.ID, "failed", m.Error)
+	}
 	s.loadTimeline(p.Timeline)
 }
 

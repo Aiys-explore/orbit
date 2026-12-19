@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"orbit/internal/model"
@@ -45,8 +46,8 @@ func TestAgentMessageReplyLifecycle(t *testing.T) {
 	}
 
 	// get_replies hands the reply out first and cancels the queued copy.
-	if !st.MarkAgentRepliesRead(parent.ID, []string{"am-reply"}) {
-		t.Fatal("MarkAgentRepliesRead returned false")
+	if marked, blocked := st.MarkAgentRepliesRead(parent.ID, []string{"am-reply"}); !marked || blocked {
+		t.Fatalf("MarkAgentRepliesRead = marked=%v blocked=%v", marked, blocked)
 	}
 	got, _ = st.GetAgentMessage(parent.ID)
 	if !got.Replies[0].Read {
@@ -177,5 +178,158 @@ func TestSnapshotAgentMessages(t *testing.T) {
 	}
 	if snap.AgentMessages[0].Text != "m69" || snap.AgentMessages[59].Text != "m10" {
 		t.Fatalf("order = %q … %q, want newest first", snap.AgentMessages[0].Text, snap.AgentMessages[59].Text)
+	}
+}
+
+func TestMarkAgentRepliesReadSkipsInFlightDelivery(t *testing.T) {
+	st := New("")
+	st.AddAgentMessage(model.AgentMessage{
+		ID: "p", FromKey: "codex:c1", FromAgent: "codex", FromSessionID: "c1",
+		ToKey: "zcode:z1", ToAgent: "zcode", ToSessionID: "z1", Text: "question", Asked: true,
+	})
+	addReply := func(id, dmID string) {
+		t.Helper()
+		replyMsg := model.AgentMessage{
+			ID: id, FromKey: "zcode:z1", FromAgent: "zcode", FromSessionID: "z1",
+			ToKey: "codex:c1", ToAgent: "codex", ToSessionID: "c1",
+			Text: id, ReplyTo: "p", DeliveryMessageID: dmID,
+		}
+		reply := model.AgentReply{
+			ID: id, MessageID: "p", FromKey: "zcode:z1", FromAgent: "zcode",
+			FromSessionID: "z1", Text: id, DeliveryMessageID: dmID,
+		}
+		dm := model.Message{ID: dmID, Agent: "codex", SessionKey: "codex:c1", SessionID: "c1", Text: id}
+		if _, ok := st.RecordAgentReply("p", reply, replyMsg, &dm); !ok {
+			t.Fatalf("record reply %s failed", id)
+		}
+	}
+	replyByID := func(id string) model.AgentReply {
+		t.Helper()
+		got, ok := st.GetAgentMessage("p")
+		if !ok {
+			t.Fatal("parent message missing")
+		}
+		for _, r := range got.Replies {
+			if r.ID == id {
+				return r
+			}
+		}
+		t.Fatalf("reply %s missing", id)
+		return model.AgentReply{}
+	}
+
+	// Delivery started first: marking read must be refused, not cancel it.
+	addReply("r1", "dm-1")
+	if !st.BeginDelivery("dm-1", "codex-queue") {
+		t.Fatal("BeginDelivery dm-1 failed")
+	}
+	marked, blocked := st.MarkAgentRepliesRead("p", []string{"r1"})
+	if marked || !blocked {
+		t.Fatalf("MarkAgentRepliesRead r1 = marked=%v blocked=%v, want false/true", marked, blocked)
+	}
+	if r := replyByID("r1"); r.Read || !r.AutoPending {
+		t.Fatalf("in-flight reply = %+v", r)
+	}
+	if st.DeliveryStatus("dm-1") != "delivering" {
+		t.Fatalf("dm-1 status = %q, want delivering", st.DeliveryStatus("dm-1"))
+	}
+	st.MarkMessage("dm-1", "delivered", "codex-queue", "")
+	marked, blocked = st.MarkAgentRepliesRead("p", []string{"r1"})
+	if marked || !blocked {
+		t.Fatalf("MarkAgentRepliesRead delivered = marked=%v blocked=%v, want false/true", marked, blocked)
+	}
+	if r := replyByID("r1"); r.Read || !r.AutoDelivered {
+		t.Fatalf("delivered reply = %+v", r)
+	}
+
+	// Read first: the still-queued delivery is cancelled and cannot begin.
+	addReply("r2", "dm-2")
+	marked, blocked = st.MarkAgentRepliesRead("p", []string{"r2"})
+	if !marked || blocked {
+		t.Fatalf("MarkAgentRepliesRead r2 = marked=%v blocked=%v, want true/false", marked, blocked)
+	}
+	if r := replyByID("r2"); !r.Read {
+		t.Fatalf("read reply = %+v", r)
+	}
+	if st.BeginDelivery("dm-2", "codex-queue") {
+		t.Fatal("BeginDelivery after read should fail")
+	}
+	if st.DeliveryStatus("dm-2") != "cancelled" {
+		t.Fatalf("dm-2 status = %q, want cancelled", st.DeliveryStatus("dm-2"))
+	}
+
+	// A failed delivery clears AutoPending and the reply is readable again.
+	addReply("r3", "dm-3")
+	if !st.BeginDelivery("dm-3", "codex-queue") {
+		t.Fatal("BeginDelivery dm-3 failed")
+	}
+	st.MarkMessage("dm-3", "failed", "codex-queue", "boom")
+	marked, blocked = st.MarkAgentRepliesRead("p", []string{"r3"})
+	if !marked || blocked {
+		t.Fatalf("MarkAgentRepliesRead r3 = marked=%v blocked=%v, want true/false", marked, blocked)
+	}
+	if r := replyByID("r3"); !r.Read || r.AutoPending || r.AutoDelivered {
+		t.Fatalf("failed reply after read = %+v", r)
+	}
+	if st.DeliveryStatus("dm-3") != "failed" {
+		t.Fatalf("dm-3 status = %q, want failed", st.DeliveryStatus("dm-3"))
+	}
+}
+
+func TestBeginDeliveryAndMarkRepliesReadAreExclusive(t *testing.T) {
+	st := New("")
+	st.AddAgentMessage(model.AgentMessage{
+		ID: "race-parent", FromKey: "codex:c1", FromAgent: "codex", FromSessionID: "c1",
+		ToKey: "zcode:z1", ToAgent: "zcode", ToSessionID: "z1", Text: "question", Asked: true,
+	})
+	for i := 0; i < 50; i++ {
+		replyID := fmt.Sprintf("race-r-%d", i)
+		dmID := fmt.Sprintf("race-dm-%d", i)
+		replyMsg := model.AgentMessage{
+			ID: replyID, FromKey: "zcode:z1", FromAgent: "zcode", FromSessionID: "z1",
+			ToKey: "codex:c1", ToAgent: "codex", ToSessionID: "c1",
+			Text: "answer", ReplyTo: "race-parent", DeliveryMessageID: dmID,
+		}
+		reply := model.AgentReply{
+			ID: replyID, MessageID: "race-parent", FromKey: "zcode:z1", FromAgent: "zcode",
+			FromSessionID: "z1", Text: "answer", DeliveryMessageID: dmID,
+		}
+		dm := model.Message{ID: dmID, Agent: "codex", SessionKey: "codex:c1", SessionID: "c1", Text: "answer"}
+		if _, ok := st.RecordAgentReply("race-parent", reply, replyMsg, &dm); !ok {
+			t.Fatalf("record reply %s failed", replyID)
+		}
+		start := make(chan struct{})
+		var begin, marked, blocked bool
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			begin = st.BeginDelivery(dmID, "codex-queue")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			marked, blocked = st.MarkAgentRepliesRead("race-parent", []string{replyID})
+		}()
+		close(start)
+		wg.Wait()
+		got, ok := st.GetAgentMessage("race-parent")
+		if !ok || len(got.Replies) != i+1 {
+			t.Fatalf("iteration %d parent = %+v ok=%v", i, got, ok)
+		}
+		r := got.Replies[i]
+		status := st.DeliveryStatus(dmID)
+		if begin {
+			if r.Read || !blocked || marked || status != "delivering" {
+				t.Fatalf("iteration %d BeginDelivery won: begin=%v marked=%v blocked=%v reply=%+v status=%q",
+					i, begin, marked, blocked, r, status)
+			}
+		} else {
+			if !r.Read || !marked || blocked || status != "cancelled" {
+				t.Fatalf("iteration %d Mark won: begin=%v marked=%v blocked=%v reply=%+v status=%q",
+					i, begin, marked, blocked, r, status)
+			}
+		}
 	}
 }

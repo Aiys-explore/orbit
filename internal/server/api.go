@@ -1,14 +1,17 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"orbit/internal/config"
 	"orbit/internal/hooks"
@@ -112,15 +115,36 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, msg)
 }
 
+const (
+	defaultCodexQueueTimeout = 2 * time.Minute
+	codexQueueWaitDelay      = 2 * time.Second
+)
+
 func (s *Server) deliverCodexQueue(msg model.Message) {
+	s.deliverCodexQueueWithTimeout(msg, defaultCodexQueueTimeout)
+}
+
+func (s *Server) deliverCodexQueueWithTimeout(msg model.Message, timeout time.Duration) {
 	path, err := exec.LookPath("codex")
 	if err != nil {
 		s.Store.MarkMessage(msg.ID, "failed", "codex-queue", "未找到 codex 命令")
 		return
 	}
-	cmd := buildCodexCommand(path, msg)
+	ctx := context.Background()
+	cancel := func() {}
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer cancel()
+	cmd := buildCodexCommand(ctx, path, msg)
+	cmd.WaitDelay = codexQueueWaitDelay
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			s.Store.MarkMessage(msg.ID, "failed", "codex-queue",
+				fmt.Sprintf("codex queue 超时（%s），投递结果未确认", timeout))
+			return
+		}
 		detail := strings.TrimSpace(string(out))
 		if len(detail) > 400 {
 			detail = detail[:400]
@@ -134,7 +158,7 @@ func (s *Server) deliverCodexQueue(msg model.Message) {
 	s.Store.MarkMessage(msg.ID, "delivered", "codex-queue", "")
 }
 
-func buildCodexCommand(path string, msg model.Message) *exec.Cmd {
+func buildCodexCommand(ctx context.Context, path string, msg model.Message) *exec.Cmd {
 	args := []string{"queue", "--thread", msg.SessionID, "--message", msg.Text, "--resume"}
 	if runtime.GOOS == "windows" {
 		lower := strings.ToLower(path)
@@ -147,13 +171,13 @@ func buildCodexCommand(path string, msg model.Message) *exec.Cmd {
 		}
 		if strings.HasSuffix(strings.ToLower(ps1), ".ps1") {
 			full := append([]string{"-NoLogo", "-NoProfile", "-NonInteractive", "-File", ps1}, args...)
-			return exec.Command("powershell.exe", full...)
+			return exec.CommandContext(ctx, "powershell.exe", full...)
 		}
 		if strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat") {
-			return batchCommand(path, args)
+			return batchCommand(ctx, path, args)
 		}
 	}
-	return exec.Command(path, args...)
+	return exec.CommandContext(ctx, path, args...)
 }
 
 func splitCommandLine(s string) []string {

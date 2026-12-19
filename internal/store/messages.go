@@ -2,19 +2,34 @@ package store
 
 import "orbit/internal/model"
 
-// FailQueuedMessages marks still-queued messages for a session as failed.
-func (s *Store) FailQueuedMessages(sessionKey, delivery, errText string) {
+// FailPendingMessages marks still-queued and in-flight ("delivering") messages
+// for a session as failed. Queued messages were never sent; delivering
+// messages may or may not have reached the agent, so they keep distinct error
+// text and must not be retried automatically.
+func (s *Store) FailPendingMessages(sessionKey, delivery, queuedErr, deliveringErr string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := false
 	for _, m := range s.messages {
-		if m.SessionKey == sessionKey && m.Status == "queued" {
-			m.Status = "failed"
-			m.Delivery = delivery
-			m.Error = errText
-			s.applyDeliveryLocked(m.ID, "failed", errText)
-			changed = true
+		if m == nil || m.SessionKey != sessionKey {
+			continue
 		}
+		var errText string
+		switch m.Status {
+		case "queued":
+			errText = queuedErr
+		case "delivering":
+			errText = deliveringErr
+		default:
+			continue
+		}
+		m.Status = "failed"
+		if delivery != "" {
+			m.Delivery = delivery
+		}
+		m.Error = errText
+		s.applyDeliveryLocked(m.ID, "failed", errText)
+		changed = true
 	}
 	if changed {
 		s.changedLocked()

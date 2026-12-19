@@ -2,9 +2,12 @@
 
 package server
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
 // batchCommand is only reachable for Windows .cmd/.bat shims.
-func batchCommand(path string, args []string) *exec.Cmd {
-	return exec.Command(path, args...)
+func batchCommand(ctx context.Context, path string, args []string) *exec.Cmd {
+	return exec.CommandContext(ctx, path, args...)
 }

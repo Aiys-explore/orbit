@@ -250,17 +250,122 @@ func TestMessageLifecycle(t *testing.T) {
 	}
 }
 
-func TestFailQueuedMessages(t *testing.T) {
+func TestFailPendingMessages(t *testing.T) {
 	st := newTestStore(t)
-	st.ApplyHookEvent(model.HookEvent{
-		Agent: "minimax-code", Name: "UserPromptSubmit", SessionID: "a1", Prompt: "start",
-	})
 	st.EnsureSession("minimax-code", "a1", "", true)
-	st.AddMessage(model.Message{Agent: "minimax-code", SessionKey: "minimax-code:a1", SessionID: "a1", Text: "排队中"})
-	st.FailQueuedMessages("minimax-code:a1", "acp:prompt", "ACP 进程已结束")
-	snap := st.Snapshot(nil, model.ACPStatus{})
-	if len(snap.Messages) != 1 || snap.Messages[0].Status != "failed" || snap.Messages[0].Error == "" {
-		t.Fatalf("messages = %+v", snap.Messages)
+	queued := st.AddMessage(model.Message{Agent: "minimax-code", SessionKey: "minimax-code:a1", SessionID: "a1", Text: "排队中"})
+	delivering := st.AddMessage(model.Message{Agent: "minimax-code", SessionKey: "minimax-code:a1", SessionID: "a1", Text: "发送中"})
+	if !st.BeginDelivery(delivering.ID, "acp:prompt") {
+		t.Fatal("BeginDelivery failed")
+	}
+	delivered := st.AddMessage(model.Message{Agent: "minimax-code", SessionKey: "minimax-code:a1", SessionID: "a1", Text: "已完成"})
+	st.MarkMessage(delivered.ID, "delivered", "acp:prompt", "")
+	other := st.AddMessage(model.Message{Agent: "codex", SessionKey: "codex:c1", SessionID: "c1", Text: "其他会话"})
+
+	queuedErr := "ACP 进程已结束，消息未发送"
+	deliveringErr := "ACP 进程已结束，投递结果未确认"
+	st.FailPendingMessages("minimax-code:a1", "acp:prompt", queuedErr, deliveringErr)
+
+	messageByID := func(id string) model.Message {
+		t.Helper()
+		snap := st.Snapshot(nil, model.ACPStatus{})
+		for _, m := range snap.Messages {
+			if m.ID == id {
+				return m
+			}
+		}
+		t.Fatalf("message %s missing", id)
+		return model.Message{}
+	}
+	if got := messageByID(queued.ID); got.Status != "failed" || got.Error != queuedErr || got.Delivery != "acp:prompt" {
+		t.Fatalf("queued message after fail = %+v", got)
+	}
+	if got := messageByID(delivering.ID); got.Status != "failed" || got.Error != deliveringErr || got.Delivery != "acp:prompt" {
+		t.Fatalf("delivering message after fail = %+v", got)
+	}
+	if got := messageByID(delivered.ID); got.Status != "delivered" || got.Error != "" {
+		t.Fatalf("delivered message changed = %+v", got)
+	}
+	if got := messageByID(other.ID); got.Status != "queued" {
+		t.Fatalf("other session message changed = %+v", got)
+	}
+}
+
+func TestLoadNormalizesDeliveringMessages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st := New(path)
+	root := st.AddAgentMessage(model.AgentMessage{
+		ID: "am-root", FromKey: "codex:c1", FromAgent: "codex", FromSessionID: "c1",
+		ToKey: "zcode:z1", ToAgent: "zcode", ToSessionID: "z1",
+		Text: "question", Asked: true, DeliveryMessageID: "dm-acp",
+	})
+	st.AddMessage(model.Message{
+		ID: "dm-acp", Agent: "zcode", SessionKey: "zcode:z1", SessionID: "z1", Text: "question delivered",
+	})
+	if !st.BeginDelivery("dm-acp", "acp:prompt") {
+		t.Fatal("BeginDelivery dm-acp failed")
+	}
+	replyMsg := model.AgentMessage{
+		ID: "am-reply", FromKey: "zcode:z1", FromAgent: "zcode", FromSessionID: "z1",
+		ToKey: "codex:c1", ToAgent: "codex", ToSessionID: "c1",
+		Text: "answer", ReplyTo: root.ID, DeliveryMessageID: "dm-codex",
+	}
+	reply := model.AgentReply{
+		ID: "am-reply", MessageID: root.ID, FromKey: "zcode:z1", FromAgent: "zcode",
+		FromSessionID: "z1", Text: "answer", DeliveryMessageID: "dm-codex",
+	}
+	dm := model.Message{ID: "dm-codex", Agent: "codex", SessionKey: "codex:c1", SessionID: "c1", Text: "answer delivered"}
+	if _, ok := st.RecordAgentReply(root.ID, reply, replyMsg, &dm); !ok {
+		t.Fatal("RecordAgentReply failed")
+	}
+	if !st.BeginDelivery("dm-codex", "codex-queue") {
+		t.Fatal("BeginDelivery dm-codex failed")
+	}
+	st.AddMessage(model.Message{ID: "dm-queued", Agent: "codex", SessionKey: "codex:c1", SessionID: "c1", Text: "queued"})
+	st.AddMessage(model.Message{ID: "dm-delivered", Agent: "codex", SessionKey: "codex:c1", SessionID: "c1", Text: "done"})
+	st.MarkMessage("dm-delivered", "delivered", "hook:stop", "")
+
+	reloaded := New(path)
+	messageByID := func(id string) model.Message {
+		t.Helper()
+		snap := reloaded.Snapshot(nil, model.ACPStatus{})
+		for _, m := range snap.Messages {
+			if m.ID == id {
+				return m
+			}
+		}
+		t.Fatalf("message %s missing after reload", id)
+		return model.Message{}
+	}
+	for _, id := range []string{"dm-acp", "dm-codex"} {
+		got := messageByID(id)
+		if got.Status != "failed" || !strings.Contains(got.Error, "重启") || !strings.Contains(got.Error, "未确认") {
+			t.Fatalf("%s after reload = %+v, want failed with restart/unconfirmed reason", id, got)
+		}
+	}
+	if got := messageByID("dm-queued"); got.Status != "queued" {
+		t.Fatalf("queued message after reload = %+v, want queued", got)
+	}
+	if got := messageByID("dm-delivered"); got.Status != "delivered" {
+		t.Fatalf("delivered message after reload = %+v", got)
+	}
+	if snap := reloaded.Snapshot(nil, model.ACPStatus{}); len(snap.Messages) != 4 {
+		t.Fatalf("messages after reload = %d, want 4 (no auto retry)", len(snap.Messages))
+	}
+
+	rootGot, ok := reloaded.GetAgentMessage("am-root")
+	if !ok || rootGot.State != "failed" || !strings.Contains(rootGot.Reason, "重启") {
+		t.Fatalf("root agent message after reload = %+v ok=%v", rootGot, ok)
+	}
+	if len(rootGot.Replies) != 1 {
+		t.Fatalf("root replies after reload = %+v", rootGot.Replies)
+	}
+	if r := rootGot.Replies[0]; r.AutoPending || r.Read || r.AutoDelivered {
+		t.Fatalf("reply after reload = %+v, want readable without pending auto-delivery", r)
+	}
+	replyGot, ok := reloaded.GetAgentMessage("am-reply")
+	if !ok || replyGot.State != "failed" || !strings.Contains(replyGot.Reason, "重启") {
+		t.Fatalf("reply agent message after reload = %+v ok=%v", replyGot, ok)
 	}
 }
 

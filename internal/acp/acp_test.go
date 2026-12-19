@@ -140,6 +140,16 @@ func helperSend(out *bufio.Writer, v any) {
 	_ = out.Flush()
 }
 
+func appendHelperLog(path string, raw json.RawMessage) {
+	if path == "" {
+		return
+	}
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		_, _ = f.Write(append(bytes.TrimSpace(raw), '\n'))
+		_ = f.Close()
+	}
+}
+
 func helperMain() {
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -258,6 +268,47 @@ func helperMain() {
 			}
 			_ = json.Unmarshal(msg.Params, &params)
 			promptSession = params.SessionID
+			appendHelperLog(os.Getenv("ACP_TEST_PROMPT_LOG"), msg.Params)
+			switch os.Getenv("ACP_TEST_PROMPT_MODE") {
+			case "hang":
+				continue
+			case "delay":
+				ms := 400
+				if raw := os.Getenv("ACP_TEST_PROMPT_DELAY_MS"); raw != "" {
+					if v, derr := strconv.Atoi(raw); derr == nil && v >= 0 {
+						ms = v
+					}
+				}
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+				helperSend(out, map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"result":  map[string]any{"stopReason": "end_turn"},
+				})
+				continue
+			case "error":
+				helperSend(out, map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32000, "message": "fake prompt failure"},
+				})
+				continue
+			case "exit":
+				if signal := os.Getenv("ACP_TEST_PROMPT_EXIT_SIGNAL"); signal != "" {
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, statErr := os.Stat(signal); statErr == nil {
+							break
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+				} else if raw := os.Getenv("ACP_TEST_PROMPT_EXIT_MS"); raw != "" {
+					if ms, derr := strconv.Atoi(raw); derr == nil && ms > 0 {
+						time.Sleep(time.Duration(ms) * time.Millisecond)
+					}
+				}
+				os.Exit(0)
+			}
 			helperSend(out, map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "session/update",
@@ -629,5 +680,201 @@ func TestManagerACPFlow(t *testing.T) {
 	}
 	if err := mgr.SendPrompt(key, "msg-x", "hi"); err == nil {
 		t.Fatal("SendPrompt after stop should fail")
+	}
+}
+
+func newFakeACPManager(t *testing.T) (*store.Store, *Manager, string, []string) {
+	t.Helper()
+	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := []string{exe, "-test.run=^TestACPHelperProcess$", "--", "--helper"}
+	st := store.New(filepath.Join(t.TempDir(), "state.json"))
+	mgr := NewManager(st)
+	t.Cleanup(mgr.Stop)
+	key, err := mgr.Start(t.TempDir(), fields)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	return st, mgr, key, fields
+}
+
+func waitPromptLog(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			data, _ := os.ReadFile(path)
+			t.Fatalf("prompt log %s missing %q; got %q", path, want, string(data))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func waitACPMessageStatus(t *testing.T, st *store.Store, id, want string) model.Message {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var last model.Message
+	for {
+		snap := st.Snapshot(nil, model.ACPStatus{})
+		for _, m := range snap.Messages {
+			if m.ID == id {
+				last = m
+				if m.Status == want {
+					return m
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("message %s status = %q error=%q, want %q", id, last.Status, last.Error, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitACPSessionState(t *testing.T, st *store.Store, key, desc string, fn func(model.Session) bool) model.Session {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var last model.Session
+	for {
+		sess, ok := st.GetSession(key)
+		if ok {
+			last = sess
+			if fn(sess) {
+				return sess
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session %s did not reach %s: %+v", key, desc, last)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestManagerPromptStaysDeliveringUntilResponse(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "prompt.log")
+	t.Setenv("ACP_TEST_PROMPT_LOG", logPath)
+	t.Setenv("ACP_TEST_PROMPT_MODE", "delay")
+	t.Setenv("ACP_TEST_PROMPT_DELAY_MS", "600")
+	st, mgr, key, _ := newFakeACPManager(t)
+
+	msg := st.AddMessage(model.Message{
+		Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1", Text: "slow prompt",
+	})
+	if err := mgr.SendPrompt(key, msg.ID, msg.Text); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	waitPromptLog(t, logPath, "slow prompt")
+	if got := st.DeliveryStatus(msg.ID); got != "delivering" {
+		t.Fatalf("status while prompt in flight = %q, want delivering", got)
+	}
+	final := waitACPMessageStatus(t, st, msg.ID, "delivered")
+	if final.Delivery != "acp:prompt" || final.Error != "" {
+		t.Fatalf("final message = %+v", final)
+	}
+	waitACPSessionState(t, st, key, "idle after prompt", func(sess model.Session) bool {
+		return sess.Status == model.StatusIdle && sess.CurrentTool == ""
+	})
+}
+
+func TestManagerPromptErrorMarksFailed(t *testing.T) {
+	t.Setenv("ACP_TEST_PROMPT_MODE", "error")
+	st, mgr, key, _ := newFakeACPManager(t)
+
+	msg := st.AddMessage(model.Message{
+		Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1", Text: "bad prompt",
+	})
+	if err := mgr.SendPrompt(key, msg.ID, msg.Text); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	final := waitACPMessageStatus(t, st, msg.ID, "failed")
+	if final.Delivery != "acp:prompt" || !strings.Contains(final.Error, "fake prompt failure") {
+		t.Fatalf("failed message = %+v", final)
+	}
+	waitACPSessionState(t, st, key, "error session", func(sess model.Session) bool {
+		return sess.Status == model.StatusError && strings.Contains(sess.LastMessage, "ACP 发送失败")
+	})
+}
+
+func TestManagerProcessExitFailsDeliveringAndQueuedMessages(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "prompt.log")
+	signalPath := filepath.Join(t.TempDir(), "exit.signal")
+	t.Setenv("ACP_TEST_PROMPT_LOG", logPath)
+	t.Setenv("ACP_TEST_PROMPT_MODE", "exit")
+	t.Setenv("ACP_TEST_PROMPT_EXIT_SIGNAL", signalPath)
+	st, mgr, key, fields := newFakeACPManager(t)
+
+	first := st.AddMessage(model.Message{
+		Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1", Text: "in flight prompt",
+	})
+	if err := mgr.SendPrompt(key, first.ID, first.Text); err != nil {
+		t.Fatalf("SendPrompt first: %v", err)
+	}
+	waitPromptLog(t, logPath, "in flight prompt")
+	second := st.AddMessage(model.Message{
+		Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1", Text: "queued prompt",
+	})
+	if err := mgr.SendPrompt(key, second.ID, second.Text); err != nil {
+		t.Fatalf("SendPrompt second: %v", err)
+	}
+	if err := os.WriteFile(signalPath, []byte("exit"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	firstFinal := waitACPMessageStatus(t, st, first.ID, "failed")
+	secondFinal := waitACPMessageStatus(t, st, second.ID, "failed")
+	if firstFinal.Delivery != "acp:prompt" || !strings.Contains(firstFinal.Error, "投递结果未确认") {
+		t.Fatalf("in-flight message = %+v", firstFinal)
+	}
+	if secondFinal.Delivery != "acp:prompt" || !strings.Contains(secondFinal.Error, "消息未发送") {
+		t.Fatalf("queued message = %+v", secondFinal)
+	}
+	waitACPSessionState(t, st, key, "ACP exit", func(sess model.Session) bool {
+		return sess.Status == model.StatusIdle && sess.LastMessage == "ACP 进程已结束"
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for mgr.Status(fields).Sessions != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("sessions after exit = %+v", mgr.Status(fields))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestManagerPromptQueueFull(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "prompt.log")
+	t.Setenv("ACP_TEST_PROMPT_LOG", logPath)
+	t.Setenv("ACP_TEST_PROMPT_MODE", "hang")
+	st, mgr, key, _ := newFakeACPManager(t)
+
+	first := st.AddMessage(model.Message{
+		Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1", Text: "blocking prompt",
+	})
+	if err := mgr.SendPrompt(key, first.ID, first.Text); err != nil {
+		t.Fatalf("SendPrompt first: %v", err)
+	}
+	waitPromptLog(t, logPath, "blocking prompt")
+	for i := 0; i < 32; i++ {
+		msg := st.AddMessage(model.Message{
+			Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1",
+			Text: fmt.Sprintf("queued-%d", i),
+		})
+		if err := mgr.SendPrompt(key, msg.ID, msg.Text); err != nil {
+			t.Fatalf("queue slot %d: %v", i, err)
+		}
+	}
+	extra := st.AddMessage(model.Message{
+		Agent: "minimax-code", SessionKey: key, SessionID: "acp-fake-1", Text: "overflow prompt",
+	})
+	if err := mgr.SendPrompt(key, extra.ID, extra.Text); err == nil || !strings.Contains(err.Error(), "队列已满") {
+		t.Fatalf("overflow SendPrompt error = %v, want queue full", err)
+	}
+	if got := st.DeliveryStatus(first.ID); got != "delivering" {
+		t.Fatalf("blocking prompt status = %q, want delivering", got)
 	}
 }

@@ -68,14 +68,32 @@ func (s *Server) agentGetReplies(r *http.Request, c agentCallerPayload, args map
 			return out, ""
 		}
 	}
-	for parentID, ids := range given {
-		s.Store.MarkAgentRepliesRead(parentID, ids)
-	}
+	rows, reason = s.finalizeReplyRows(caller.Key, id, again, rows, given, reason)
 	out := map[string]any{"messages": rows, "count": len(rows)}
 	if reason != "" {
 		out["reason"] = reason
 	}
 	return out, ""
+}
+
+// finalizeReplyRows marks handed-out replies read. If a concurrent
+// auto-delivery started after the rows were built, the store refuses to mark
+// those replies read; refetch the rows so get_replies never returns a reply
+// that is also being handed to the target's queue.
+func (s *Server) finalizeReplyRows(callerKey, id string, again bool, rows []map[string]any, given map[string][]string, reason string) ([]map[string]any, string) {
+	for attempt := 0; attempt < 5 && len(given) > 0; attempt++ {
+		blocked := false
+		for parentID, ids := range given {
+			if _, b := s.Store.MarkAgentRepliesRead(parentID, ids); b {
+				blocked = true
+			}
+		}
+		if !blocked || again {
+			return rows, reason
+		}
+		rows, given, reason = s.agentReplyRows(callerKey, id, again, s.nowMs())
+	}
+	return rows, reason
 }
 
 func replyRowsSettled(rows []map[string]any) bool {

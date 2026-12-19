@@ -307,10 +307,12 @@ func (s *Store) CancelAgentDelivery(deliveryMsgID string) bool {
 }
 
 // MarkAgentRepliesRead marks the given replies of a message as read and
-// cancels any still-queued delivery of them.
-func (s *Store) MarkAgentRepliesRead(parentID string, replyIDs []string) bool {
+// cancels any still-queued delivery of them. Replies whose delivery is already
+// in flight or completed are left untouched and reported via blocked, so the
+// caller can refetch the rows instead of handing the same reply out twice.
+func (s *Store) MarkAgentRepliesRead(parentID string, replyIDs []string) (marked, blocked bool) {
 	if len(replyIDs) == 0 {
-		return false
+		return false, false
 	}
 	want := make(map[string]bool, len(replyIDs))
 	for _, id := range replyIDs {
@@ -328,25 +330,35 @@ func (s *Store) MarkAgentRepliesRead(parentID string, replyIDs []string) bool {
 			if !want[r.ID] || r.Read {
 				continue
 			}
-			r.Read = true
-			changed = true
+			var dm *model.Message
 			if r.DeliveryMessageID != "" {
-				for _, dm := range s.messages {
-					if dm.ID == r.DeliveryMessageID && dm.Status == "queued" {
-						dm.Status = "cancelled"
-						dm.Delivery = "get_replies"
-						dm.Error = "已在 get_replies 中读取"
-						s.applyDeliveryLocked(dm.ID, "cancelled", dm.Error)
+				for _, candidate := range s.messages {
+					if candidate != nil && candidate.ID == r.DeliveryMessageID {
+						dm = candidate
 						break
 					}
 				}
+			}
+			if r.AutoDelivered || r.AutoPending ||
+				(dm != nil && (dm.Status == "delivering" || dm.Status == "delivered")) {
+				blocked = true
+				continue
+			}
+			r.Read = true
+			marked = true
+			changed = true
+			if dm != nil && dm.Status == "queued" {
+				dm.Status = "cancelled"
+				dm.Delivery = "get_replies"
+				dm.Error = "已在 get_replies 中读取"
+				s.applyDeliveryLocked(dm.ID, "cancelled", dm.Error)
 			}
 		}
 	}
 	if changed {
 		s.changedLocked()
 	}
-	return changed
+	return marked, blocked
 }
 
 // PruneAgentReplies drops kept replies older than the keep window.

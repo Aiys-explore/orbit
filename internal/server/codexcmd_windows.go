@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -25,7 +26,7 @@ func cmdQuote(s string) string {
 // Windows escaping targets CommandLineToArgvW programs and produces literal
 // \" sequences that cmd.exe rejects ("is not recognized"), so build the
 // canonical `cmd.exe /d /s /c ""script" args"` command line explicitly.
-func batchCommand(path string, args []string) *exec.Cmd {
+func batchCommand(ctx context.Context, path string, args []string) *exec.Cmd {
 	var b strings.Builder
 	b.WriteString(`cmd.exe /d /s /c ""`)
 	b.WriteString(strings.ReplaceAll(path, `"`, `""`))
@@ -35,7 +36,7 @@ func batchCommand(path string, args []string) *exec.Cmd {
 		b.WriteString(cmdQuote(a))
 	}
 	b.WriteString(`"`)
-	cmd := exec.Command("cmd.exe")
+	cmd := exec.CommandContext(ctx, "cmd.exe")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: b.String()}
 	return cmd
 }

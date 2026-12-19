@@ -19,7 +19,11 @@ import (
 	"orbit/internal/store"
 )
 
-const protocolVersion = 1
+const (
+	protocolVersion          = 1
+	acpQueuedFailedError     = "ACP 进程已结束，消息未发送"
+	acpDeliveringFailedError = "ACP 进程已结束，投递结果未确认"
+)
 
 type promptItem struct {
 	msgID string
@@ -404,7 +408,7 @@ func (m *Manager) onExit(p *process, err error) {
 	expected := p.expectedStop.Load()
 	for _, s := range active {
 		m.store.CancelApprovalsForSession(s.key, "cancelled")
-		m.store.FailQueuedMessages(s.key, "acp:prompt", "ACP 进程已结束")
+		m.store.FailPendingMessages(s.key, "acp:prompt", acpQueuedFailedError, acpDeliveringFailedError)
 		m.store.UpdateSession(s.key, func(sess *model.Session) {
 			sess.Status = model.StatusIdle
 			sess.CurrentTool = ""
@@ -470,9 +474,10 @@ func (m *Manager) worker(p *process, s *acpSession) {
 			return
 		case item := <-s.queue:
 			if p.ctx.Err() != nil {
+				m.store.MarkMessage(item.msgID, "failed", "acp:prompt", acpQueuedFailedError)
 				return
 			}
-			m.store.MarkMessage(item.msgID, "delivered", "acp:prompt", "")
+			m.store.MarkMessage(item.msgID, "delivering", "acp:prompt", "")
 			m.store.AppendTimeline(s.key, model.TimelineEvent{
 				Kind:   model.TimelinePrompt,
 				Detail: model.Truncate(strings.Join(strings.Fields(item.text), " "), 80),
@@ -482,7 +487,12 @@ func (m *Manager) worker(p *process, s *acpSession) {
 				"prompt":    []map[string]any{{"type": "text", "text": item.text}},
 			})
 			if err != nil {
-				if p.ctx.Err() != nil {
+				var rpcErr *RPCError
+				if p.ctx.Err() != nil || !errors.As(err, &rpcErr) {
+					// The connection closed (for example the ACP process exited
+					// mid-prompt) rather than the agent rejecting the prompt, so
+					// we cannot know whether it was processed.
+					m.store.MarkMessage(item.msgID, "failed", "acp:prompt", acpDeliveringFailedError)
 					return
 				}
 				m.store.MarkMessage(item.msgID, "failed", "acp:prompt", err.Error())
@@ -498,6 +508,7 @@ func (m *Manager) worker(p *process, s *acpSession) {
 				})
 				continue
 			}
+			m.store.MarkMessage(item.msgID, "delivered", "acp:prompt", "")
 			pending := m.store.HasPendingApproval(s.key)
 			m.store.UpdateSession(s.key, func(sess *model.Session) {
 				if pending {

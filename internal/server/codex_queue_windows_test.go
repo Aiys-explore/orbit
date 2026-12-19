@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"orbit/internal/model"
 )
 
 // runIdleCodexQueueCase exercises the idle Codex hand-off: after a turn stops,
@@ -92,4 +94,68 @@ func TestCodexIdleMessageDeliversViaPowerShellShim(t *testing.T) {
 		}
 	})
 	assertCodexQueueArgs(t, args)
+}
+
+func stateMessageByID(t *testing.T, e *testEnv, id string) model.Message {
+	t.Helper()
+	for _, m := range e.state(t).Messages {
+		if m.ID == id {
+			return m
+		}
+	}
+	t.Fatalf("message %s missing from state", id)
+	return model.Message{}
+}
+
+func TestCodexQueueCommandFailureMarksFailed(t *testing.T) {
+	e := newTestEnv(t)
+	dir := t.TempDir()
+	fake := "@echo off\r\necho queue exploded\r\nexit /b 2\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	msg := e.st.AddMessage(model.Message{
+		Agent: "codex", SessionKey: "codex:cqfail", SessionID: "cqfail", Text: "hi",
+	})
+	if !e.st.BeginDelivery(msg.ID, "codex-queue") {
+		t.Fatal("BeginDelivery failed")
+	}
+	e.srv.deliverCodexQueueWithTimeout(msg, 5*time.Second)
+	got := stateMessageByID(t, e, msg.ID)
+	if got.Status != "failed" || got.Delivery != "codex-queue" ||
+		!strings.Contains(got.Error, "queue exploded") {
+		t.Fatalf("message after failed codex queue = %+v", got)
+	}
+}
+
+func TestCodexQueueTimeoutMarksFailed(t *testing.T) {
+	e := newTestEnv(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codex.ps1"), []byte("Start-Sleep -Seconds 5\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	msg := e.st.AddMessage(model.Message{
+		Agent: "codex", SessionKey: "codex:cqtimeout", SessionID: "cqtimeout", Text: "hi",
+	})
+	if !e.st.BeginDelivery(msg.ID, "codex-queue") {
+		t.Fatal("BeginDelivery failed")
+	}
+	start := time.Now()
+	e.srv.deliverCodexQueueWithTimeout(msg, 200*time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed > 4*time.Second {
+		t.Fatalf("codex queue timeout took %v, want prompt return", elapsed)
+	}
+	got := stateMessageByID(t, e, msg.ID)
+	if got.Status != "failed" || got.Delivery != "codex-queue" ||
+		!strings.Contains(got.Error, "超时") || !strings.Contains(got.Error, "结果未确认") {
+		t.Fatalf("message after codex queue timeout = %+v", got)
+	}
 }
