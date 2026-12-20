@@ -78,7 +78,7 @@ go build -o orbit.exe ./cmd/orbit
 
 ## 接入 Agent
 
-在面板「接入与设置」点击对应的 Agent 卡片展开详情，再点击 **安装 hooks** 即可；也可以在命令行执行 `orbit.exe install --agent <agent>`。卸载只移除本应用自己的 handler，不修改其他设置。对 Codex 和 ZCode，`install` / `uninstall` 还会同时维护跨 Agent MCP 配置（见下一节）。如果可执行文件移动过目录，旧 hooks 里的 `commandWindows`（PowerShell `-EncodedCommand`）可能仍指向旧路径；面板的「已接入」会核对当前可执行文件路径，显示「未接入」时重新点击安装即可。
+在面板「接入与设置」点击对应的 Agent 卡片展开详情，再点击 **安装 hooks + MCP** 即可（没有 MCP 配置的 Agent 显示为 **安装 hooks**）；也可以在命令行执行 `orbit.exe install --agent <agent>`。对 Codex、ZCode 和 MiniMax Code，`install` / `uninstall` 与面板按钮会同时维护 hooks 和跨 Agent MCP 配置（见下一节），卡片会分别显示 hooks 与 MCP 是否已配置，并给出安装/卸载后的提示（Codex 的 `/hooks` 审核、各客户端重启生效、DeepSeek Harness 的桥接插件命令等）；命令行安装/卸载后同样打印这些提示。卸载只移除本应用自己的 handler 与 MCP 条目，不修改其他设置，并清理因此变空的 `hooks` / `mcp` / `mcpServers` 容器与残留的 `enabled` 开关（仅当文件里只剩它时）；配置文件原本不存在时不会创建空文件。DeepSeek Harness 的桥接插件属于 DSH，卸载不会删除，提示中会说明。如果可执行文件移动过目录，旧 hooks 里的 `commandWindows`（PowerShell `-EncodedCommand`）可能仍指向旧路径；面板的「已接入」会核对当前可执行文件路径，显示「未接入」时重新点击安装即可。
 
 | Agent | 配置文件 | 说明 |
 | --- | --- | --- |
@@ -125,12 +125,13 @@ DSH 没有原生 `hooks.json` 直读能力，需要通过官方桥接插件 `@de
 
 Orbit 内置 MCP stdio 服务，让一个 Agent 会话调用另一个 Agent 会话，并把对方的回复带回原会话。
 
-`orbit.exe install --agent codex` / `--agent zcode` 会在安装 hooks 的同时写入 MCP 条目（server key 保持 `agent-hud`，兼容现有工具名）：
+`orbit.exe install --agent codex` / `--agent zcode` / `--agent minimax-code`（以及面板的安装按钮）会在安装 hooks 的同时写入 MCP 条目（server key 保持 `agent-hud`，兼容现有工具名）：
 
 - Codex：`%USERPROFILE%\.codex\config.toml` 的 `[mcp_servers.agent-hud]`，`command` 指向 `orbit.exe`，`args = ["mcp", "--client=codex"]`。
 - ZCode：`%USERPROFILE%\.zcode\cli\config.json` 的 `mcp.servers.agent-hud`，`args = ["mcp", "--client=zcode"]`。
+- MiniMax Code：`%USERPROFILE%\.minimax\mcp.json`（或 `MINIMAX_DATA_DIR\mcp.json`）的 `mcpServers.agent-hud`，`type` 为 `stdio`，`enabled` / `configured` 为 `true`，`builtin` 为 `false`，`args = ["mcp", "--client=minimax-code"]`。
 
-只修改本应用的条目，保留其他 MCP 配置与 JSON/TOML 格式；旧版 `agent-hud.exe` 条目不会被自动接管，需执行新版安装后才会更新。修改后重启对应客户端生效（Codex 还需在 `/hooks` 中重新信任变更过的 hooks）。
+只修改本应用的条目，保留其他 MCP 配置与 JSON/TOML 格式；旧版 `agent-hud.exe` 条目不会被自动接管，需执行新版安装后才会更新。卸载会移除本应用的 MCP 条目并清理变空的容器。修改后重启对应客户端生效（Codex 还需在 `/hooks` 中重新信任变更过的 hooks）。
 
 工具：
 
@@ -140,7 +141,7 @@ Orbit 内置 MCP stdio 服务，让一个 Agent 会话调用另一个 Agent 会�
 - `run_task`：按需启动一个 headless Agent 进程执行一次任务并把结果带回来，不要求对方有活跃会话。`agent` 支持 `codex`（`codex exec`，可用 `model`，`mode` 为 `read-only`（默认）或 `workspace-write`；带 `resume` 续聊时不要传 `mode`）和 `zcode`（ZCode CLI `-p`，`mode` 默认 `plan`，可选 `plan/build/edit/yolo/guarded`，不支持按次指定 `model`，使用 ZCode 当前选中的模型）。`cwd` 必填且必须是已存在目录；`prompt` 最多 20000 字符（ZCode 额外限制 30000 个 UTF-16 字符）；`timeoutSec` 默认 600（1–3600）；`wait` 0–20 秒（默认 20）。返回任务对象：`id`、`state`（`queued` / `running` / `succeeded` / `failed` / `timeout`）、`output`、`sessionId`、`exitCode`、`usage`、`error` 等。
 - `get_task`：读取 `run_task` 启动的任务，`id` 必填，`wait` 0–20 秒（默认 20）长轮询直到任务进入终态或超时；`sessionId` 可作为 `run_task` 的 `resume` 继续同一会话。任务记录在数据目录 `tasks.json`：重启时未结束的任务归一化为 `failed`（任务已中断，结果未确认），已结束任务保留。
 
-`run_task` 与消息互发是两条独立路径：`send_message` 给已有会话传话，依赖对方会话在线与 hooks 注入；`run_task` 直接启动一次性 headless 子进程并在 MCP 工具返回中交付结果，不依赖对方会话或回复回投，也没有 `resolveCaller` 要求，因此 MiniMax Code 的 hooks-only 会话只要能调用 Orbit MCP 也可以使用。MiniMax Code 作为调用方时，需要先把 `orbit.exe mcp --client=minimax-code` 注册进它的 MCP 配置（Orbit 的 install 目前只自动写入 Codex / ZCode 的 MCP 条目）。run_task 默认最多同时运行 2 个任务，其余排队；Windows 上子进程放在 kill-on-close Job Object 中，超时或 daemon 退出会终止整个进程树。ZCode 适配器自动设置 `ELECTRON_RUN_AS_NODE=1`、`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`（指向安装目录 `resources\config\provider\zcode-builtin.json`）和 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`（指向 `%USERPROFILE%\.zcode\v2\provider_config.json`），可用 `ORBIT_ZCODE_EXE` / `ORBIT_ZCODE_SCRIPT` 覆盖可执行文件与 CLI 脚本路径。Codex 的 prompt 通过 stdin 传入，避免 Windows 命令行长度限制。任务子进程的 `ORBIT_DATA_DIR` 指向隔离的临时路径，避免子进程的 Orbit hooks/MCP 把 headless 任务会话写回真实 Orbit 状态或递归调用 Orbit 工具。
+`run_task` 与消息互发是两条独立路径：`send_message` 给已有会话传话，依赖对方会话在线与 hooks 注入；`run_task` 直接启动一次性 headless 子进程并在 MCP 工具返回中交付结果，不依赖对方会话或回复回投，也没有 `resolveCaller` 要求，因此 MiniMax Code 的 hooks-only 会话只要能调用 Orbit MCP 也可以使用。MiniMax Code 作为调用方时，`orbit.exe install --agent minimax-code` 或面板的安装按钮会把 `orbit.exe mcp --client=minimax-code` 写入它的 `mcp.json`（也可以手动添加同名 `agent-hud` 条目），修改后重启 MiniMax Code 生效。run_task 默认最多同时运行 2 个任务，其余排队；Windows 上子进程放在 kill-on-close Job Object 中，超时或 daemon 退出会终止整个进程树。ZCode 适配器自动设置 `ELECTRON_RUN_AS_NODE=1`、`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`（指向安装目录 `resources\config\provider\zcode-builtin.json`）和 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`（指向 `%USERPROFILE%\.zcode\v2\provider_config.json`），可用 `ORBIT_ZCODE_EXE` / `ORBIT_ZCODE_SCRIPT` 覆盖可执行文件与 CLI 脚本路径。Codex 的 prompt 通过 stdin 传入，避免 Windows 命令行长度限制。任务子进程的 `ORBIT_DATA_DIR` 指向隔离的临时路径，避免子进程的 Orbit hooks/MCP 把 headless 任务会话写回真实 Orbit 状态或递归调用 Orbit 工具。
 
 调用方识别：Codex 从调用 `_meta` 中的线程标识识别；Claude Code 从 `CLAUDE_CODE_SESSION_ID`、恢复后的 ACP 会话从 MCP 配置注入的 `ORBIT_MCP_SESSION_ID` 识别（环境变量中的会话标识必须已存在于 Orbit，未知标识不会创建新会话）；ZCode 等通过 hook 与 MCP 进程的祖先链匹配会话。无法判断调用方时不会匿名发送。
 
@@ -174,7 +175,7 @@ orbit status
 orbit version
 ```
 
-`install` / `uninstall` 不带 `--agent` 时作用于全部五个 Agent；对 Codex / ZCode 同时维护 hooks 与跨 Agent MCP 配置。`mcp` 子命令运行 MCP stdio 服务，通常由客户端按 MCP 配置自动启动（`orbit.exe mcp --client=codex`）。`hook` 子命令供各 Agent 的 hooks 调用：从 stdin 读取事件 JSON，转发到本地服务，任何失败都输出 `{}` 并以 0 退出，不影响宿主 Agent。
+`install` / `uninstall` 不带 `--agent` 时作用于全部五个 Agent；对 Codex / ZCode / MiniMax Code 同时维护 hooks 与跨 Agent MCP 配置，并在安装/卸载后打印对应提示（例如 Codex 的 `/hooks` 审核、重启客户端、DSH 桥接插件命令或保留说明）。`mcp` 子命令运行 MCP stdio 服务，通常由客户端按 MCP 配置自动启动（`orbit.exe mcp --client=codex`）。`hook` 子命令供各 Agent 的 hooks 调用：从 stdin 读取事件 JSON，转发到本地服务，任何失败都输出 `{}` 并以 0 退出，不影响宿主 Agent。
 
 ## 构建
 
@@ -193,7 +194,7 @@ go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 - `go test ./...`：状态存储、hook 输入解析与输出格式、各 Agent 配置安装/卸载（含旧版 Agent HUD / 早期 Agent HUD Go handler 保留不接管）、HTTP API 与 SSE（含 `POST /api/panel/open` 的令牌校验与回调触发）、品牌图标嵌入与 PNG/ICO 校验、网页品牌位与图标路由、ACP 客户端（使用 fake ACP 服务验证审批与消息）、托盘窗口创建与退出；HUD 的停靠计算与持久化、胶囊缩放归一化与滚轮步进、70%/100%/140% 下四边布局与命中区域（面板尺寸保持不变）、状态聚合、审批选项映射、消息/事件说话检测、画布光栅与裁剪、文本蒙版、场景渲染、操作回调、真实分层窗口创建与 `Run`/`Quit` 退出；WebView2 宿主的内嵌 loader 校验/解出、x64 架构门槛、COM 回调的 `QueryInterface`/引用计数与 `HRESULT` 判定；Edge 应用窗口参数（含精简参数）与可执行文件查找、面板窗口标题分类（`Orbit` / `Orbit · 连接中` / `Orbit · 未连接`）、启动单飞锁与跨进程命名信号量启动槽。
 - 跨 Agent MCP：`list_sessions` / `send_message` / `get_replies` 的工具 schema、MCP 协议握手与工具调用、调用方识别（Codex `_meta`、Claude 环境变量、进程祖先链）、长轮询、回复保留与过期、已读/取消重复投递、拒绝发给自身或不可达会话、拒绝 `steer` / `model` / `replaces`、daemon 不可用提示。
 - 临时配置目录下的真实可执行文件端到端：hook shim 调用、审批等待/返回、排队消息在 Stop hook 注入、面板安装/卸载 hooks、单实例复用、托盘优雅退出、PowerShell 编码命令包装 stdin 转发、网页桌面宽度验收。
-- 跨 Agent 对话测试（`go test ./...` 已提交）：MCP 协议握手与工具调用（Codex `_meta`、Claude 环境变量、daemon 不可用）、调用方识别与不跨客户端匹配、会话列表、双向发送与回复状态（`waiting`/`replied`/`read`/`expired`/`refused`）、长轮询与等待上限、拒绝发给自己或不可达会话、拒绝 `steer`/`model`/`replaces`、Stop hook 注入排队消息、Codex 活跃会话走 Stop 续跑、空闲会话走 `codex queue --thread ... --message ... --resume` 投递（Windows 下分别覆盖纯 `.cmd` 批处理桩与同目录 `.ps1` 优先两种 shim，修复了 `cmd.exe /c` 参数被写成字面 `\"` 导致 `is not recognized` 的问题）；Codex TOML 与 ZCode JSON 的 MCP 安装/卸载保留其他条目、注释与空行，不接管旧 `agent-hud.exe` 条目。双客户端真实可执行文件互发仅做过临时配置目录验证，未固化为仓库测试（见下方「未在本机真机验证」）。
+- 跨 Agent 对话测试（`go test ./...` 已提交）：MCP 协议握手与工具调用（Codex `_meta`、Claude 环境变量、daemon 不可用）、调用方识别与不跨客户端匹配、会话列表、双向发送与回复状态（`waiting`/`replied`/`read`/`expired`/`refused`）、长轮询与等待上限、拒绝发给自己或不可达会话、拒绝 `steer`/`model`/`replaces`、Stop hook 注入排队消息、Codex 活跃会话走 Stop 续跑、空闲会话走 `codex queue --thread ... --message ... --resume` 投递（Windows 下分别覆盖纯 `.cmd` 批处理桩与同目录 `.ps1` 优先两种 shim，修复了 `cmd.exe /c` 参数被写成字面 `\"` 导致 `is not recognized` 的问题）；Codex TOML 与 ZCode JSON 的 MCP 安装/卸载保留其他条目、注释与空行，不接管旧 `agent-hud.exe` 条目；MiniMax Code 的 `mcp.json` 安装/卸载、状态查询与 `ApplyStatus` 覆盖，卸载清理空 `mcp` / `mcpServers` 容器；面板 `/api/clients/{agent}/install|uninstall` 同时处理 hooks 与 MCP 并返回提示，`/api/state` 的 clients 带 `supportsMcp` / `mcpInstalled` / `mcpConfigPath`；Claude/Codex/ZCode/MiniMax Code 卸载移除空 `hooks` 容器且不为不存在的配置创建文件，DSH 安装/卸载提示包含桥接插件命令与保留说明。双客户端真实可执行文件互发仅做过临时配置目录验证，未固化为仓库测试（见下方「未在本机真机验证」）。
 - 按需任务 run_task（`go test ./...` 已覆盖）：`run_task` / `get_task` 参数校验、异步任务与长轮询、`tasks.json` 持久化与重启归一化、超时状态、并发排队（默认最多 2 个）；Codex 适配器（假 PowerShell/Cmd shim：参数、stdin 提示词、`resume`、退出码与失败原因解析）和 ZCode 适配器（假 `.cmd`：参数、环境变量、JSON 输出解析、失败退出码）；Windows 下超时通过 Job Object 终止任务子进程树。真实 Codex `codex exec`（stdin）与 ZCode `zcode.cjs -p --json` 在本机临时目录手动探针通过，未固化为付费模型测试。
 - 投递状态机与重启恢复（`go test ./...`）：ACP 队列中尚未发送的消息保持 `queued`，worker 取出并开始请求后才进入 `delivering`，成功后才 `delivered`；prompt 错误、请求未写入与进程中途退出区分“消息未发送/投递结果未确认”，队列满返回错误并把消息标为失败；`Store.load` 将残留 `delivering` 归一化为失败、立即写回 `state.json` 并同步 AgentMessage 与回复状态且不自动重试；`codex queue` 非零退出与超时标 `failed`，Windows 超时终止整个 cmd/PowerShell/Codex 子进程树；`get_replies` 与 `BeginDelivery` 竞态下不会重复返回或取消已开始的投递，`again:true` 不把自动投递中的回复改回 `replied`，重复回复只交付一次，离线/未安装 hooks 的目标会被拒绝。
 - 真实 daemon 与真实 Codex/ZCode 配置下：`orbit status` 正常，`orbit.exe mcp --client=codex` / `--client=zcode` 的 `list_sessions` 能读回真实会话状态。

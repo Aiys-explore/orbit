@@ -15,6 +15,7 @@ import (
 
 	"orbit/internal/config"
 	"orbit/internal/hooks"
+	"orbit/internal/mcpconfig"
 	"orbit/internal/model"
 )
 
@@ -43,7 +44,22 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent": agent, "configPath": path})
+	resp := map[string]any{
+		"ok":         true,
+		"agent":      agent,
+		"configPath": path,
+		"hint":       hooks.InstallHint(agent),
+	}
+	if mcpconfig.Supported(agent) {
+		mpath, merr := mcpconfig.Install(agent, s.Exe)
+		if merr != nil {
+			writeError(w, http.StatusBadRequest, "hooks 已安装，但 MCP 配置失败: "+merr.Error())
+			return
+		}
+		resp["mcpConfigPath"] = mpath
+		resp["mcpInstalled"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +69,22 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent": agent, "configPath": path})
+	resp := map[string]any{
+		"ok":         true,
+		"agent":      agent,
+		"configPath": path,
+		"hint":       hooks.UninstallHint(agent),
+	}
+	if mcpconfig.Supported(agent) {
+		mpath, removed, merr := mcpconfig.Uninstall(agent, s.Exe)
+		if merr != nil {
+			writeError(w, http.StatusBadRequest, "hooks 已卸载，但 MCP 配置移除失败: "+merr.Error())
+			return
+		}
+		resp["mcpConfigPath"] = mpath
+		resp["mcpRemoved"] = removed
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {

@@ -1489,18 +1489,30 @@
   function updateClient(card, c) {
     const r = card._refs;
     setText(r.title, c.displayName || c.agent);
-    setText(r.statePill, c.hooksInstalled ? '已接入' : '未接入');
-    r.statePill.className = 'pill ' + (c.hooksInstalled ? 'done' : 'idle');
+    const mcpReady = !c.supportsMcp || !!c.mcpInstalled;
+    const connected = !!c.hooksInstalled && mcpReady;
+    const partial = !connected && (!!c.hooksInstalled || !!c.mcpInstalled);
+    setText(r.statePill, connected ? '已接入' : (partial ? '部分接入' : '未接入'));
+    r.statePill.className = 'pill ' + (connected ? 'done' : 'idle');
     setHidden(r.missingPill, !!c.installed);
-    HudBot.setState(r.bot, c.hooksInstalled ? 'done' : 'idle');
+    HudBot.setState(r.bot, connected ? 'done' : 'idle');
     const hookCount = (c.events || []).length;
     let subText = '';
-    if (c.hooksInstalled) subText = hookCount ? (hookCount + ' 个 hooks') : '';
-    else if (c.supportsHook) subText = '支持 hooks 接入';
+    if (c.hooksInstalled || c.mcpInstalled) {
+      const parts = [];
+      if (c.supportsHook) parts.push(c.hooksInstalled ? (hookCount ? (hookCount + ' 个 hooks') : 'hooks 已安装') : 'hooks 未安装');
+      if (c.supportsMcp) parts.push(c.mcpInstalled ? 'MCP 已配置' : 'MCP 未配置');
+      subText = parts.join(' · ');
+    } else if (c.supportsHook) {
+      subText = c.supportsMcp ? '支持 hooks 与 MCP 接入' : '支持 hooks 接入';
+    }
     setText(r.sub, subText);
     setHidden(r.sub, !subText);
-    setText(r.path, c.configPath || '');
-    setHidden(r.path, !c.configPath);
+    const configPaths = [];
+    if (c.configPath) configPaths.push(c.configPath);
+    if (c.supportsMcp && c.mcpConfigPath) configPaths.push('MCP: ' + c.mcpConfigPath);
+    setText(r.path, configPaths.join(' · '));
+    setHidden(r.path, !configPaths.length);
     const evKey = (c.events || []).join(',');
     if (evKey !== card._chipsKey) {
       card._chipsKey = evKey;
@@ -1513,14 +1525,17 @@
     const installKey = 'client:' + c.agent + ':install';
     const uninstallKey = 'client:' + c.agent + ':uninstall';
     const blocked = busy.has(installKey) || busy.has(uninstallKey);
-    setHidden(r.installBtn, !c.supportsHook);
-    setHidden(r.uninstallBtn, !c.supportsHook || !c.hooksInstalled);
-    setHidden(r.unsupported, !!c.supportsHook);
-    r.installBtn.className = 'btn ' + (c.hooksInstalled ? '' : 'primary');
+    const supports = !!c.supportsHook || !!c.supportsMcp;
+    setHidden(r.installBtn, !supports);
+    setHidden(r.uninstallBtn, !supports || !(c.hooksInstalled || c.mcpInstalled));
+    setHidden(r.unsupported, supports);
+    r.installBtn.className = 'btn ' + (connected ? '' : 'primary');
     r.installBtn.disabled = blocked;
-    setText(r.installBtn, busy.has(installKey) ? '处理中…' : (c.hooksInstalled ? '重新安装' : '安装 hooks'));
+    const installLabel = connected ? '重新安装' : (c.supportsMcp ? '安装 hooks + MCP' : '安装 hooks');
+    setText(r.installBtn, busy.has(installKey) ? '处理中…' : installLabel);
     r.uninstallBtn.disabled = blocked;
-    setText(r.uninstallBtn, busy.has(uninstallKey) ? '处理中…' : '卸载');
+    const uninstallLabel = c.supportsMcp ? '卸载 hooks + MCP' : '卸载';
+    setText(r.uninstallBtn, busy.has(uninstallKey) ? '处理中…' : uninstallLabel);
     applyClientOpen(card);
   }
 
@@ -1532,7 +1547,10 @@
     try {
       await api('/api/clients/' + encodeURIComponent(c.agent) + '/' + action, { method: 'POST', body: {} });
       const name = c.displayName || c.agent;
-      toast(action === 'install' ? ('已接入 ' + name) : ('已从 ' + name + ' 移除 hooks'));
+      const withMcp = !!c.supportsMcp;
+      toast(action === 'install'
+        ? ('已接入 ' + name + (withMcp ? '（hooks 与 MCP）' : '（hooks）'))
+        : ('已从 ' + name + ' 移除 hooks' + (withMcp ? ' 与 MCP 配置' : '')));
       await refresh();
     } catch (err) {
       toast(err.message, true);

@@ -180,6 +180,9 @@ type ClientInfo struct {
 	DisplayName    string   `json:"displayName"`
 	Installed      bool     `json:"installed"`
 	HooksInstalled bool     `json:"hooksInstalled"`
+	SupportsMCP    bool     `json:"supportsMcp,omitempty"`
+	MCPInstalled   bool     `json:"mcpInstalled,omitempty"`
+	MCPConfigPath  string   `json:"mcpConfigPath,omitempty"`
 	ConfigPath     string   `json:"configPath"`
 	Note           string   `json:"note,omitempty"`
 	Events         []string `json:"events,omitempty"`

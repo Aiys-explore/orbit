@@ -13,6 +13,7 @@ import (
 	"orbit/internal/brand"
 	"orbit/internal/config"
 	"orbit/internal/hooks"
+	"orbit/internal/mcpconfig"
 	"orbit/internal/model"
 	"orbit/internal/openapp"
 	"orbit/internal/store"
@@ -163,6 +164,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) snapshot() model.Snapshot {
 	settings := config.LoadSettings()
 	clients := hooks.AllStatus(s.Exe)
+	for i := range clients {
+		mcpconfig.ApplyStatus(&clients[i], s.Exe)
+	}
 	acpStatus := s.ACP.Status(settings.ACPCommand)
 	snap := s.Store.Snapshot(clients, acpStatus)
 	s.ApplyTitles(snap.Sessions)

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,6 +15,43 @@ import (
 
 // SupportedAgents lists the integrations shown in the UI.
 var SupportedAgents = []string{"claude", "codex", "zcode", "minimax-code", "deepseek"}
+
+// InstallHint returns the reminder shown after installing an agent, covering
+// hook trust/restart steps and any related plugin or MCP requirements.
+func InstallHint(agent string) string {
+	switch agent {
+	case "claude":
+		return "重启 Claude Code 后生效；本机尚未真机实测。"
+	case "codex":
+		return "请在 Codex 中打开 /hooks 审核并允许 Orbit hooks，然后重启 Codex 以加载 MCP 配置。"
+	case "zcode":
+		return "重启 ZCode 以加载 hooks 与 MCP 配置。"
+	case "minimax-code":
+		return "重启 MiniMax Code 以加载 hooks 与 MCP 配置（run_task/get_task 等工具）。"
+	case "deepseek":
+		return "重启 DeepSeek Harness 以加载 Orbit hooks；如尚未安装桥接插件，请先运行 dsh plugin --profile <profile> add " + dshPluginSpec + " 并重启 DSH。"
+	default:
+		return ""
+	}
+}
+
+// UninstallHint returns the reminder shown after uninstalling an agent.
+func UninstallHint(agent string) string {
+	switch agent {
+	case "claude":
+		return "重启 Claude Code 后卸载生效。"
+	case "codex":
+		return "重启 Codex 后卸载生效并停止已启动的 Orbit MCP 进程。"
+	case "zcode":
+		return "重启 ZCode 后卸载生效并停止已启动的 Orbit MCP 进程。"
+	case "minimax-code":
+		return "重启 MiniMax Code 后卸载生效并停止已启动的 Orbit MCP 进程。"
+	case "deepseek":
+		return "重启 DeepSeek Harness 后卸载生效；DSH 桥接插件保留，如不再需要请在 DSH 中移除 " + dshPluginSpec + "。"
+	default:
+		return ""
+	}
+}
 
 // DisplayName maps an agent id to its UI label.
 func DisplayName(agent string) string {
@@ -158,6 +196,9 @@ func Uninstall(agent string) (string, error) {
 	switch agent {
 	case "claude", "codex", "zcode", "minimax-code":
 		path := ConfigPath(agent)
+		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+			return path, nil
+		}
 		root, err := readJSONObject(path)
 		if err != nil {
 			return path, err
@@ -285,16 +326,16 @@ func Status(agent, exe string) model.ClientInfo {
 	switch agent {
 	case "claude":
 		info.ConfigPath = ClaudeConfigPath()
-		info.Note = "使用官方文档确认的 exec form 与输出格式；本机未安装 Claude Code，尚未真机实测"
+		info.Note = "使用官方文档确认的 exec form 与输出格式；本机未安装 Claude Code，尚未真机实测；安装或修改后需重启 Claude Code"
 	case "codex":
 		info.ConfigPath = CodexConfigPath()
-		info.Note = "需在 Codex 中 Review hooks → Allow all；支持审批、Stop 完成态与消息续跑；空闲会话通过 codex queue 投递"
+		info.Note = "需在 Codex 中 Review hooks → Allow all 并重启以加载 MCP 配置；支持审批、Stop 完成态与消息续跑；空闲会话通过 codex queue 投递"
 	case "zcode":
 		info.ConfigPath = ZCodeConfigPath()
-		info.Note = "ZCode 使用 process runner；消息在 Stop hook 时注入"
+		info.Note = "ZCode 使用 process runner；安装或修改后需重启 ZCode 以加载 hooks 与 MCP；消息在 Stop hook 时注入"
 	case "minimax-code":
 		info.ConfigPath = MiniMaxConfigPath()
-		info.Note = "hooks 提供状态跟踪（人工审批仍在 MiniMax Code 内）；ACP 模式可提供完整审批/回复"
+		info.Note = "hooks 提供状态跟踪（人工审批仍在 MiniMax Code 内）；MCP 提供 run_task 等跨 Agent 工具；安装或修改后需重启 MiniMax Code；ACP 模式可提供完整审批/回复"
 	default:
 		info.SupportsHook = false
 		info.SupportsBlock = false

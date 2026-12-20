@@ -138,39 +138,57 @@ func installCommand(args []string, uninstall bool) int {
 	}
 	failed := 0
 	for _, a := range targets {
+		name := hooks.DisplayName(a)
+		agentOK := true
 		if uninstall {
 			path, err := hooks.Uninstall(a)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", hooks.DisplayName(a), err)
+				fmt.Fprintf(os.Stderr, "✗ %s: %v\n", name, err)
 				failed++
+				agentOK = false
 			} else {
-				fmt.Printf("✓ %s: 已移除 hooks (%s)\n", hooks.DisplayName(a), path)
+				fmt.Printf("✓ %s: 已移除 hooks (%s)\n", name, path)
 			}
 			if mcpconfig.Supported(a) {
 				mpath, removed, merr := mcpconfig.Uninstall(a, exe)
 				if merr != nil {
-					fmt.Fprintf(os.Stderr, "✗ %s MCP: %v\n", hooks.DisplayName(a), merr)
+					fmt.Fprintf(os.Stderr, "✗ %s MCP: %v\n", name, merr)
 					failed++
+					agentOK = false
 				} else if removed {
-					fmt.Printf("✓ %s: 已移除 MCP 配置 (%s)\n", hooks.DisplayName(a), mpath)
+					fmt.Printf("✓ %s: 已移除 MCP 配置 (%s)\n", name, mpath)
+				} else {
+					fmt.Printf("· %s: 未发现 Orbit MCP 配置 (%s)\n", name, mpath)
+				}
+			}
+			if agentOK {
+				if hint := hooks.UninstallHint(a); hint != "" {
+					fmt.Printf("  提示：%s\n", hint)
 				}
 			}
 			continue
 		}
 		path, err := hooks.Install(a, exe)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "✗ %s: %v\n", hooks.DisplayName(a), err)
+			fmt.Fprintf(os.Stderr, "✗ %s: %v\n", name, err)
 			failed++
+			agentOK = false
 		} else {
-			fmt.Printf("✓ %s: hooks 已安装 (%s)\n", hooks.DisplayName(a), path)
+			fmt.Printf("✓ %s: hooks 已安装 (%s)\n", name, path)
 		}
 		if mcpconfig.Supported(a) {
 			mpath, merr := mcpconfig.Install(a, exe)
 			if merr != nil {
-				fmt.Fprintf(os.Stderr, "✗ %s MCP: %v\n", hooks.DisplayName(a), merr)
+				fmt.Fprintf(os.Stderr, "✗ %s MCP: %v\n", name, merr)
 				failed++
+				agentOK = false
 			} else {
-				fmt.Printf("✓ %s: 跨 Agent MCP 已安装 (%s)\n", hooks.DisplayName(a), mpath)
+				fmt.Printf("✓ %s: 跨 Agent MCP 已安装 (%s)\n", name, mpath)
+			}
+		}
+		if agentOK {
+			if hint := hooks.InstallHint(a); hint != "" {
+				fmt.Printf("  提示：%s\n", hint)
 			}
 		}
 	}
@@ -183,6 +201,9 @@ func installCommand(args []string, uninstall bool) int {
 func statusCommand() int {
 	exe, _ := executablePath()
 	list := hooks.AllStatus(exe)
+	for i := range list {
+		mcpconfig.ApplyStatus(&list[i], exe)
+	}
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

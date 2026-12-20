@@ -161,6 +161,16 @@ func removeOursFromRoot(root map[string]any, agent string, nested bool) {
 			target[event] = cleaned
 		}
 	}
+	// Clean up containers that only held Orbit handlers.
+	if nested && len(target) == 0 {
+		delete(hooks, "events")
+	}
+	if len(hooks) == 0 || (len(hooks) == 1 && hooks["enabled"] == true) {
+		delete(root, "hooks")
+	}
+	if agent == "minimax-code" && len(root) == 1 && root["enabled"] == true {
+		delete(root, "enabled")
+	}
 }
 
 func containsOurs(root map[string]any, agent string) bool {

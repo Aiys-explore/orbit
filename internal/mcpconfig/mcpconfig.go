@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"orbit/internal/hooks"
+	"orbit/internal/model"
 )
 
 // ServerName is the MCP server key used by the old Agent HUD configs. Keeping
@@ -21,7 +22,7 @@ const ServerName = "agent-hud"
 
 // Supported reports whether Orbit knows where to write an MCP entry for agent.
 func Supported(agent string) bool {
-	return agent == "codex" || agent == "zcode"
+	return agent == "codex" || agent == "zcode" || agent == "minimax-code"
 }
 
 // Install writes or updates Orbit's MCP server entry for agent.
@@ -31,6 +32,8 @@ func Install(agent, exe string) (string, error) {
 		return installCodex(exe)
 	case "zcode":
 		return installZCode(exe)
+	case "minimax-code":
+		return installMiniMax(exe)
 	default:
 		return "", fmt.Errorf("暂不支持为 %s 写入 MCP 配置", agent)
 	}
@@ -44,6 +47,9 @@ func Uninstall(agent, exe string) (string, bool, error) {
 		return path, removed, err
 	case "zcode":
 		path, removed, err := uninstallZCode(exe)
+		return path, removed, err
+	case "minimax-code":
+		path, removed, err := uninstallMiniMax(exe)
 		return path, removed, err
 	default:
 		return "", false, nil
@@ -79,9 +85,34 @@ func Status(agent, exe string) (bool, string) {
 		cmd, _ := entry["command"].(string)
 		args := toStringSlice(entry["args"])
 		return isOrbitCommand(cmd, exe) && hasMCPArgs(args, "zcode"), path
+	case "minimax-code":
+		path := hooks.MiniMaxMCPConfigPath()
+		root, err := readJSONMap(path)
+		if err != nil {
+			return false, path
+		}
+		entry := minimaxEntry(root)
+		if entry == nil {
+			return false, path
+		}
+		cmd, _ := entry["command"].(string)
+		args := toStringSlice(entry["args"])
+		return isOrbitCommand(cmd, exe) && hasMCPArgs(args, "minimax-code"), path
 	default:
 		return false, ""
 	}
+}
+
+// ApplyStatus fills the MCP status fields of a client row for agents whose MCP
+// config Orbit manages.
+func ApplyStatus(info *model.ClientInfo, exe string) {
+	if info == nil || !Supported(info.Agent) {
+		return
+	}
+	ok, path := Status(info.Agent, exe)
+	info.SupportsMCP = true
+	info.MCPInstalled = ok
+	info.MCPConfigPath = path
 }
 
 func serverArgs(agent string) []string {
@@ -362,6 +393,14 @@ func uninstallCodex(exe string) (string, bool, error) {
 	}
 	newLines := append([]string{}, lines[:start]...)
 	newLines = append(newLines, lines[end:]...)
+	// Collapse a duplicated blank line left at the join point and trim
+	// trailing blank lines when our section was at the end of the file.
+	if start > 0 && start < len(newLines) && strings.TrimSpace(newLines[start-1]) == "" && strings.TrimSpace(newLines[start]) == "" {
+		newLines = append(newLines[:start-1], newLines[start:]...)
+	}
+	for len(newLines) > 0 && strings.TrimSpace(newLines[len(newLines)-1]) == "" {
+		newLines = newLines[:len(newLines)-1]
+	}
 	if err := writeFileAtomic(path, []byte(joinLines(newLines, sep))); err != nil {
 		return path, false, err
 	}
@@ -501,6 +540,97 @@ func uninstallZCode(exe string) (string, bool, error) {
 	}
 	servers := zcodeServers(root, false)
 	delete(servers, ServerName)
+	if len(servers) == 0 {
+		if mcp, ok := root["mcp"].(map[string]any); ok {
+			delete(mcp, "servers")
+			if len(mcp) == 0 {
+				delete(root, "mcp")
+			}
+		}
+	}
+	if err := writeJSONMap(path, root); err != nil {
+		return path, false, err
+	}
+	return path, true, nil
+}
+
+// ---- MiniMax Code mcp.json ----
+
+const miniMaxMCPDescription = "Orbit 跨 Agent 工具：run_task/get_task、list_sessions/send_message/get_replies"
+
+func minimaxServers(root map[string]any, create bool) map[string]any {
+	servers, ok := root["mcpServers"].(map[string]any)
+	if !ok || servers == nil {
+		if !create {
+			return nil
+		}
+		servers = map[string]any{}
+		root["mcpServers"] = servers
+	}
+	return servers
+}
+
+func minimaxEntry(root map[string]any) map[string]any {
+	servers := minimaxServers(root, false)
+	if servers == nil {
+		return nil
+	}
+	entry, ok := servers[ServerName].(map[string]any)
+	if !ok {
+		return nil
+	}
+	return entry
+}
+
+func installMiniMax(exe string) (string, error) {
+	path := hooks.MiniMaxMCPConfigPath()
+	root, err := readJSONMap(path)
+	if err != nil {
+		return path, err
+	}
+	servers := minimaxServers(root, true)
+	entry := minimaxEntry(root)
+	if entry == nil {
+		entry = map[string]any{}
+		servers[ServerName] = entry
+	}
+	entry["type"] = "stdio"
+	entry["enabled"] = true
+	entry["configured"] = true
+	entry["builtin"] = false
+	entry["description"] = miniMaxMCPDescription
+	entry["command"] = exe
+	args := make([]any, 0, 2)
+	for _, a := range serverArgs("minimax-code") {
+		args = append(args, a)
+	}
+	entry["args"] = args
+	if err := writeJSONMap(path, root); err != nil {
+		return path, err
+	}
+	return path, nil
+}
+
+func uninstallMiniMax(exe string) (string, bool, error) {
+	path := hooks.MiniMaxMCPConfigPath()
+	root, err := readJSONMap(path)
+	if err != nil {
+		return path, false, err
+	}
+	entry := minimaxEntry(root)
+	if entry == nil {
+		return path, false, nil
+	}
+	cmd, _ := entry["command"].(string)
+	args := toStringSlice(entry["args"])
+	if !isOrbitCommand(cmd, exe) || !hasMCPArgs(args, "minimax-code") {
+		return path, false, nil
+	}
+	servers := minimaxServers(root, false)
+	delete(servers, ServerName)
+	if len(servers) == 0 {
+		delete(root, "mcpServers")
+	}
 	if err := writeJSONMap(path, root); err != nil {
 		return path, false, err
 	}

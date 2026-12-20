@@ -47,6 +47,11 @@ func MiniMaxConfigPath() string {
 	return filepath.Join(envDir("MINIMAX_DATA_DIR", ".minimax"), "hooks.json")
 }
 
+// MiniMaxMCPConfigPath returns MiniMax Code's mcp.json where MCP servers live.
+func MiniMaxMCPConfigPath() string {
+	return filepath.Join(envDir("MINIMAX_DATA_DIR", ".minimax"), "mcp.json")
+}
+
 // DSHHome returns the DeepSeek Harness data directory.
 func DSHHome() string {
 	return envDir("DSH_HOME", ".dsh")

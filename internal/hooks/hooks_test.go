@@ -536,3 +536,70 @@ func keysOf(m map[string]any) []string {
 	}
 	return out
 }
+
+func TestInstallAndUninstallHintsCoverAllAgents(t *testing.T) {
+	for _, agent := range SupportedAgents {
+		if got := InstallHint(agent); got == "" {
+			t.Fatalf("InstallHint(%q) is empty", agent)
+		}
+		if got := UninstallHint(agent); got == "" {
+			t.Fatalf("UninstallHint(%q) is empty", agent)
+		}
+	}
+	if !strings.Contains(InstallHint("deepseek"), dshPluginSpec) {
+		t.Fatalf("deepseek install hint should mention the DSH plugin: %q", InstallHint("deepseek"))
+	}
+	if !strings.Contains(UninstallHint("deepseek"), dshPluginSpec) {
+		t.Fatalf("deepseek uninstall hint should mention the retained DSH plugin: %q", UninstallHint("deepseek"))
+	}
+	if !strings.Contains(InstallHint("codex"), "/hooks") {
+		t.Fatalf("codex install hint should mention hook trust: %q", InstallHint("codex"))
+	}
+}
+
+func TestUninstallMissingConfigDoesNotCreateFile(t *testing.T) {
+	isolateAgentConfigs(t)
+	for _, agent := range []string{"claude", "codex", "zcode", "minimax-code"} {
+		if _, err := Uninstall(agent); err != nil {
+			t.Fatalf("uninstall %s: %v", agent, err)
+		}
+		if _, err := os.Stat(ConfigPath(agent)); !os.IsNotExist(err) {
+			t.Fatalf("%s uninstall created %s (err=%v)", agent, ConfigPath(agent), err)
+		}
+	}
+}
+
+func TestUninstallRemovesEmptyHooksContainer(t *testing.T) {
+	isolateAgentConfigs(t)
+	exe := `C:\Tools\orbit.exe`
+	for _, agent := range []string{"claude", "minimax-code"} {
+		if _, err := Install(agent, exe); err != nil {
+			t.Fatalf("install %s: %v", agent, err)
+		}
+		if _, err := Uninstall(agent); err != nil {
+			t.Fatalf("uninstall %s: %v", agent, err)
+		}
+		root, err := readJSONObject(ConfigPath(agent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := root["hooks"]; ok {
+			t.Fatalf("%s left empty hooks container: %+v", agent, root)
+		}
+	}
+	if _, err := Install("zcode", exe); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall("zcode"); err != nil {
+		t.Fatal(err)
+	}
+	root, err := readJSONObject(ZCodeConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hooks, ok := root["hooks"].(map[string]any); ok {
+		if _, hasEvents := hooks["events"]; hasEvents {
+			t.Fatalf("zcode left empty events container: %+v", hooks)
+		}
+	}
+}
