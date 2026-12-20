@@ -23,6 +23,7 @@ const (
 	protocolVersion          = 1
 	acpQueuedFailedError     = "ACP 进程已结束，消息未发送"
 	acpDeliveringFailedError = "ACP 进程已结束，投递结果未确认"
+	acpNotSentError          = "ACP 请求未写入，消息未发送"
 )
 
 type promptItem struct {
@@ -474,39 +475,49 @@ func (m *Manager) worker(p *process, s *acpSession) {
 			return
 		case item := <-s.queue:
 			if p.ctx.Err() != nil {
-				m.store.MarkMessage(item.msgID, "failed", "acp:prompt", acpQueuedFailedError)
+				m.store.FailQueuedMessage(item.msgID, "acp:prompt", acpQueuedFailedError)
 				return
 			}
-			m.store.MarkMessage(item.msgID, "delivering", "acp:prompt", "")
+			if !m.store.BeginDelivery(item.msgID, "acp:prompt") {
+				// The queued delivery was already read and cancelled by
+				// get_replies. Do not send it a second time.
+				continue
+			}
 			m.store.AppendTimeline(s.key, model.TimelineEvent{
 				Kind:   model.TimelinePrompt,
 				Detail: model.Truncate(strings.Join(strings.Fields(item.text), " "), 80),
 			})
-			_, err := p.conn.Request(p.ctx, "session/prompt", map[string]any{
+			_, written, err := p.conn.RequestWithWriteStatus(p.ctx, "session/prompt", map[string]any{
 				"sessionId": s.id,
 				"prompt":    []map[string]any{{"type": "text", "text": item.text}},
 			})
 			if err != nil {
 				var rpcErr *RPCError
-				if p.ctx.Err() != nil || !errors.As(err, &rpcErr) {
+				switch {
+				case errors.As(err, &rpcErr) && p.ctx.Err() == nil:
+					m.store.MarkMessage(item.msgID, "failed", "acp:prompt", err.Error())
+					m.store.UpdateSession(s.key, func(sess *model.Session) {
+						sess.Status = model.StatusError
+						sess.LastMessage = "ACP 发送失败: " + err.Error()
+						sess.CurrentTool = ""
+					})
+					m.store.AppendTimeline(s.key, model.TimelineEvent{
+						Kind:   model.TimelineStop,
+						Status: "error",
+						Detail: model.Truncate(err.Error(), 80),
+					})
+					continue
+				case !written:
+					// The prompt never reached ACP stdin, so it was not sent.
+					m.store.MarkMessage(item.msgID, "failed", "acp:prompt", acpNotSentError)
+					return
+				default:
 					// The connection closed (for example the ACP process exited
 					// mid-prompt) rather than the agent rejecting the prompt, so
 					// we cannot know whether it was processed.
 					m.store.MarkMessage(item.msgID, "failed", "acp:prompt", acpDeliveringFailedError)
 					return
 				}
-				m.store.MarkMessage(item.msgID, "failed", "acp:prompt", err.Error())
-				m.store.UpdateSession(s.key, func(sess *model.Session) {
-					sess.Status = model.StatusError
-					sess.LastMessage = "ACP 发送失败: " + err.Error()
-					sess.CurrentTool = ""
-				})
-				m.store.AppendTimeline(s.key, model.TimelineEvent{
-					Kind:   model.TimelineStop,
-					Status: "error",
-					Detail: model.Truncate(err.Error(), 80),
-				})
-				continue
 			}
 			m.store.MarkMessage(item.msgID, "delivered", "acp:prompt", "")
 			pending := m.store.HasPendingApproval(s.key)
@@ -533,14 +544,22 @@ func (m *Manager) SendPrompt(sessionKey, msgID, text string) error {
 			break
 		}
 	}
-	m.mu.Unlock()
 	if target == nil {
-		return errors.New("该会话不在当前 ACP 进程中，请新建 ACP 会话")
+		m.mu.Unlock()
+		err := errors.New("该会话不在当前 ACP 进程中，请新建 ACP 会话")
+		m.store.FailQueuedMessage(msgID, "acp:prompt", err.Error())
+		return err
 	}
+	// Keep m.mu held across the non-blocking send so onExit cannot remove the
+	// session and run FailPendingMessages between admission and queueing.
 	select {
 	case target.queue <- promptItem{msgID: msgID, text: text}:
+		m.mu.Unlock()
 		return nil
 	default:
-		return errors.New("ACP 消息队列已满")
+		m.mu.Unlock()
+		err := errors.New("ACP 消息队列已满")
+		m.store.FailQueuedMessage(msgID, "acp:prompt", err.Error())
+		return err
 	}
 }

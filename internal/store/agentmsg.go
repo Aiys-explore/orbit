@@ -253,14 +253,10 @@ func (s *Store) applyDeliveryLocked(deliveryMsgID, status, errText string) bool 
 					r.AutoPending = false
 					changed = true
 				}
-			case "failed":
-				if r.AutoPending {
+			case "failed", "cancelled":
+				if r.AutoPending || r.AutoDelivered {
 					r.AutoPending = false
-					changed = true
-				}
-			case "cancelled":
-				if r.AutoPending {
-					r.AutoPending = false
+					r.AutoDelivered = false
 					changed = true
 				}
 			}

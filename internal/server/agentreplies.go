@@ -88,7 +88,7 @@ func (s *Server) finalizeReplyRows(callerKey, id string, again bool, rows []map[
 				blocked = true
 			}
 		}
-		if !blocked || again {
+		if !blocked {
 			return rows, reason
 		}
 		rows, given, reason = s.agentReplyRows(callerKey, id, again, s.nowMs())
@@ -163,8 +163,8 @@ func (s *Server) agentReplyRows(callerKey, id string, again bool, now int64) ([]
 	return rows, given, ""
 }
 
-func (s *Server) replyHandled(r model.AgentReply) bool {
-	if r.Read || r.AutoDelivered || r.AutoPending {
+func (s *Server) replyAutoStarted(r model.AgentReply) bool {
+	if r.AutoDelivered || r.AutoPending {
 		return true
 	}
 	switch s.Store.DeliveryStatus(r.DeliveryMessageID) {
@@ -180,8 +180,13 @@ func (s *Server) replyRow(m model.AgentMessage, again bool, given map[string][]s
 		return replies[i].SentAtMs < replies[j].SentAtMs
 	})
 	var givenList []model.AgentReply
+	autoStarted := 0
 	for _, r := range replies {
-		if again || !s.replyHandled(r) {
+		if s.replyAutoStarted(r) {
+			autoStarted++
+			continue
+		}
+		if again || !r.Read {
 			givenList = append(givenList, r)
 		}
 	}
@@ -213,7 +218,11 @@ func (s *Server) replyRow(m model.AgentMessage, again bool, given map[string][]s
 	case len(replies) > 0:
 		row["state"] = "read"
 		row["readBefore"] = len(replies)
-		row["note"] = "这些回复已经给过你，或已自动投递回你的会话；不要重复处理。again: true 可重取（回复到达后 1 小时内）。"
+		if autoStarted == len(replies) {
+			row["note"] = "这些回复已自动投递回你的会话，不要重复处理。"
+		} else {
+			row["note"] = "这些回复已经给过你，或已自动投递回你的会话；不要重复处理。again: true 可重取已给过你的回复（回复到达后 1 小时内）。"
+		}
 	case m.Replied:
 		row["state"] = "expired"
 		row["note"] = "回复到达后已超过 1 小时，已过期；如仍需请重新询问对方。"

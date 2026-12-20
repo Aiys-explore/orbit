@@ -417,6 +417,12 @@ func TestSendMessageAndBidirectionalReply(t *testing.T) {
 	if row["state"] != "read" || row["readBefore"] != float64(1) || row["replies"] != nil {
 		t.Fatalf("auto delivered row = %+v", row)
 	}
+	// again:true must not turn an auto-delivered reply back into "replied".
+	_, out = callAgentTool(t, e, "get_replies", codexCaller, map[string]any{"id": msgID2, "again": true})
+	row = out["messages"].([]any)[0].(map[string]any)
+	if row["state"] != "read" || row["replies"] != nil {
+		t.Fatalf("auto delivered row with again = %+v", row)
+	}
 }
 
 func TestGetRepliesWaitPickUpAndRefusals(t *testing.T) {
@@ -649,18 +655,58 @@ func TestGetRepliesFinalizeRefetchesWhenDeliveryStarts(t *testing.T) {
 		t.Fatalf("reply after race = %+v, want unread while delivery is in flight", got.Replies)
 	}
 
-	// again:true still returns the reply once without marking it read or
-	// cancelling the in-flight delivery.
+	// again:true must not return a reply whose auto-delivery is in flight as
+	// "replied" or cancel/mutate that in-flight delivery.
 	rowsAgain, givenAgain, reasonAgain := e.srv.agentReplyRows("codex:c1", parent.ID, true, e.srv.nowMs())
-	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "replied" || len(givenAgain[parent.ID]) != 1 {
+	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "read" || len(givenAgain[parent.ID]) != 0 {
 		t.Fatalf("again rows = %+v given=%+v reason=%q", rowsAgain, givenAgain, reasonAgain)
 	}
 	rowsAgain, _ = e.srv.finalizeReplyRows("codex:c1", parent.ID, true, rowsAgain, givenAgain, reasonAgain)
-	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "replied" {
+	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "read" {
 		t.Fatalf("again rows after finalize = %+v", rowsAgain)
 	}
 	got, _ = e.st.GetAgentMessage(parent.ID)
 	if got.Replies[0].Read || e.st.DeliveryStatus("dm-race") != "delivering" {
 		t.Fatalf("again:true mutated in-flight reply: %+v status=%q", got.Replies[0], e.st.DeliveryStatus("dm-race"))
+	}
+
+	// Even with again:true, a delivery that starts between row construction and
+	// finalization must trigger a refetch instead of returning "replied".
+	parent2 := e.st.AddAgentMessage(model.AgentMessage{
+		ID: "am-race-2", FromKey: "codex:c1", FromAgent: "codex", FromSessionID: "c1",
+		ToKey: "zcode:z1", ToAgent: "zcode", ToSessionID: "z1", Text: "question 2", Asked: true,
+	})
+	reply2 := model.AgentReply{
+		ID: "am-race-reply-2", MessageID: parent2.ID, FromKey: "zcode:z1", FromAgent: "zcode",
+		FromSessionID: "z1", Text: "looks good again", DeliveryMessageID: "dm-race-2",
+	}
+	replyMsg2 := model.AgentMessage{
+		ID: "am-race-reply-2", FromKey: "zcode:z1", FromAgent: "zcode", FromSessionID: "z1",
+		ToKey: "codex:c1", ToAgent: "codex", ToSessionID: "c1",
+		Text: "looks good again", ReplyTo: parent2.ID, DeliveryMessageID: "dm-race-2", State: "queued",
+	}
+	dm2 := model.Message{
+		ID: "dm-race-2", Agent: "codex", SessionKey: "codex:c1", SessionID: "c1",
+		Text: "reply delivered 2", Status: "queued",
+	}
+	if _, ok := e.st.RecordAgentReply(parent2.ID, reply2, replyMsg2, &dm2); !ok {
+		t.Fatal("RecordAgentReply second failed")
+	}
+	rows2, given2, reason2 := e.srv.agentReplyRows("codex:c1", parent2.ID, true, e.srv.nowMs())
+	if len(rows2) != 1 || rows2[0]["state"] != "replied" {
+		t.Fatalf("again initial rows = %+v reason=%q", rows2, reason2)
+	}
+	if !e.st.BeginDelivery("dm-race-2", "codex-queue") {
+		t.Fatal("BeginDelivery dm-race-2 failed")
+	}
+	rows2, reason2 = e.srv.finalizeReplyRows("codex:c1", parent2.ID, true, rows2, given2, reason2)
+	if len(rows2) != 1 || rows2[0]["state"] != "read" {
+		t.Fatalf("again raced rows = %+v reason=%q", rows2, reason2)
+	}
+	if _, has := rows2[0]["replies"]; has {
+		t.Fatalf("again raced reply was still returned: %+v", rows2[0])
+	}
+	if e.st.DeliveryStatus("dm-race-2") != "delivering" {
+		t.Fatalf("dm-race-2 status = %q, want delivering", e.st.DeliveryStatus("dm-race-2"))
 	}
 }

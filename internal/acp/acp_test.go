@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -114,6 +115,59 @@ func TestConnRequestResponseAndCallbacks(t *testing.T) {
 }
 
 func errorsNew(s string) error { return &RPCError{Code: 1, Message: s} }
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestConnRequestWriteStatus(t *testing.T) {
+	conn := NewConn(failingWriter{}, nil, nil)
+	if _, written, err := conn.RequestWithWriteStatus(context.Background(), "test/fail-write", nil); err == nil || written {
+		t.Fatalf("write failure = written:%v err:%v, want written=false and error", written, err)
+	}
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	type writeSignal struct {
+		once sync.Once
+		done chan struct{}
+	}
+	signal := &writeSignal{done: make(chan struct{})}
+	conn2 := NewConn(writerFunc(func(p []byte) (int, error) {
+		signal.once.Do(func() { close(signal.done) })
+		return pw.Write(p)
+	}), nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		written bool
+		err     error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		_, written, err := conn2.RequestWithWriteStatus(ctx, "test/cancel", nil)
+		resCh <- result{written: written, err: err}
+	}()
+	select {
+	case <-signal.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request was not written")
+	}
+	cancel()
+	select {
+	case got := <-resCh:
+		if !got.written || got.err == nil {
+			t.Fatalf("canceled after write = written:%v err:%v, want written=true and error", got.written, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RequestWithWriteStatus did not return after cancel")
+	}
+}
 
 func hasArg(arg string) bool {
 	for _, a := range os.Args[1:] {
@@ -876,5 +930,9 @@ func TestManagerPromptQueueFull(t *testing.T) {
 	}
 	if got := st.DeliveryStatus(first.ID); got != "delivering" {
 		t.Fatalf("blocking prompt status = %q, want delivering", got)
+	}
+	overflow := waitACPMessageStatus(t, st, extra.ID, "failed")
+	if overflow.Delivery != "acp:prompt" || !strings.Contains(overflow.Error, "队列已满") {
+		t.Fatalf("overflow message = %+v, want failed with queue-full reason", overflow)
 	}
 }

@@ -11,3 +11,7 @@ import (
 func batchCommand(ctx context.Context, path string, args []string) *exec.Cmd {
 	return exec.CommandContext(ctx, path, args...)
 }
+
+func runCodexQueueCommand(_ context.Context, cmd *exec.Cmd) ([]byte, error) {
+	return cmd.CombinedOutput()
+}

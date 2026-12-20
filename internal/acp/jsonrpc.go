@@ -162,6 +162,15 @@ func (c *Conn) writeJSON(v any) error {
 
 // Request sends a JSON-RPC request and waits for its response.
 func (c *Conn) Request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	raw, _, err := c.RequestWithWriteStatus(ctx, method, params)
+	return raw, err
+}
+
+// RequestWithWriteStatus is like Request but also reports whether the request
+// payload was successfully written to the transport. Callers use written to
+// distinguish "never sent" from "sent, outcome unknown" when the connection
+// closes or the context is canceled.
+func (c *Conn) RequestWithWriteStatus(ctx context.Context, method string, params any) (json.RawMessage, bool, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
@@ -170,7 +179,7 @@ func (c *Conn) Request(ctx context.Context, method string, params any) (json.Raw
 	select {
 	case <-c.done:
 		c.mu.Unlock()
-		return nil, errors.New("ACP connection closed")
+		return nil, false, errors.New("ACP connection closed")
 	default:
 	}
 	c.pending[key] = ch
@@ -182,22 +191,22 @@ func (c *Conn) Request(ctx context.Context, method string, params any) (json.Raw
 	}
 	if err := c.writeJSON(payload); err != nil {
 		c.removePending(key)
-		return nil, err
+		return nil, false, err
 	}
 	select {
 	case msg := <-ch:
 		if msg.Error != nil {
-			return nil, msg.Error
+			return nil, true, msg.Error
 		}
-		return msg.Result, nil
+		return msg.Result, true, nil
 	case <-ctx.Done():
 		c.removePending(key)
-		return nil, ctx.Err()
+		return nil, true, ctx.Err()
 	case <-c.done:
 		if c.closeErr != nil {
-			return nil, c.closeErr
+			return nil, true, c.closeErr
 		}
-		return nil, errors.New("ACP connection closed")
+		return nil, true, errors.New("ACP connection closed")
 	}
 }
 

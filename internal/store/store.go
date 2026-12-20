@@ -63,16 +63,28 @@ func (s *Store) load() {
 	if json.Unmarshal(data, &p) != nil {
 		return
 	}
+	changed := false
 	for k, v := range p.Sessions {
 		if v != nil {
 			if v.Status == model.StatusWorking || v.Status == model.StatusWaitingApproval {
 				v.Status = model.StatusIdle
+				changed = true
 			}
-			v.ExternalWait = false
-			v.CurrentTool = ""
-			v.HookPIDs = nil
-			if v.IsInternalMarker() {
+			if v.ExternalWait {
+				v.ExternalWait = false
+				changed = true
+			}
+			if v.CurrentTool != "" {
+				v.CurrentTool = ""
+				changed = true
+			}
+			if len(v.HookPIDs) > 0 {
+				v.HookPIDs = nil
+				changed = true
+			}
+			if v.IsInternalMarker() && !v.Internal {
 				v.Internal = true
+				changed = true
 			}
 			s.sessions[k] = v
 		}
@@ -86,7 +98,10 @@ func (s *Store) load() {
 			continue
 		}
 		for i := range m.Replies {
-			m.Replies[i].AutoPending = false
+			if m.Replies[i].AutoPending {
+				m.Replies[i].AutoPending = false
+				changed = true
+			}
 		}
 	}
 	// A message left in "delivering" when the previous process stopped has an
@@ -99,8 +114,12 @@ func (s *Store) load() {
 		m.Status = "failed"
 		m.Error = "Orbit 重启，上次投递结果未确认"
 		s.applyDeliveryLocked(m.ID, "failed", m.Error)
+		changed = true
 	}
 	s.loadTimeline(p.Timeline)
+	if changed {
+		s.saveLocked()
+	}
 }
 
 func (s *Store) saveLocked() {

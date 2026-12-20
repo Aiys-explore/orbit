@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -291,6 +292,25 @@ func TestFailPendingMessages(t *testing.T) {
 	}
 }
 
+func TestFailQueuedMessageLeavesTerminalStateAlone(t *testing.T) {
+	st := newTestStore(t)
+	queued := st.AddMessage(model.Message{Agent: "minimax-code", SessionKey: "minimax-code:a1", SessionID: "a1", Text: "排队中"})
+	if !st.FailQueuedMessage(queued.ID, "acp:prompt", "队列已满") {
+		t.Fatal("FailQueuedMessage queued = false, want true")
+	}
+	if got := st.DeliveryStatus(queued.ID); got != "failed" {
+		t.Fatalf("queued status = %q, want failed", got)
+	}
+	cancelled := st.AddMessage(model.Message{Agent: "minimax-code", SessionKey: "minimax-code:a1", SessionID: "a1", Text: "已取消"})
+	st.MarkMessage(cancelled.ID, "cancelled", "get_replies", "已在 get_replies 中读取")
+	if st.FailQueuedMessage(cancelled.ID, "acp:prompt", "队列已满") {
+		t.Fatal("FailQueuedMessage overwrote cancelled message")
+	}
+	if got := st.DeliveryStatus(cancelled.ID); got != "cancelled" {
+		t.Fatalf("cancelled status = %q, want cancelled", got)
+	}
+}
+
 func TestLoadNormalizesDeliveringMessages(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	st := New(path)
@@ -366,6 +386,70 @@ func TestLoadNormalizesDeliveringMessages(t *testing.T) {
 	replyGot, ok := reloaded.GetAgentMessage("am-reply")
 	if !ok || replyGot.State != "failed" || !strings.Contains(replyGot.Reason, "重启") {
 		t.Fatalf("reply agent message after reload = %+v ok=%v", replyGot, ok)
+	}
+	// Normalization must be persisted immediately, not only kept in memory.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read state file: %v", err)
+	}
+	var persisted persisted
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatalf("parse state file: %v", err)
+	}
+	persistedStatus := map[string]string{}
+	for _, m := range persisted.Messages {
+		if m != nil {
+			persistedStatus[m.ID] = m.Status
+		}
+	}
+	for _, id := range []string{"dm-acp", "dm-codex"} {
+		if persistedStatus[id] != "failed" {
+			t.Fatalf("persisted %s status = %q, want failed", id, persistedStatus[id])
+		}
+	}
+	if persistedStatus["dm-queued"] != "queued" || persistedStatus["dm-delivered"] != "delivered" {
+		t.Fatalf("persisted statuses = %+v", persistedStatus)
+	}
+}
+
+func TestLoadClearsAutoDeliveredWhenDeliveryIsUnconfirmed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st := New(path)
+	parent := st.AddAgentMessage(model.AgentMessage{
+		ID: "am-parent", FromKey: "codex:c1", FromAgent: "codex", FromSessionID: "c1",
+		ToKey: "zcode:z1", ToAgent: "zcode", ToSessionID: "z1", Text: "question", Asked: true,
+	})
+	reply := model.AgentReply{
+		ID: "r1", MessageID: parent.ID, FromKey: "zcode:z1", FromAgent: "zcode", FromSessionID: "z1",
+		Text: "answer", AutoDelivered: true, DeliveryMessageID: "dm-1",
+	}
+	replyMsg := model.AgentMessage{
+		ID: "r1", FromKey: "zcode:z1", FromAgent: "zcode", FromSessionID: "z1",
+		ToKey: "codex:c1", ToAgent: "codex", ToSessionID: "c1", Text: "answer", ReplyTo: parent.ID,
+		DeliveryMessageID: "dm-1",
+	}
+	dm := model.Message{ID: "dm-1", Agent: "codex", SessionKey: "codex:c1", SessionID: "c1", Text: "answer delivered"}
+	if _, ok := st.RecordAgentReply(parent.ID, reply, replyMsg, &dm); !ok {
+		t.Fatal("RecordAgentReply failed")
+	}
+	if !st.BeginDelivery("dm-1", "codex-queue") {
+		t.Fatal("BeginDelivery dm-1 failed")
+	}
+	got, _ := st.GetAgentMessage(parent.ID)
+	if len(got.Replies) != 1 || !got.Replies[0].AutoDelivered || got.Replies[0].AutoPending {
+		t.Fatalf("pre-reload reply = %+v", got.Replies)
+	}
+
+	reloaded := New(path)
+	if status := reloaded.DeliveryStatus("dm-1"); status != "failed" {
+		t.Fatalf("delivery status = %q, want failed", status)
+	}
+	got, _ = reloaded.GetAgentMessage(parent.ID)
+	if len(got.Replies) != 1 {
+		t.Fatalf("reloaded replies = %+v", got.Replies)
+	}
+	if r := got.Replies[0]; r.AutoDelivered || r.AutoPending || r.Read {
+		t.Fatalf("reloaded reply = %+v, want readable without auto flags", r)
 	}
 }
 

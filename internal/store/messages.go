@@ -36,6 +36,31 @@ func (s *Store) FailPendingMessages(sessionKey, delivery, queuedErr, deliveringE
 	}
 }
 
+// FailQueuedMessage marks a still-queued message as failed. It deliberately
+// leaves cancelled or other terminal messages untouched so an enqueue error
+// cannot overwrite the outcome of a concurrent get_replies cancellation.
+func (s *Store) FailQueuedMessage(id, delivery, errText string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.messages {
+		if m == nil || m.ID != id {
+			continue
+		}
+		if m.Status != "queued" {
+			return false
+		}
+		m.Status = "failed"
+		if delivery != "" {
+			m.Delivery = delivery
+		}
+		m.Error = errText
+		s.applyDeliveryLocked(m.ID, "failed", errText)
+		s.changedLocked()
+		return true
+	}
+	return false
+}
+
 // AddMessage queues a message for a session.
 func (s *Store) AddMessage(m model.Message) model.Message {
 	if m.ID == "" {

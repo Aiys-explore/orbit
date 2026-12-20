@@ -48,11 +48,7 @@ func (s *Server) agentReachability(sess model.Session) (any, string) {
 // the target agent's Stop hook.
 func (s *Server) deliverSessionMessage(sess model.Session, msg model.Message) (string, string) {
 	if sess.ACPManaged && s.ACP != nil {
-		if !s.Store.BeginDelivery(msg.ID, "acp:prompt") {
-			return "queued", "消息已被 get_replies 读取，不再重复投递"
-		}
 		if err := s.ACP.SendPrompt(sess.Key, msg.ID, msg.Text); err != nil {
-			s.Store.MarkMessage(msg.ID, "failed", "acp:prompt", err.Error())
 			return "failed", err.Error()
 		}
 		return "queued", "已交给 ACP 会话，将立即投递"

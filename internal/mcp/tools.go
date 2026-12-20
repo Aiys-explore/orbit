@@ -47,7 +47,7 @@ func Tools() []map[string]any {
 		},
 		{
 			"name":        "get_replies",
-			"description": "读取你通过 send_message 发出并要求回复（不带 reply_to，或带 reply_to 且 require_reply=true）的消息的回复。回复到达后保留 1 小时。带 id 只查那一条；不带 id 列出仍有回复保留、或 24 小时内发出且还没有回复的消息。每条包含 id、to（收件人）、sentAtMs、state：waiting（还没有回复，稍后再查，不要重复发送原消息）、replied（replies 列出本次新回复：id、from、text、sentAtMs；readBefore 是之前已经给过或已自动投递的条数）、read（回复之前已经给过你或已自动投递回你的会话，不要重复处理）、expired（回复到达后超过 1 小时已过期）、refused（消息未投递，reason 说明原因）、notKept（这条消息没有要求回复）。每个回复默认只返回一次，again:true 可重取已给过的（1 小时内）。wait 指定还没有新回复时最多等待多少秒（0-20）。",
+			"description": "读取你通过 send_message 发出并要求回复（不带 reply_to，或带 reply_to 且 require_reply=true）的消息的回复。回复到达后保留 1 小时。带 id 只查那一条；不带 id 列出仍有回复保留、或 24 小时内发出且还没有回复的消息。每条包含 id、to（收件人）、sentAtMs、state：waiting（还没有回复，稍后再查，不要重复发送原消息）、replied（replies 列出本次新回复：id、from、text、sentAtMs；readBefore 是之前已经给过或已自动投递的条数）、read（回复之前已经给过你或已自动投递回你的会话，不要重复处理）、expired（回复到达后超过 1 小时已过期）、refused（消息未投递，reason 说明原因）、notKept（这条消息没有要求回复）。每个回复默认只返回一次，again:true 可重取已给过的（1 小时内）；已自动投递的回复仍返回 read，不会以 replied 返回。wait 指定还没有新回复时最多等待多少秒（0-20）。",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -63,7 +63,7 @@ func Tools() []map[string]any {
 					},
 					"again": map[string]any{
 						"type":        "boolean",
-						"description": "true 表示把之前已经给过你的回复也重新返回（1 小时内）。",
+						"description": "true 表示把之前已经给过你的回复也重新返回（1 小时内）；已自动投递的回复仍为 read，不会以 replied 返回。",
 					},
 				},
 				"additionalProperties": false,

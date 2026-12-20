@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"orbit/internal/model"
 )
@@ -157,5 +160,88 @@ func TestCodexQueueTimeoutMarksFailed(t *testing.T) {
 	if got.Status != "failed" || got.Delivery != "codex-queue" ||
 		!strings.Contains(got.Error, "超时") || !strings.Contains(got.Error, "结果未确认") {
 		t.Fatalf("message after codex queue timeout = %+v", got)
+	}
+}
+
+var (
+	codexTestKernel32   = syscall.NewLazyDLL("kernel32.dll")
+	procTestOpenProcess = codexTestKernel32.NewProc("OpenProcess")
+	procTestGetExitCode = codexTestKernel32.NewProc("GetExitCodeProcess")
+)
+
+func processStillAlive(pid uint32) bool {
+	const (
+		processQueryLimitedInformation = 0x1000
+		stillActive                    = 259
+	)
+	h, _, _ := procTestOpenProcess.Call(processQueryLimitedInformation, 0, uintptr(pid))
+	if h == 0 {
+		return false
+	}
+	defer func() { _ = syscall.CloseHandle(syscall.Handle(h)) }()
+	var code uint32
+	ok, _, _ := procTestGetExitCode.Call(h, uintptr(unsafe.Pointer(&code)))
+	if ok == 0 {
+		return false
+	}
+	return code == stillActive
+}
+
+func TestCodexQueueTimeoutKillsChildProcessTree(t *testing.T) {
+	e := newTestEnv(t)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	if err := os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	quotedPID := strings.ReplaceAll(pidFile, "'", "''")
+	ps := "$psi = New-Object System.Diagnostics.ProcessStartInfo\r\n" +
+		"$psi.FileName = 'powershell.exe'\r\n" +
+		"$psi.Arguments = '-NoLogo -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 30\"'\r\n" +
+		"$psi.UseShellExecute = $false\r\n" +
+		"$psi.CreateNoWindow = $true\r\n" +
+		"$child = [System.Diagnostics.Process]::Start($psi)\r\n" +
+		"Set-Content -LiteralPath '" + quotedPID + "' -Value $child.Id -Encoding ASCII\r\n" +
+		"Start-Sleep -Seconds 30\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "codex.ps1"), []byte(ps), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	msg := e.st.AddMessage(model.Message{
+		Agent: "codex", SessionKey: "codex:cqtree", SessionID: "cqtree", Text: "hi",
+	})
+	if !e.st.BeginDelivery(msg.ID, "codex-queue") {
+		t.Fatal("BeginDelivery failed")
+	}
+	start := time.Now()
+	e.srv.deliverCodexQueueWithTimeout(msg, 2*time.Second)
+	if elapsed := time.Since(start); elapsed > 6*time.Second {
+		t.Fatalf("codex queue timeout took %v, want prompt return", elapsed)
+	}
+	got := stateMessageByID(t, e, msg.ID)
+	if got.Status != "failed" || got.Delivery != "codex-queue" ||
+		!strings.Contains(got.Error, "超时") || !strings.Contains(got.Error, "结果未确认") {
+		t.Fatalf("message after codex queue timeout = %+v", got)
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read child pid: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("child pid = %q err=%v", raw, err)
+	}
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for processStillAlive(uint32(pid)) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processStillAlive(uint32(pid)) {
+		t.Fatalf("child process %d is still alive after timeout", pid)
 	}
 }

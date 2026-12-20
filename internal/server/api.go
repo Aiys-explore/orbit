@@ -92,9 +92,7 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		Text:       text,
 	})
 	if sess.ACPManaged {
-		s.Store.BeginDelivery(msg.ID, "acp:prompt")
 		if err := s.ACP.SendPrompt(sess.Key, msg.ID, text); err != nil {
-			s.Store.MarkMessage(msg.ID, "failed", "acp:prompt", err.Error())
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -138,7 +136,7 @@ func (s *Server) deliverCodexQueueWithTimeout(msg model.Message, timeout time.Du
 	defer cancel()
 	cmd := buildCodexCommand(ctx, path, msg)
 	cmd.WaitDelay = codexQueueWaitDelay
-	out, err := cmd.CombinedOutput()
+	out, err := runCodexQueueCommand(ctx, cmd)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			s.Store.MarkMessage(msg.ID, "failed", "codex-queue",
