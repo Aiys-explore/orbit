@@ -24,8 +24,15 @@ func writeFakeCodexPS1(t *testing.T, dir, argsFile, stdinFile string) {
 	lines := []string{
 		`$ErrorActionPreference = 'Stop'`,
 		`$args -join ' ' | Set-Content -LiteralPath '` + psLiteral(argsFile) + `' -Encoding ASCII`,
-		`$stdin = [Console]::In.ReadToEnd()`,
-		`[System.IO.File]::WriteAllText('` + psLiteral(stdinFile) + `', $stdin)`,
+		// Mirror the npm-style shim: when invoked as a pipeline script the
+		// prompt is piped through PowerShell (whose default $OutputEncoding is
+		// US-ASCII on Windows PowerShell 5.1), otherwise stdin is inherited.
+		`if ($MyInvocation.ExpectingInput) {`,
+		`  $stdin = ($input | & powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::In.ReadToEnd()" | Out-String).Trim()`,
+		`} else {`,
+		`  $stdin = [Console]::In.ReadToEnd().Trim()`,
+		`}`,
+		`[System.IO.File]::WriteAllText('` + psLiteral(stdinFile) + `', $stdin, [System.Text.UTF8Encoding]::new($false))`,
 		`Write-Output '{"type":"thread.started","thread_id":"thread-fake-1"}'`,
 		`Write-Output '{"type":"item.completed","item":{"id":"item_1","type":"error","message":"warning only","severity":"warning"}}'`,
 		`Write-Output '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"fake codex result","phase":"final_answer"}}'`,
@@ -45,9 +52,10 @@ func TestRunTaskCodexAdapterWithFakeShim(t *testing.T) {
 	writeFakeCodexPS1(t, dir, argsFile, stdinFile)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	prompt := "请处理这个任务：可以"
 	code, out := callAgentTool(t, e, "run_task", nil, map[string]any{
 		"agent":  "codex",
-		"prompt": "please handle this task",
+		"prompt": prompt,
 		"cwd":    dir,
 		"model":  "gpt-test",
 		"mode":   "workspace-write",
@@ -78,14 +86,14 @@ func TestRunTaskCodexAdapterWithFakeShim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fake codex stdin: %v", err)
 	}
-	if got := strings.TrimSpace(string(stdinRaw)); got != "please handle this task" {
-		t.Fatalf("codex stdin = %q", got)
+	if got := strings.TrimSpace(string(stdinRaw)); got != prompt {
+		t.Fatalf("codex stdin = %q, want %q", got, prompt)
 	}
 
 	// Resume: no --cd/--sandbox, positional thread id, prompt still via stdin.
 	code, out = callAgentTool(t, e, "run_task", nil, map[string]any{
 		"agent":  "codex",
-		"prompt": "please continue",
+		"prompt": "请继续：可以",
 		"cwd":    dir,
 		"resume": "thread-fake-1",
 		"wait":   20,
@@ -112,7 +120,7 @@ func TestRunTaskCodexAdapterWithFakeShim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(stdinRaw)); got != "please continue" {
+	if got := strings.TrimSpace(string(stdinRaw)); got != "请继续：可以" {
 		t.Fatalf("resume stdin = %q", got)
 	}
 }

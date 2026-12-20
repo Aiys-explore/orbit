@@ -35,8 +35,21 @@ func newTaskCmd(ctx context.Context, path string, args []string) (*exec.Cmd, err
 	var cmd *exec.Cmd
 	switch {
 	case strings.HasSuffix(lower, ".ps1"):
-		full := append([]string{"-NoLogo", "-NoProfile", "-NonInteractive", "-File", path}, args...)
-		cmd = exec.CommandContext(ctx, "powershell.exe", full...)
+		// Windows PowerShell 5.1 defaults $OutputEncoding to US-ASCII, which
+		// turns non-ASCII stdin piped through npm-style .ps1 shims into "?".
+		// Run the shim through -Command with UTF-8 output encoding and pass
+		// the arguments inline; the shim then inherits stdin directly instead
+		// of re-encoding it through the PowerShell pipeline.
+		var b strings.Builder
+		b.WriteString("$OutputEncoding=[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); & '")
+		b.WriteString(strings.ReplaceAll(path, "'", "''"))
+		b.WriteString("'")
+		for _, a := range args {
+			b.WriteString(" '")
+			b.WriteString(strings.ReplaceAll(a, "'", "''"))
+			b.WriteString("'")
+		}
+		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", b.String())
 	case strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat"):
 		cmd = batchCommand(ctx, path, args)
 	default:
