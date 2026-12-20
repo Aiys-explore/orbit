@@ -41,6 +41,7 @@ func EnsureDataDir() (string, error) {
 
 func DaemonFile() string { return filepath.Join(DataDir(), "daemon.json") }
 func StateFile() string  { return filepath.Join(DataDir(), "state.json") }
+func TasksFile() string  { return filepath.Join(DataDir(), "tasks.json") }
 func SettingsFile() string {
 	return filepath.Join(DataDir(), "settings.json")
 }

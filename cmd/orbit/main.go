@@ -425,6 +425,7 @@ func serve(args []string) int {
 	defer shutdownCancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = httpSrv.Close()
+	handler.StopTasks()
 	acpMgr.Stop()
 	if trayStarted {
 		select {

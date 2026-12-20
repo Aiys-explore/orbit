@@ -131,7 +131,7 @@ func TestMCPProtocolAndCodexMetaCaller(t *testing.T) {
 	for _, tool := range tools {
 		names[tool.(map[string]any)["name"].(string)] = true
 	}
-	for _, want := range []string{"list_sessions", "send_message", "get_replies"} {
+	for _, want := range []string{"list_sessions", "send_message", "get_replies", "run_task", "get_task"} {
 		if !names[want] {
 			t.Fatalf("tool %s missing from %+v", want, names)
 		}

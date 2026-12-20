@@ -39,6 +39,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	srv := New(st, "test-token", `C:\fake\orbit.exe`, "test", mgr)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
+	t.Cleanup(srv.tasks.StopAll)
 	return &testEnv{srv: srv, st: st, ts: ts, dir: dir, token: "test-token"}
 }
 

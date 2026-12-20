@@ -27,6 +27,9 @@ func TestDataDirOverride(t *testing.T) {
 	if StateFile() != filepath.Join(dir, "state.json") {
 		t.Fatalf("StateFile = %q", StateFile())
 	}
+	if TasksFile() != filepath.Join(dir, "tasks.json") {
+		t.Fatalf("TasksFile = %q", TasksFile())
+	}
 	if SettingsFile() != filepath.Join(dir, "settings.json") {
 		t.Fatalf("SettingsFile = %q", SettingsFile())
 	}

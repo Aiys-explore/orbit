@@ -97,7 +97,7 @@ func dispatch(req rpcRequest, opts Options, httpClient *http.Client) (any, *rpcE
 				"name":    "orbit",
 				"version": versionOrDev(opts.Version),
 			},
-			"instructions": "Orbit 跨 Agent 消息工具（list_sessions、send_message、get_replies）。消息是双向的：收件人用 send_message 加 reply_to 回复，回复会记录到原消息并尽量自动投递回发起方会话，也可用 get_replies 读取。",
+			"instructions": "Orbit 跨 Agent 工具：list_sessions、send_message、get_replies 用于已有会话之间互发消息（收件人用 send_message 加 reply_to 回复，回复会记录到原消息并尽量自动投递回发起方会话，也可用 get_replies 读取）；run_task、get_task 用于按需启动 codex/zcode headless 子进程执行任务并取回结果（不要求对方会话在线，用 get_task 轮询结果）。",
 		}, nil
 	case "ping":
 		return map[string]any{}, nil

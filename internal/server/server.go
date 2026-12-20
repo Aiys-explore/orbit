@@ -29,6 +29,7 @@ type Server struct {
 	OpenURL   func(string) error
 	FocusApp  func(string) openapp.FocusResult
 	OpenPanel func()
+	tasks     *taskManager
 	mux       *http.ServeMux
 	titles    externalTitleCache
 }
@@ -43,6 +44,7 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 		Version:  version,
 		OpenURL:  openapp.OpenURL,
 		FocusApp: openapp.FocusAgent,
+		tasks:    newTaskManager(config.TasksFile(), agentTaskMaxConcurrent),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)

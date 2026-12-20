@@ -1,6 +1,6 @@
 package mcp
 
-// Tools returns the three cross-agent tools Orbit exposes through MCP.
+// Tools returns the cross-agent tools Orbit exposes through MCP.
 func Tools() []map[string]any {
 	return []map[string]any{
 		{
@@ -66,6 +66,77 @@ func Tools() []map[string]any {
 						"description": "true 表示把之前已经给过你的回复也重新返回（1 小时内）；已自动投递的回复仍为 read，不会以 replied 返回。",
 					},
 				},
+				"additionalProperties": false,
+			},
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+		{
+			"name":        "run_task",
+			"description": "按需启动一个 headless Agent 进程执行一次任务并取回结果（不要求对方有活跃会话，也不依赖 Orbit hooks 回投）。目前支持：agent=\"codex\"（codex exec；可用 model 指定模型；mode 默认 read-only，可显式传 workspace-write；带 resume 时沿用原会话沙箱、不要传 mode）和 agent=\"zcode\"（ZCode CLI -p；mode 默认 plan，可显式传 plan/build/edit/yolo/guarded；不支持 model，使用 ZCode 当前选中的模型）。cwd 必填且必须是已存在的工作目录；timeoutSec 默认 600 秒（1-3600）。返回任务对象：id、state（queued/running/succeeded/failed/timeout）、output（最终回复文本）、sessionId（该 Agent 的会话 id，可用于 resume 续聊）、exitCode、usage、error 等。默认最多等待 wait 秒（0-20，默认 20）；返回时若仍是 queued/running，用 get_task(id, wait) 继续等待，不要重复调用 run_task 提交同一任务。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"agent": map[string]any{
+						"type":        "string",
+						"enum":        []any{"codex", "zcode"},
+						"description": "执行任务的 Agent：codex 或 zcode。",
+					},
+					"prompt": map[string]any{
+						"type":        "string",
+						"description": "交给对方 Agent 的完整任务说明；会作为该 Agent 的输入，最终回复在 output 返回。",
+					},
+					"cwd": map[string]any{
+						"type":        "string",
+						"description": "任务的工作目录，必须是已存在的目录；resume 时建议传原会话的工作目录。",
+					},
+					"model": map[string]any{
+						"type":        "string",
+						"description": "仅 codex 可选：传给 codex exec 的模型名（-m）；zcode 不支持按次指定模型，传了会被拒绝。",
+					},
+					"mode": map[string]any{
+						"type":        "string",
+						"description": "权限模式。codex：read-only（默认）或 workspace-write；zcode：plan（默认）、build、edit、yolo、guarded。",
+					},
+					"resume": map[string]any{
+						"type":        "string",
+						"description": "可选：继续之前的 Agent 会话，传 run_task 或 get_task 返回的 sessionId。codex 带 resume 时不能传 mode。",
+					},
+					"timeoutSec": map[string]any{
+						"type":        "integer",
+						"minimum":     1,
+						"maximum":     3600,
+						"description": "任务超时秒数，默认 600。",
+					},
+					"wait": map[string]any{
+						"type":        "integer",
+						"minimum":     0,
+						"maximum":     20,
+						"description": "本次调用最多等待任务结束的秒数，0-20，默认 20；0 表示立即返回当前状态。",
+					},
+				},
+				"required":             []any{"agent", "prompt", "cwd"},
+				"additionalProperties": false,
+			},
+			"annotations": map[string]any{"readOnlyHint": false},
+		},
+		{
+			"name":        "get_task",
+			"description": "读取 run_task 启动的任务状态与结果。id 必填。任务仍在 queued/running 时，wait 指定最多等待多少秒（0-20，默认 20）直到任务进入终态或超时；state 为 succeeded 时 output 是最终回复，failed/timeout 时 error 说明原因；sessionId 可传给 run_task 的 resume 继续同一会话。已结束的任务在 Orbit 重启后仍可读取。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{
+						"type":        "string",
+						"description": "run_task 返回的任务 id。",
+					},
+					"wait": map[string]any{
+						"type":        "integer",
+						"minimum":     0,
+						"maximum":     20,
+						"description": "任务未结束时最多等待的秒数，0-20，默认 20；0 表示立即返回。",
+					},
+				},
+				"required":             []any{"id"},
 				"additionalProperties": false,
 			},
 			"annotations": map[string]any{"readOnlyHint": true},

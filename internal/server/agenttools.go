@@ -50,6 +50,10 @@ func (s *Server) handleAgentTool(w http.ResponseWriter, r *http.Request) {
 		result, errText = s.agentSendMessage(req.Caller, req.Arguments)
 	case "get_replies":
 		result, errText = s.agentGetReplies(r, req.Caller, req.Arguments)
+	case "run_task":
+		result, errText = s.agentRunTask(r, req.Arguments)
+	case "get_task":
+		result, errText = s.agentGetTask(r, req.Arguments)
 	default:
 		writeError(w, http.StatusNotFound, "unknown tool: "+name)
 		return
