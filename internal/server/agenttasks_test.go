@@ -176,6 +176,110 @@ func TestRunTaskAsyncGetTaskAndPersistence(t *testing.T) {
 	}
 }
 
+func TestAgentTasksListAPI(t *testing.T) {
+	e := newTestEnv(t)
+	cwd := t.TempDir()
+
+	// No token must not expose task output.
+	resp, err := http.Get(e.ts.URL + "/api/agent-tasks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no-token list status = %d, want 401", resp.StatusCode)
+	}
+
+	code, body := e.do(t, http.MethodGet, "/api/agent-tasks", nil)
+	if code != http.StatusOK || !strings.Contains(string(body), `"tasks":[]`) {
+		t.Fatalf("empty list = %d %s", code, body)
+	}
+
+	e.srv.tasks.mu.Lock()
+	e.srv.tasks.runner = funcTaskRunner(func(ctx context.Context, req taskRequest) (taskOutcome, error) {
+		exit := 0
+		if req.Prompt == "fail" {
+			exit = 2
+			return taskOutcome{
+				Output:    "部分输出",
+				SessionID: "sess-fail",
+				ExitCode:  &exit,
+			}, fmt.Errorf("模拟失败")
+		}
+		return taskOutcome{
+			Output:    "答复：" + req.Prompt,
+			SessionID: "sess-" + req.Prompt,
+			ExitCode:  &exit,
+			Usage:     map[string]any{"input_tokens": 7},
+		}, nil
+	})
+	e.srv.tasks.mu.Unlock()
+
+	type wantTask struct {
+		agent, prompt, state, output, sessionID, errSub string
+	}
+	runs := []wantTask{
+		{"codex", "first", taskStateSucceeded, "答复：first", "sess-first", ""},
+		{"zcode", "fail", taskStateFailed, "部分输出", "sess-fail", "模拟失败"},
+		{"codex", "third", taskStateSucceeded, "答复：third", "sess-third", ""},
+	}
+	ids := make([]string, 0, len(runs))
+	for _, want := range runs {
+		code, out := callAgentTool(t, e, "run_task", nil, map[string]any{
+			"agent": want.agent, "prompt": want.prompt, "cwd": cwd, "wait": 5,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("run_task %s = %d %+v", want.prompt, code, out)
+		}
+		id, _ := out["id"].(string)
+		if id == "" || out["state"] != want.state || out["output"] != want.output || out["sessionId"] != want.sessionID {
+			t.Fatalf("run_task %s = %+v", want.prompt, out)
+		}
+		ids = append(ids, id)
+	}
+
+	code, body = e.do(t, http.MethodGet, "/api/agent-tasks", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list = %d %s", code, body)
+	}
+	var listed struct {
+		Tasks []agentTask `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatalf("decode list: %v (%s)", err, body)
+	}
+	if len(listed.Tasks) != len(runs) {
+		t.Fatalf("listed %d tasks, want %d: %s", len(listed.Tasks), len(runs), body)
+	}
+	// Newest first, including a failed task with partial output.
+	for i := range runs {
+		want := runs[len(runs)-1-i]
+		got := listed.Tasks[i]
+		if got.ID != ids[len(ids)-1-i] || got.Agent != want.agent || got.State != want.state ||
+			got.Output != want.output || got.SessionID != want.sessionID {
+			t.Fatalf("task[%d] = %+v, want %+v", i, got, want)
+		}
+		if !strings.Contains(got.Error, want.errSub) {
+			t.Fatalf("task[%d] error = %q, want substring %q", i, got.Error, want.errSub)
+		}
+	}
+	if listed.Tasks[1].ExitCode == nil || *listed.Tasks[1].ExitCode != 2 {
+		t.Fatalf("failed task exitCode = %v", listed.Tasks[1].ExitCode)
+	}
+	if listed.Tasks[0].Usage["input_tokens"] != float64(7) {
+		t.Fatalf("task usage = %+v", listed.Tasks[0].Usage)
+	}
+
+	// List must return snapshots rather than pointers into manager state.
+	if got := e.srv.tasks.List(); len(got) > 0 {
+		got[0].Output = "mutated"
+	}
+	code, body = e.do(t, http.MethodGet, "/api/agent-tasks", nil)
+	if code != http.StatusOK || strings.Contains(string(body), "mutated") {
+		t.Fatalf("list result aliases manager state: %d %s", code, body)
+	}
+}
+
 func TestRunTaskTimeoutState(t *testing.T) {
 	e := newTestEnv(t)
 	cwd := t.TempDir()

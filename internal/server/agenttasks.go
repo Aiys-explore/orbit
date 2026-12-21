@@ -328,6 +328,29 @@ func (m *taskManager) Get(id string) (agentTask, bool) {
 	return *t, true
 }
 
+// List returns task snapshots newest first. Results include persisted tasks
+// loaded from tasks.json so the panel shows finished tasks after a restart.
+func (m *taskManager) List() []agentTask {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]agentTask, 0, len(m.order))
+	for i := len(m.order) - 1; i >= 0; i-- {
+		t := m.tasks[m.order[i]]
+		if t == nil {
+			continue
+		}
+		cp := *t
+		if t.Usage != nil {
+			cp.Usage = make(map[string]any, len(t.Usage))
+			for k, v := range t.Usage {
+				cp.Usage[k] = v
+			}
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
 // Wait blocks until the task reaches a terminal state, wait elapses, or ctx
 // is canceled. It always returns the task's current snapshot when found.
 func (m *taskManager) Wait(ctx context.Context, id string, wait time.Duration) (agentTask, bool) {
@@ -555,4 +578,8 @@ func (s *Server) agentGetTask(r *http.Request, args map[string]any) (any, string
 		return nil, "没有找到任务 id 为 " + id + " 的任务"
 	}
 	return t, ""
+}
+
+func (s *Server) handleAgentTasksList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.tasks.List()})
 }

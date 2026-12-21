@@ -64,6 +64,7 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	mux.HandleFunc("POST /api/sessions/open", s.auth(s.handleOpenSession))
 	mux.HandleFunc("POST /api/panel/open", s.auth(s.handlePanelOpen))
 	mux.HandleFunc("POST /api/agent-tools/{name}", s.auth(s.handleAgentTool))
+	mux.HandleFunc("GET /api/agent-tasks", s.auth(s.handleAgentTasksList))
 	mux.HandleFunc("POST /api/clients/{agent}/install", s.auth(s.handleInstall))
 	mux.HandleFunc("POST /api/clients/{agent}/uninstall", s.auth(s.handleUninstall))
 	mux.HandleFunc("POST /api/acp/start", s.auth(s.handleACPStart))

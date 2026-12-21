@@ -23,6 +23,13 @@
     failed: { label: '发送失败', cls: 'error' },
     cancelled: { label: '已取消', cls: 'idle' }
   };
+  const TASK_STATUS = {
+    queued: { label: '排队中', cls: 'idle', bot: 'idle' },
+    running: { label: '运行中', cls: 'working', bot: 'working' },
+    succeeded: { label: '已完成', cls: 'done', bot: 'done' },
+    failed: { label: '失败', cls: 'error', bot: 'error' },
+    timeout: { label: '超时', cls: 'error', bot: 'error' }
+  };
   const OPEN_HINT = {
     'codex': { label: '在 Codex 中打开 ↗', title: '在 Codex 中打开这个会话' },
     'zcode': { label: '前置 ZCode ↗', title: '把 ZCode 窗口带到前台' },
@@ -34,6 +41,7 @@
   const THEMES = { system: '跟随系统', dark: '暗夜', light: '日光', warm: '暖纸' };
   const EMPTY_TEXT = {
     approvals: '当前没有待审批请求',
+    tasks: '暂无 run_task 任务。Agent 通过 Orbit MCP 调用 run_task 后，任务状态、输出和 sessionId 会显示在这里。',
     sessions: '还没有会话。接入 Agent 后发起对话，或在「接入与设置」中启动 MiniMax Code 的 ACP 托管会话。',
     flows: '暂无流转记录。Agent 之间通过 Orbit MCP 互发消息，或你在会话详情里回复后，会出现在这里。'
   };
@@ -41,6 +49,8 @@
   let token = '';
   let state = null;
   let source = null;
+  let agentTasks = [];
+  let tasksTimer = null;
   let acpLoaded = false;
   let acpForm = { cwd: '', command: '' };
   let acpOpen = false;
@@ -156,6 +166,24 @@
     }
   }
 
+  async function refreshTasks() {
+    if (!token) return;
+    try {
+      const data = await api('/api/agent-tasks');
+      agentTasks = Array.isArray(data.tasks) ? data.tasks : [];
+      renderTasks();
+    } catch (err) { /* connection state is shown by the SSE badge */ }
+  }
+
+  function startTasksPolling() {
+    if (tasksTimer) return;
+    refreshTasks();
+    tasksTimer = setInterval(() => {
+      if (!token || document.visibilityState === 'hidden') return;
+      refreshTasks();
+    }, 2000);
+  }
+
   async function loadSettings() {
     try {
       const s = await api('/api/settings');
@@ -193,6 +221,7 @@
       if (es === source) setConn('bad', '连接中断，重连中…');
     };
     if (!acpLoaded) loadSettings();
+    startTasksPolling();
   }
 
   function submitToken() {
@@ -603,6 +632,8 @@
     ensureEmpty(approvalsList, approvals.length === 0, EMPTY_TEXT.approvals);
     reconcile(approvalsList, approvals, a => a.id, createApproval, updateApproval);
 
+    renderTasks();
+
     const sessionsList = $('sessions-list');
     ensureEmpty(sessionsList, sessions.length === 0, EMPTY_TEXT.sessions);
     renderSessionGroups(sessionsList, sessions);
@@ -618,6 +649,105 @@
 
     updateACP();
     scheduleRoadmapRender();
+  }
+
+  /* ---------- run_task tasks ---------- */
+
+  function taskStatusMeta(status) {
+    return TASK_STATUS[status] || { label: status || '未知', cls: 'idle', bot: 'idle' };
+  }
+
+  function createTaskCard(t) {
+    const botHost = el('span', { class: 'bot-slot task-bot' });
+    const statePill = el('span', { class: 'pill' });
+    const title = el('strong', { class: 'title' });
+    const idEl = el('span', { class: 'task-id mono' });
+    const time = el('span', { class: 'time' });
+    const head = el('div', { class: 'card-head' },
+      botHost, statePill, title, idEl, el('span', { class: 'spacer' }), time);
+    const cwdEl = el('div', { class: 'meta-line mono task-context' });
+    const metaEl = el('div', { class: 'meta-line task-meta' });
+    const sidEl = el('span', { class: 'mono task-sid' });
+    const sidCopy = el('button', { class: 'copy-btn', type: 'button', text: '复制', title: '复制 sessionId' });
+    sidCopy.addEventListener('click', () => copyText(sidEl.textContent, '已复制 sessionId'));
+    const sidRow = el('div', { class: 'task-line' },
+      el('span', { class: 'task-label', text: 'sessionId' }), sidEl, sidCopy);
+    const errBox = el('div', { class: 'notice error task-error' });
+    const outEl = el('pre', { class: 'code task-output' });
+    const outEmpty = el('div', { class: 'task-output-empty' });
+    const outBox = el('div', { class: 'task-output-box' },
+      el('span', { class: 'task-label', text: '输出' }), outEl, outEmpty);
+    const card = el('article', { class: 'card task-card' },
+      head, cwdEl, metaEl, sidRow, errBox, outBox);
+    card._refs = {
+      botHost, bot: null, statePill, title, idEl, time,
+      cwdEl, metaEl, sidEl, sidCopy, errBox, outEl, outEmpty
+    };
+    return card;
+  }
+
+  function updateTaskCard(card, t) {
+    const r = card._refs;
+    const st = taskStatusMeta(t.state);
+    card.dataset.state = t.state || '';
+    if (!r.bot) {
+      r.bot = HudBot.create(t.agent || 'generic', st.bot);
+      r.botHost.append(r.bot);
+    } else {
+      HudBot.setState(r.bot, st.bot);
+    }
+    r.statePill.className = 'pill ' + st.cls;
+    setText(r.statePill, st.label);
+    setText(r.title, agentName(t.agent) + ' 任务');
+    setText(r.idEl, t.id || '');
+    r.idEl.title = t.id || '';
+    setText(r.time, relTime(t.createdAtMs || 0));
+    r.time.title = exactTime(t.createdAtMs || 0);
+
+    const cwd = t.cwd || '';
+    setText(r.cwdEl, cwd ? ('工作目录 ' + cwd) : '');
+    setHidden(r.cwdEl, !cwd);
+
+    const bits = [];
+    if (t.mode) bits.push('模式 ' + t.mode);
+    if (t.model) bits.push('模型 ' + t.model);
+    if (t.durationMs > 0) bits.push('耗时 ' + rmDuration(t.durationMs));
+    if (typeof t.exitCode === 'number') bits.push('退出码 ' + t.exitCode);
+    const meta = bits.join(' · ');
+    setText(r.metaEl, meta);
+    setHidden(r.metaEl, !meta);
+
+    const sid = t.sessionId || '';
+    setText(r.sidEl, sid || '尚未生成');
+    r.sidEl.classList.toggle('is-empty', !sid);
+    setHidden(r.sidCopy, !sid);
+
+    const err = t.error || '';
+    setText(r.errBox, err);
+    setHidden(r.errBox, !err);
+
+    const out = t.output || '';
+    if (out) {
+      setText(r.outEl, out);
+      setHidden(r.outEl, false);
+      setHidden(r.outEmpty, true);
+    } else {
+      setText(r.outEl, '');
+      setHidden(r.outEl, true);
+      let emptyText = '无输出。';
+      if (t.state === 'queued') emptyText = '排队中，暂无输出。';
+      else if (t.state === 'running') emptyText = '运行中，暂无输出；完成后会自动刷新。';
+      setText(r.outEmpty, emptyText);
+      setHidden(r.outEmpty, false);
+    }
+  }
+
+  function renderTasks() {
+    const list = $('tasks-list');
+    if (!list) return;
+    setCount('count-tasks', agentTasks.length + ' 个');
+    ensureEmpty(list, agentTasks.length === 0, EMPTY_TEXT.tasks);
+    reconcile(list, agentTasks, t => t.id, createTaskCard, updateTaskCard);
   }
 
   /* ---------- approvals ---------- */
@@ -2650,7 +2780,7 @@
   }
 
   function setView(name, persist) {
-    if (name !== 'setup' && name !== 'roadmap') name = 'workbench';
+    if (name !== 'setup' && name !== 'roadmap' && name !== 'tasks') name = 'workbench';
     document.querySelectorAll('.nav-tab').forEach(tab => {
       tab.classList.toggle('is-active', tab.dataset.view === name);
     });
@@ -2666,6 +2796,7 @@
       roadmapScrollKey = '';
       scheduleRoadmapRender();
     }
+    if (name === 'tasks') refreshTasks();
   }
 
   /* ---------- init ---------- */
@@ -2729,8 +2860,9 @@
     let initialView = 'workbench';
     try {
       const saved = sessionStorage.getItem('orbit.view');
-      if (location.hash === '#setup' || saved === 'setup') initialView = 'setup';
-      else if (location.hash === '#roadmap' || saved === 'roadmap') initialView = 'roadmap';
+      const hashView = { '#setup': 'setup', '#roadmap': 'roadmap', '#tasks': 'tasks' }[location.hash];
+      if (hashView) initialView = hashView;
+      else if (saved === 'setup' || saved === 'roadmap' || saved === 'tasks') initialView = saved;
     } catch (err) { /* ignore */ }
     setView(initialView, false);
 
