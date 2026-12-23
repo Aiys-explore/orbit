@@ -1,6 +1,9 @@
 package hud
 
-import "orbit/internal/model"
+import (
+	"orbit/internal/brand"
+	"orbit/internal/model"
+)
 
 // Appearance choices for the floating HUD. They mirror the web panel themes
 // so both surfaces can share the same vocabulary.
@@ -130,7 +133,7 @@ type hudPalette struct {
 	pillAlpha float64
 	pillText  color
 
-	logoStops []gradStop
+	logoPalette brand.MarkPalette
 }
 
 var (
@@ -167,7 +170,11 @@ var (
 		pillBG:        rgb(59, 49, 18),
 		pillAlpha:     0.95,
 		pillText:      rgb(255, 224, 138),
-		logoStops:     flat(rgb(69, 182, 255), 1),
+		logoPalette: brand.MarkPalette{
+			Body: brand.MarkRGB{R: 69, G: 182, B: 255},
+			Ink:  brand.MarkRGB{R: 11, G: 22, B: 38},
+			Dot:  brand.MarkRGB{R: 255, G: 211, B: 92},
+		},
 	}
 
 	lightPalette = hudPalette{
@@ -203,7 +210,11 @@ var (
 		pillBG:        rgb(253, 233, 184),
 		pillAlpha:     0.95,
 		pillText:      rgb(122, 63, 10),
-		logoStops:     flat(rgb(15, 117, 184), 1),
+		logoPalette: brand.MarkPalette{
+			Body: brand.MarkRGB{R: 30, G: 155, B: 230},
+			Ink:  brand.MarkRGB{R: 15, G: 27, B: 46},
+			Dot:  brand.MarkRGB{R: 255, G: 207, B: 63},
+		},
 	}
 
 	warmPalette = hudPalette{
@@ -239,7 +250,11 @@ var (
 		pillBG:        rgb(249, 227, 176),
 		pillAlpha:     0.95,
 		pillText:      rgb(110, 58, 14),
-		logoStops:     flat(rgb(27, 120, 181), 1),
+		logoPalette: brand.MarkPalette{
+			Body: brand.MarkRGB{R: 27, G: 134, B: 201},
+			Ink:  brand.MarkRGB{R: 34, G: 26, B: 17},
+			Dot:  brand.MarkRGB{R: 255, G: 207, B: 63},
+		},
 	}
 )
 

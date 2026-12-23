@@ -59,6 +59,32 @@ type botAnim struct {
 	// index is the mark's slot in the capsule, used to stagger the reaction
 	// wave. Slots before their stagger time hold the first reaction frame.
 	index int
+	// sendOn/sendP and recvOn/recvP drive the cross-agent message hand-off:
+	// the sender tugs upward while its bubble is pulled out, and the
+	// receiver hops with an expanding ring when the bubble lands. P is the
+	// parent flight's progress in 0..1.
+	sendOn bool
+	sendP  float64
+	recvOn bool
+	recvP  float64
+}
+
+// sendTug returns the sender's pull-out progress in 0..1, or -1 when the
+// flight is not in its pull-out stage.
+func (a botAnim) sendTug() float64 {
+	if !a.sendOn || a.sendP < 0 || a.sendP > flightPullEnd {
+		return -1
+	}
+	return a.sendP / flightPullEnd
+}
+
+// recvLanding returns the receiver's landing progress in 0..1, or -1 when
+// the flight is not in its delivery stage.
+func (a botAnim) recvLanding() float64 {
+	if !a.recvOn || a.recvP < flightDeliverStart || a.recvP > 1 {
+		return -1
+	}
+	return (a.recvP - flightDeliverStart) / (1 - flightDeliverStart)
 }
 
 // reaction returns the click reaction progress in 0..1, or -1 when inactive.
@@ -119,6 +145,15 @@ func drawBot(c *canvas, agent string, status model.Status, cx, cy, size, t float
 	seed := agentSeed(agent)
 	react := anim.reaction()
 	bob := botBob(status, t, seed, react, anim.talking, u)
+	// Sender tugs upward while the message is pulled out; receiver hops and
+	// rings when the message lands.
+	if q := anim.sendTug(); q >= 0 {
+		bob -= math.Sin(math.Pi*q) * 4.2 * u
+	}
+	landing := anim.recvLanding()
+	if landing >= 0 {
+		bob -= math.Sin(math.Pi*landing) * 4.6 * u
+	}
 	bx, by := cx, cy+bob
 
 	switch status {
@@ -134,6 +169,12 @@ func drawBot(c *canvas, agent string, status model.Status, cx, cy, size, t float
 			r := size * (0.036 + 0.034*pulse)
 			c.fillCircle(bx+math.Cos(ang)*size*0.50, by+math.Sin(ang)*size*0.50, r, main, 0.95)
 		}
+	}
+
+	if landing >= 0 {
+		// Expanding agent-colored ring around the receiver icon.
+		r := size * (0.48 + 0.30*landing)
+		c.strokeArc(bx, by, r, size*0.055*(1-0.4*landing), -math.Pi, math.Pi, main, (1-landing)*0.9)
 	}
 
 	drawCharacter(c, agent, status, bx, by, size, u, t, seed, react, anim.talking)

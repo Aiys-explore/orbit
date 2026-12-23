@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"orbit/internal/acp"
 	"orbit/internal/agentlogo"
@@ -22,17 +24,19 @@ import (
 
 // Server exposes the local HTTP API and web UI.
 type Server struct {
-	Store     *store.Store
-	Token     string
-	Exe       string
-	ACP       *acp.Manager
-	Version   string
-	OpenURL   func(string) error
-	FocusApp  func(string) openapp.FocusResult
-	OpenPanel func()
-	tasks     *taskManager
-	mux       *http.ServeMux
-	titles    externalTitleCache
+	Store           *store.Store
+	Token           string
+	Exe             string
+	ACP             *acp.Manager
+	Version         string
+	OpenURL         func(string) error
+	FocusApp        func(string) openapp.FocusResult
+	OpenPanel       func()
+	tasks           *taskManager
+	mux             *http.ServeMux
+	titles          externalTitleCache
+	transcripts     transcriptCache
+	hudClientsCache hudClientCache
 }
 
 // New builds the HTTP handler.
@@ -61,10 +65,13 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	mux.HandleFunc("POST /api/hooks/{agent}", s.auth(s.handleHook))
 	mux.HandleFunc("POST /api/approvals/{id}/resolve", s.auth(s.handleResolveApproval))
 	mux.HandleFunc("POST /api/messages", s.auth(s.handleMessage))
+	mux.HandleFunc("GET /api/sessions/turns", s.auth(s.handleSessionTurns))
+	mux.HandleFunc("GET /api/sessions/transcript", s.auth(s.handleSessionTranscript))
 	mux.HandleFunc("POST /api/sessions/open", s.auth(s.handleOpenSession))
 	mux.HandleFunc("POST /api/panel/open", s.auth(s.handlePanelOpen))
 	mux.HandleFunc("POST /api/agent-tools/{name}", s.auth(s.handleAgentTool))
 	mux.HandleFunc("GET /api/agent-tasks", s.auth(s.handleAgentTasksList))
+	mux.HandleFunc("POST /api/agent-tasks", s.auth(s.handleAgentTaskCreate))
 	mux.HandleFunc("POST /api/clients/{agent}/install", s.auth(s.handleInstall))
 	mux.HandleFunc("POST /api/clients/{agent}/uninstall", s.auth(s.handleUninstall))
 	mux.HandleFunc("POST /api/acp/start", s.auth(s.handleACPStart))
@@ -171,6 +178,38 @@ func (s *Server) snapshot() model.Snapshot {
 	acpStatus := s.ACP.Status(settings.ACPCommand)
 	snap := s.Store.Snapshot(clients, acpStatus)
 	s.ApplyTitles(snap.Sessions)
+	return snap
+}
+
+// hudClientRefreshInterval bounds how often the HUD snapshot refreshes the
+// per-Agent installation rows. The HUD polls about ten times a second; a
+// short cache avoids reading hook configs on every tick while still dropping
+// an uninstalled Agent from the capsule within a few seconds.
+const hudClientRefreshInterval = 2 * time.Second
+
+type hudClientCache struct {
+	mu      sync.Mutex
+	at      time.Time
+	clients []model.ClientInfo
+}
+
+func (s *Server) hudClients(now time.Time) []model.ClientInfo {
+	c := &s.hudClientsCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.clients == nil || now.Sub(c.at) >= hudClientRefreshInterval {
+		c.clients = hooks.AllStatus(s.Exe)
+		c.at = now
+	}
+	return c.clients
+}
+
+// HudSnapshot returns the lightweight snapshot polled by the floating HUD. It
+// carries no panel-only ACP status and filters sessions of agents that are no
+// longer installed, using the cached installation rows above.
+func (s *Server) HudSnapshot() model.Snapshot {
+	snap := s.Store.Snapshot(s.hudClients(time.Now()), model.ACPStatus{})
+	s.ApplyCachedTitles(snap.Sessions)
 	return snap
 }
 

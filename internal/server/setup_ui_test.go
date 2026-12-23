@@ -63,13 +63,12 @@ func TestTaskListPanelAssets(t *testing.T) {
 		}
 		if tc.path == "/" {
 			workbench := strings.Index(body, `id="view-workbench"`)
-			roadmap := strings.Index(body, `id="view-roadmap"`)
-			if workbench < 0 || roadmap <= workbench || strings.Contains(body[workbench:roadmap], `id="tasks"`) {
+			tasksView := strings.Index(body, `id="view-tasks"`)
+			if workbench < 0 || tasksView <= workbench || strings.Contains(body[workbench:tasksView], `id="tasks"`) {
 				t.Fatal("run_task tasks section should not remain inside the workbench view")
 			}
-			tasksView := strings.Index(body, `id="view-tasks"`)
 			setup := strings.Index(body, `id="view-setup"`)
-			if tasksView < 0 || setup <= tasksView || !strings.Contains(body[tasksView:setup], `id="tasks-list"`) {
+			if setup <= tasksView || !strings.Contains(body[tasksView:setup], `id="tasks-list"`) {
 				t.Fatal("tasks view should be a standalone view containing the task list")
 			}
 		}

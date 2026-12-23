@@ -36,24 +36,35 @@ type SessionOpenResult struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// OpenSession jumps to a tracked session. Codex threads use their deep link
-// when the id is a UUID and the launcher succeeds; every other Agent — and
-// any Codex session whose deep link cannot be used — falls back to bringing
-// the Agent's window to the foreground. found is false when key is unknown.
+// OpenSession jumps to a tracked session. found is false when key is unknown.
 // Each attempt is appended to actions.log.
-func (s *Server) OpenSession(key string) (res SessionOpenResult, found bool) {
+func (s *Server) OpenSession(key string) (SessionOpenResult, bool) {
 	key = strings.TrimSpace(key)
 	sess, ok := s.Store.GetSession(key)
 	if !ok {
 		return SessionOpenResult{}, false
 	}
-	res = SessionOpenResult{Agent: sess.Agent, SessionID: sess.SessionID}
+	return s.openSessionTarget(sess.Agent, sess.SessionID, key), true
+}
+
+// OpenSessionByID jumps to an agent session by its native id even when Orbit
+// is not tracking it (for example a run_task child session).
+func (s *Server) OpenSessionByID(agent, sessionID string) SessionOpenResult {
+	agent = strings.ToLower(strings.TrimSpace(agent))
+	sessionID = strings.TrimSpace(sessionID)
+	return s.openSessionTarget(agent, sessionID, agent+":"+sessionID)
+}
+
+// openSessionTarget uses the Codex deep link when available and falls back to
+// foregrounding the Agent window for every other Agent or failed deep link.
+func (s *Server) openSessionTarget(agent, sessionID, key string) SessionOpenResult {
+	res := SessionOpenResult{Agent: agent, SessionID: sessionID}
 	defer func() {
 		entry := map[string]any{
 			"op":        "open-session",
 			"key":       key,
-			"agent":     sess.Agent,
-			"sessionId": sess.SessionID,
+			"agent":     agent,
+			"sessionId": sessionID,
 			"action":    res.Action,
 			"ok":        res.OK,
 		}
@@ -64,17 +75,17 @@ func (s *Server) OpenSession(key string) (res SessionOpenResult, found bool) {
 	}()
 
 	var deepErr string
-	if sess.Agent == "codex" {
+	if agent == "codex" {
 		switch {
-		case !isUUID(sess.SessionID):
+		case !isUUID(sessionID):
 			deepErr = "该会话 ID 不是 Codex 线程 UUID，无法直接跳转"
 		case s.OpenURL == nil:
 			deepErr = "当前环境不支持打开会话链接"
 		default:
-			if err := s.OpenURL("codex://threads/" + sess.SessionID); err == nil {
+			if err := s.OpenURL("codex://threads/" + sessionID); err == nil {
 				res.OK = true
 				res.Action = "deep-link"
-				return res, true
+				return res
 			} else {
 				deepErr = "无法打开 Codex 会话：" + err.Error()
 			}
@@ -88,12 +99,12 @@ func (s *Server) OpenSession(key string) (res SessionOpenResult, found bool) {
 		if deepErr != "" {
 			res.Reason = deepErr
 		}
-		return res, true
+		return res
 	}
-	result := s.FocusApp(sess.Agent)
+	result := s.FocusApp(agent)
 	if result.OK {
 		res.OK = true
-		return res, true
+		return res
 	}
 	reason := result.Reason
 	if reason == "" {
@@ -103,20 +114,32 @@ func (s *Server) OpenSession(key string) (res SessionOpenResult, found bool) {
 		reason = deepErr + "；" + reason
 	}
 	res.Reason = reason
-	return res, true
+	return res
 }
 
 func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Key string `json:"key"`
+		Key       string `json:"key"`
+		Agent     string `json:"agent"`
+		SessionID string `json:"sessionId"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	key := strings.TrimSpace(body.Key)
+	agent := strings.TrimSpace(body.Agent)
+	sessionID := strings.TrimSpace(body.SessionID)
 	if key == "" {
-		writeError(w, http.StatusBadRequest, "缺少会话标识")
+		if agent == "" || sessionID == "" {
+			writeError(w, http.StatusBadRequest, "缺少会话标识")
+			return
+		}
+		if len(agent) > 64 || len(sessionID) > 200 || strings.ContainsAny(sessionID, " \t\r\n") {
+			writeError(w, http.StatusBadRequest, "会话标识无效")
+			return
+		}
+		writeJSON(w, http.StatusOK, s.OpenSessionByID(agent, sessionID))
 		return
 	}
 	res, found := s.OpenSession(key)

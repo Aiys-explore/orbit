@@ -6,6 +6,16 @@
 *.log
 *.tmp
 
+# Local build / deployment artifacts
+*.exe.new
+/.orbit-build-c/
+/.deploy-*/
+/orbit-launch.vbs
+
+# Local working documents (contain real session data and local paths)
+/docs/screenshots/
+/docs/design/
+
 # OS / editor files
 .DS_Store
 Thumbs.db

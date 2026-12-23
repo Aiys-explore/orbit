@@ -16,23 +16,28 @@ import (
 
 // Store is the in-memory state with JSON persistence and change notifications.
 type Store struct {
-	mu          sync.Mutex
-	sessions    map[string]*model.Session
-	approvals   map[string]*model.Approval
-	waits       map[string]chan string
-	messages    []*model.Message
-	agentMsgs   []*model.AgentMessage
-	timeline    map[string][]*model.TimelineEvent
-	subs        map[chan struct{}]struct{}
-	path        string
-	now         func() time.Time
-	timelineSeq uint64
+	mu             sync.Mutex
+	sessions       map[string]*model.Session
+	approvals      map[string]*model.Approval
+	waits          map[string]chan string
+	messages       []*model.Message
+	agentMsgs      []*model.AgentMessage
+	turns          map[string][]*model.Turn
+	timeline       map[string][]*model.TimelineEvent
+	subs           map[chan struct{}]struct{}
+	path           string
+	now            func() time.Time
+	timelineSeq    uint64
+	turnsRev       uint64
+	claimedUserMsg map[string]bool
 }
 
 type persisted struct {
 	Sessions      map[string]*model.Session         `json:"sessions"`
 	Messages      []*model.Message                  `json:"messages"`
 	AgentMessages []*model.AgentMessage             `json:"agentMessages,omitempty"`
+	Turns         map[string][]*model.Turn          `json:"turns,omitempty"`
+	TurnsRev      uint64                            `json:"turnsRev,omitempty"`
 	Timeline      map[string][]*model.TimelineEvent `json:"timeline,omitempty"`
 }
 
@@ -42,6 +47,7 @@ func New(path string) *Store {
 		sessions:  map[string]*model.Session{},
 		approvals: map[string]*model.Approval{},
 		waits:     map[string]chan string{},
+		turns:     map[string][]*model.Turn{},
 		timeline:  map[string][]*model.TimelineEvent{},
 		subs:      map[chan struct{}]struct{}{},
 		path:      path,
@@ -86,6 +92,14 @@ func (s *Store) load() {
 				v.Internal = true
 				changed = true
 			}
+			if model.IsRuntimeNoticeText(v.LastMessage) {
+				v.LastMessage = ""
+				changed = true
+			}
+			if model.IsRuntimeNoticeFragment(v.Title) {
+				v.Title = ""
+				changed = true
+			}
 			s.sessions[k] = v
 		}
 	}
@@ -116,7 +130,13 @@ func (s *Store) load() {
 		s.applyDeliveryLocked(m.ID, "failed", m.Error)
 		changed = true
 	}
-	s.loadTimeline(p.Timeline)
+	if s.loadTimeline(p.Timeline) {
+		changed = true
+	}
+	s.turnsRev = p.TurnsRev
+	if s.loadTurns(p.Turns) {
+		changed = true
+	}
 	if changed {
 		s.saveLocked()
 	}
@@ -126,7 +146,7 @@ func (s *Store) saveLocked() {
 	if s.path == "" {
 		return
 	}
-	p := persisted{Sessions: s.sessions, Messages: s.messages, AgentMessages: s.agentMsgs, Timeline: s.timeline}
+	p := persisted{Sessions: s.sessions, Messages: s.messages, AgentMessages: s.agentMsgs, Turns: s.turns, TurnsRev: s.turnsRev, Timeline: s.timeline}
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return
@@ -265,10 +285,12 @@ func (s *Store) ApplyHookEvent(ev model.HookEvent) (string, string) {
 		clearExternal()
 		sess.Status = model.StatusWorking
 		sess.CurrentTool = ""
-		if text := model.Truncate(ev.Prompt, 500); text != "" {
-			sess.LastMessage = text
-			if sess.Title == "" {
-				sess.Title = model.Truncate(firstLine(ev.Prompt), 64)
+		if !model.IsRuntimeNoticePrompt(ev.Prompt) {
+			if text := model.Truncate(ev.Prompt, 500); text != "" {
+				sess.LastMessage = text
+				if sess.Title == "" {
+					sess.Title = model.Truncate(firstLine(ev.Prompt), 64)
+				}
 			}
 		}
 	case "PreToolUse":
@@ -332,6 +354,14 @@ func (s *Store) ApplyHookEvent(ev model.HookEvent) (string, string) {
 		sess.Status = model.StatusWorking
 	default:
 		clearExternal()
+	}
+	if !sess.IsInternal() {
+		switch ev.Name {
+		case "UserPromptSubmit":
+			s.addTurnLocked(key, model.TurnRoleUser, ev.Prompt, "hook", now)
+		case "Stop":
+			s.addTurnLocked(key, model.TurnRoleAssistant, ev.LastMessage, "hook", now)
+		}
 	}
 	s.appendHookTimelineLocked(sess, ev, approvalID, now)
 	s.changedLocked()

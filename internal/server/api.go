@@ -122,6 +122,7 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		From:       "user",
 		Text:       text,
 	})
+	s.Store.AddTurn(sess.Key, model.TurnRoleUser, text, "panel")
 	if sess.ACPManaged {
 		if err := s.ACP.SendPrompt(sess.Key, msg.ID, text); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())

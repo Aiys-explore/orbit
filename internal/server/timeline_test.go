@@ -111,7 +111,9 @@ func TestRoadmapTimelineAPI(t *testing.T) {
 		t.Fatalf("approval refs = %q / %q, want %q", snap.Timeline[2].Ref, snap.Timeline[3].Ref, approval.ID)
 	}
 
-	// The web panel ships the per-session roadmap timeline, its renderer and styles.
+	// The web panel ships the Harness workbench (two-state docked list /
+	// 0px canvas with capsule + tabbed detail) and no longer embeds the old
+	// chat view, swimlane, per-session timeline or flow cards.
 	for _, tc := range []struct {
 		path   string
 		wants  []string
@@ -119,18 +121,18 @@ func TestRoadmapTimelineAPI(t *testing.T) {
 	}{
 		{
 			"/",
-			[]string{`data-view="roadmap"`, `id="view-roadmap"`, `id="roadmap-body"`, `id="roadmap-sessions"`, `id="roadmap-filters"`, "路线图"},
-			[]string{`id="roadmap-ranges"`, `id="roadmap-detail"`, `data-range=`},
+			[]string{`data-view="workbench"`, `id="view-workbench"`, `id="wb-list"`, `id="wb-hide-btn"`, `id="detail-pane"`, `id="detail-body"`, "会话对话"},
+			[]string{`data-view="chat"`, `id="view-chat"`, `id="chat-card"`, `data-view="roadmap"`, `id="view-roadmap"`, `id="roadmap-body"`, `id="messages"`, `id="flow-canvas"`, `data-rm-mode=`, `id="wb-stream"`, `id="wb-full"`},
 		},
 		{
 			"/app.js",
-			[]string{"renderRoadmap", "roadmap-session-btn", "rt-timeline", "查看原消息"},
-			[]string{"roadmap-lane-btn", "rm-arc", "roadmapSelected", "setRoadmapRange"},
+			[]string{"function buildWorkbenchModel", "function buildThreads", "function renderDetail", "function renderMarkdown", "function renderFlowsPanel", "data-wb-state", "function buildDetailEntries", "看会话 ↗"},
+			[]string{"renderRoadmap", "renderRmSwimlane", "buildSwimlaneBoard", "buildThreadCard", "data-rm-mode", "renderFlowCanvas", "createFlowItem", "function renderChat", "function buildChatModel", "scheduleChatRender", "data-chat-pair", "chat-bubble", "function createFlowCard", "function detailFlowNode", "data-wb-filter"},
 		},
 		{
 			"/style.css",
-			[]string{".roadmap-card", ".rt-timeline", ".rt-row.is-branch", ".rt-original"},
-			[]string{".rm-bar-work", ".rm-pt-approval", ".roadmap-lane-btn"},
+			[]string{".srow", ".apbar", ".th-stream", ".th-bubble", ".th-msg"},
+			[]string{".roadmap-card", ".rt-timeline", ".rm-thread", ".sl-board", ".flow-card", ".flow-list", ".swimlane", ".chat-card", ".chat-rail", ".chat-bubble"},
 		},
 	} {
 		req, _ := http.NewRequest(http.MethodGet, e.ts.URL+tc.path, nil)

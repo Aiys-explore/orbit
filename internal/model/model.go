@@ -50,6 +50,10 @@ type Session struct {
 const (
 	codexAppGeneratedMarker  = "this is an app-generated request"
 	codexMemoryWritingMarker = "## memory writing agent"
+
+	backgroundTaskOpenTag  = "<background-task-finished>"
+	backgroundTaskCloseTag = "</background-task-finished>"
+	backgroundTaskNotice   = "local background tasks have finished in this conversation."
 )
 
 func hasFoldPrefix(s, prefix string) bool {
@@ -69,6 +73,55 @@ func isCodexInternalText(s string) bool {
 // background memory consolidation/writing agent) rather than from the user.
 func IsCodexInternalPrompt(agent, prompt string) bool {
 	return agent == "codex" && isCodexInternalText(prompt)
+}
+
+// IsRuntimeNoticePrompt reports whether a hook prompt is a notice injected by
+// the agent runtime itself (for example MiniMax Code's background-task
+// completion message) rather than text typed by the user. The match is
+// deliberately strict: the trimmed prompt must be one complete notice block
+// carrying the runtime sentence, so a user message that merely quotes the tag
+// or pastes surrounding text is not filtered. Truncated previews are not
+// passed here; stored user turns are full text.
+func IsRuntimeNoticePrompt(prompt string) bool {
+	s := strings.TrimSpace(prompt)
+	if len(s) < len(backgroundTaskOpenTag)+len(backgroundTaskCloseTag) {
+		return false
+	}
+	if !strings.HasPrefix(s, backgroundTaskOpenTag) || !strings.HasSuffix(s, backgroundTaskCloseTag) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(s), backgroundTaskNotice)
+}
+
+// IsRuntimeNoticeText reports whether s is a runtime notice including the
+// truncated forms kept by legacy fields (a 500-rune LastMessage or a 160-rune
+// stream preview): it starts with the opening tag, carries the runtime
+// sentence, and either ends with the closing tag or is a truncation preview
+// ending in an ellipsis with no closing tag. A complete notice followed by
+// user text is not treated as a runtime notice. Live ingestion uses the
+// stricter IsRuntimeNoticePrompt so a user prompt that only quotes the tag is
+// still recorded.
+func IsRuntimeNoticeText(s string) bool {
+	s = strings.TrimSpace(s)
+	if !hasFoldPrefix(s, backgroundTaskOpenTag) {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if !strings.Contains(lower, backgroundTaskNotice) {
+		return false
+	}
+	if strings.HasSuffix(lower, backgroundTaskCloseTag) {
+		return true
+	}
+	return !strings.Contains(lower, backgroundTaskCloseTag) && strings.HasSuffix(s, "…")
+}
+
+// IsRuntimeNoticeFragment reports whether s is only the opening
+// <background-task-finished> tag. Older builds truncated timeline prompt
+// details to 80 runes and fallback titles to 64 runes, so legacy runtime
+// notices were persisted in those fields as the bare tag.
+func IsRuntimeNoticeFragment(s string) bool {
+	return strings.EqualFold(strings.TrimSpace(s), backgroundTaskOpenTag)
 }
 
 // IsInternal reports whether the session is an agent-internal background
@@ -216,10 +269,17 @@ type Snapshot struct {
 	Approvals     []Approval      `json:"approvals"`
 	Messages      []Message       `json:"messages"`
 	AgentMessages []AgentMessage  `json:"agentMessages"`
+	AgentReplies  []AgentMessage  `json:"agentReplies"`
+	Turns         []Turn          `json:"turns"`
+	TurnsRev      uint64          `json:"turnsRev"`
 	Timeline      []TimelineEvent `json:"timeline"`
 	Clients       []ClientInfo    `json:"clients"`
 	ACP           ACPStatus       `json:"acp"`
 }
+
+// AgentMessagePrefix marks Orbit's wrapper around cross-agent deliveries. A
+// prompt that starts with it came from another agent, not from the user.
+const AgentMessagePrefix = "[Orbit · 来自 "
 
 // Truncate shortens text for compact previews.
 func Truncate(s string, max int) string {

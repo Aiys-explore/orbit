@@ -67,6 +67,7 @@ type taskRunner interface {
 type agentTask struct {
 	ID           string         `json:"id"`
 	Agent        string         `json:"agent"`
+	Prompt       string         `json:"prompt,omitempty"`
 	CWD          string         `json:"cwd"`
 	Model        string         `json:"model,omitempty"`
 	Mode         string         `json:"mode,omitempty"`
@@ -225,6 +226,7 @@ func (m *taskManager) Start(req taskRequest) (agentTask, error) {
 	t := &agentTask{
 		ID:          id,
 		Agent:       req.Agent,
+		Prompt:      truncateTaskText(req.Prompt, agentTaskMaxPromptRunes),
 		CWD:         req.CWD,
 		Model:       req.Model,
 		Mode:        req.Mode,
@@ -582,4 +584,25 @@ func (s *Server) agentGetTask(r *http.Request, args map[string]any) (any, string
 
 func (s *Server) handleAgentTasksList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.tasks.List()})
+}
+
+// handleAgentTaskCreate starts a task from the panel. It reuses the same
+// validation as the run_task tool but always returns immediately instead of
+// waiting for the task to finish.
+func (s *Server) handleAgentTaskCreate(w http.ResponseWriter, r *http.Request) {
+	var args map[string]any
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&args); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	args["wait"] = 0
+	result, errText := s.agentRunTask(r, args)
+	if errText != "" {
+		writeError(w, http.StatusBadRequest, errText)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }

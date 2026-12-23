@@ -30,17 +30,10 @@
   <div class="brand">
     <span class="logo-wrap" aria-hidden="true">
       <svg class="logo" viewBox="0 0 64 64" focusable="false" aria-hidden="true">
-        <defs>
-          <linearGradient id="orbit-logo-grad" gradientUnits="userSpaceOnUse" x1="8" y1="32" x2="56" y2="32">
-            <stop offset="0" class="logo-stop-0"/>
-            <stop offset="0.38" class="logo-stop-1"/>
-            <stop offset="0.68" class="logo-stop-2"/>
-            <stop offset="1" class="logo-stop-3"/>
-          </linearGradient>
-        </defs>
-        <path d="M54.64 30.82 A26 14 -24 1 1 48.02 15.96" fill="none" stroke="url(#orbit-logo-grad)" stroke-width="3.8" stroke-linecap="round"/>
-        <path d="M18 32 L22.8 32 L26 37.4 L29.8 24.6 L34.2 40 L38.2 24 L41.8 32 L46 32" fill="none" stroke="url(#orbit-logo-grad)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="55.75" cy="21.42" r="4.8" fill="url(#orbit-logo-grad)"/>
+        <path class="logo-body" d="M21.5 7.5 H42.5 C51.9 7.5 59 14.6 59 24 V30.5 C59 39.9 51.9 47 42.5 47 H27 L14.5 56.8 Q12.5 58.2 12.5 55.8 V43.7 C8.1 40.4 5 35.6 5 30.5 V24 C5 14.6 12.1 7.5 21.5 7.5 Z" stroke-width="4" stroke-linejoin="round" paint-order="stroke"/>
+        <rect class="logo-eye" x="22.4" y="22.2" width="5.8" height="10.6" rx="2.9"/>
+        <rect class="logo-eye" x="35.4" y="22.2" width="5.8" height="10.6" rx="2.9"/>
+        <circle class="logo-dot" cx="56.2" cy="10.6" r="4.6" stroke-width="3.2" paint-order="stroke"/>
       </svg>
     </span>
     <div class="brand-text">
@@ -51,7 +44,6 @@
   <nav class="view-nav" id="view-nav" aria-label="界面切换">
     <span class="nav-glider" id="nav-glider" aria-hidden="true"></span>
     <button class="nav-tab is-active" type="button" data-view="workbench">工作台<span class="nav-badge" id="nav-approvals"></span></button>
-    <button class="nav-tab" type="button" data-view="roadmap">路线图</button>
     <button class="nav-tab" type="button" data-view="tasks">任务</button>
     <button class="nav-tab" type="button" data-view="setup">接入与设置</button>
   </nav>
@@ -104,100 +96,105 @@
 
   <div id="dashboard" class="dashboard hidden">
     <div class="view is-active" id="view-workbench">
-      <section id="approvals" aria-label="待审批">
-        <div class="section-head">
-          <h2>待审批</h2>
-          <span class="count" id="count-approvals">0 项</span>
-          <span class="desc">需要你决定的工具调用</span>
-        </div>
-        <div id="approvals-list" class="stack"></div>
-      </section>
-
       <div class="workspace" id="workspace">
-        <section id="sessions" class="sessions-pane" aria-label="会话">
-          <div class="section-head">
-            <h2>会话</h2>
-            <span class="count" id="count-sessions">0 个</span>
-            <span class="desc">默认只显示标题 · 点击展开详情</span>
+        <section id="sessions" class="pane list w360" aria-label="会话列表">
+          <div class="pane-head" id="wb-list-head">
+            <div class="pane-head-row">
+              <label class="search" for="wb-search-input">
+                <svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle cx="6.8" cy="6.8" r="4.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.2 10.2 13.6 13.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <input id="wb-search-input" type="search" placeholder="搜索会话或消息…" autocomplete="off" aria-label="搜索会话或消息">
+              </label>
+              <button class="btn sm wb-filter-btn" id="wb-filter-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="wb-filter-pop">筛选 ▾</button>
+              <button class="btn sm wb-hide-btn" id="wb-hide-btn" type="button" aria-label="隐藏会话列表" title="隐藏会话列表">⇤ 隐藏</button>
+            </div>
+            <div class="pane-head-row">
+              <strong>会话</strong>
+              <span class="n" id="wb-list-count">0</span>
+              <div class="style-seg" id="wb-style-seg" role="group" aria-label="列表样式">
+                <button class="style-btn" type="button" data-list-style="detailed" aria-pressed="true" title="详细样式：显示回复内容预览与会话信息">详细</button>
+                <button class="style-btn" type="button" data-list-style="concise" aria-pressed="false" title="简明样式：只显示头像、标题、状态与时间">简明</button>
+              </div>
+              <span class="hint" id="wb-list-hint">最新</span>
+              <button class="link-btn wb-mark-read hidden" id="wb-mark-read" type="button">全部标为已读</button>
+            </div>
           </div>
-          <div id="sessions-list" class="session-groups"></div>
+          <div class="pane-body" id="wb-list-body">
+            <div id="wb-list" class="srow-list"></div>
+            <div class="empty-state wb-empty hidden" id="wb-empty">
+              <span class="empty-orb" aria-hidden="true"></span>
+              <span class="empty-text"></span>
+              <button class="link-btn hidden" id="wb-empty-reset" type="button">清空筛选与搜索</button>
+            </div>
+          </div>
         </section>
-        <aside id="detail-pane" class="detail-pane" aria-label="会话详情">
-          <div id="detail-empty" class="detail-empty">
-            <div class="detail-orb" aria-hidden="true"><span class="planet"></span><span class="orbit"></span><span class="moon"></span></div>
-            <strong>选择一个会话</strong>
-            <p>点击左侧任意会话，在这里展开文件夹、模型、会话 ID、最近消息与回复框。</p>
-            <ul class="detail-peek">
-              <li><span class="dot"></span>会话默认只显示标题与状态</li>
-              <li><span class="dot"></span>与其他会话的引用和回复在详情底部</li>
-            </ul>
+        <section id="detail-pane" class="pane main" aria-label="会话对话">
+          <div id="detail-empty" class="detail-empty hidden">
+            <button class="capsule wb-capsule" type="button"></button>
+            <strong>还没有会话</strong>
+            <p>接入 Agent 并开始对话后，会话对话会显示在这里。</p>
           </div>
           <div id="detail-body" class="detail-body hidden"></div>
-        </aside>
+        </section>
       </div>
-
-      <section id="messages" aria-label="消息流转">
-        <div class="section-head">
-          <h2>消息流转</h2>
-          <span class="count" id="count-flows">0 条</span>
-          <span class="desc">会话之间的引用与回复 · 点击节点跳到对应会话</span>
-        </div>
-        <div class="flow-legend" aria-hidden="true">
-          <span class="legend-item"><i class="legend-line is-flying"></i>发送中</span>
-          <span class="legend-item"><i class="legend-line"></i>已送达</span>
-          <span class="legend-item"><i class="legend-dot is-ask"></i>待回复</span>
-          <span class="legend-item"><i class="legend-dot is-reply"></i>已回复</span>
-        </div>
-        <div id="flow-list" class="flow-list"></div>
-      </section>
-    </div>
-
-    <div class="view" id="view-roadmap">
-      <section id="roadmap" aria-label="路线图">
-        <div class="section-head">
-          <h2>路线图</h2>
-          <span class="count" id="count-roadmap">0 个会话</span>
-          <span class="desc">按会话查看每一轮时间线 · 跨 Agent 互发消息从主线分出</span>
-        </div>
-        <div class="roadmap-card" id="roadmap-card">
-          <aside class="roadmap-sessions" aria-label="选择会话">
-            <div class="roadmap-sessions-head">
-              <span class="roadmap-sessions-title">会话</span>
-              <span class="roadmap-sessions-hint" id="roadmap-sessions-hint"></span>
-            </div>
-            <div class="roadmap-session-list" id="roadmap-sessions"></div>
-          </aside>
-          <div class="roadmap-main">
-            <div class="roadmap-session-head" id="roadmap-session-head"></div>
-            <div class="roadmap-toolbar" id="roadmap-toolbar">
-              <div class="roadmap-filters" id="roadmap-filters" role="group" aria-label="筛选时间线">
-                <button class="roadmap-filter is-active" type="button" data-filter="all" aria-pressed="true">全部 <span class="rm-filter-count" id="rm-count-all">0</span></button>
-                <button class="roadmap-filter" type="button" data-filter="messages" aria-pressed="false">互发 <span class="rm-filter-count" id="rm-count-messages">0</span></button>
-                <button class="roadmap-filter" type="button" data-filter="errors" aria-pressed="false">出错 <span class="rm-filter-count" id="rm-count-errors">0</span></button>
-              </div>
-              <div class="roadmap-legend" aria-hidden="true">
-                <span class="legend-item"><i class="rm-key rm-key-turn"></i>会话轮次</span>
-                <span class="legend-item"><i class="rm-key rm-key-msg"></i>互发消息</span>
-                <span class="legend-item"><i class="rm-key rm-key-reply"></i>回复</span>
-                <span class="legend-item"><i class="rm-key rm-key-user"></i>你的消息</span>
-              </div>
-            </div>
-            <div class="roadmap-scroll" id="roadmap-scroll">
-              <div class="roadmap-body" id="roadmap-body"></div>
-            </div>
-          </div>
-        </div>
-      </section>
+      <div id="wb-filter-pop" class="pop filters-pop hidden" role="menu" aria-label="筛选会话"></div>
+      <div id="wb-mark-pop" class="pop mark-pop hidden" role="dialog" aria-label="标记会话"></div>
     </div>
 
     <div class="view" id="view-tasks">
       <section id="tasks" aria-label="run_task 任务">
         <div class="section-head">
-          <h2>run_task 任务</h2>
+          <h2>任务</h2>
           <span class="count" id="count-tasks">0 个</span>
-          <span class="desc">按需启动的 headless Agent 任务 · 状态、输出与 sessionId · 自动刷新</span>
+          <span class="desc">发起 headless Agent 任务 · 看阶段、结果与输出 · 自动刷新</span>
         </div>
-        <div id="tasks-list" class="stack"></div>
+        <div class="task-toolbar">
+          <button class="btn primary" id="task-new-toggle" type="button" aria-expanded="false" aria-controls="task-new-form">+ 新建任务</button>
+          <div class="task-stats" id="task-stats"></div>
+        </div>
+        <form id="task-new-form" class="card task-new-form hidden" novalidate>
+          <div class="task-form-head">
+            <strong class="title">新建 headless 任务</strong>
+            <span class="meta-line">让 Codex 或 ZCode 在指定工作目录执行一次任务，阶段和结果会回到下面的列表。</span>
+          </div>
+          <label class="field task-field-wide">
+            <span class="field-label">意图 / 提示词</span>
+            <textarea id="task-prompt" rows="3" placeholder="例如：总结最近 5 轮改动，输出交接要点" required></textarea>
+          </label>
+          <div class="form-grid task-form-grid">
+            <label class="field">
+              <span class="field-label">Agent</span>
+              <select id="task-agent">
+                <option value="codex">Codex</option>
+                <option value="zcode">ZCode</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">模式</span>
+              <select id="task-mode">
+                <option value="read-only">只读（read-only）</option>
+                <option value="workspace-write">可写工作区（workspace-write）</option>
+              </select>
+            </label>
+            <label class="field" id="task-model-field">
+              <span class="field-label">模型（可选）</span>
+              <input id="task-model" type="text" placeholder="留空沿用 Codex 默认模型" autocomplete="off">
+            </label>
+            <label class="field">
+              <span class="field-label">超时（秒）</span>
+              <input id="task-timeout" type="number" min="1" max="3600" value="600" aria-label="超时秒数">
+            </label>
+            <label class="field task-field-wide">
+              <span class="field-label">工作目录</span>
+              <input id="task-cwd" type="text" placeholder="已存在的工作目录，例如 C:\path\to\project" autocomplete="off">
+            </label>
+          </div>
+          <div class="notice info task-form-hint">任务在后台运行；提交后列表会自动刷新显示阶段、输出和 sessionId。ZCode 使用当前选中的模型。</div>
+          <div class="actions">
+            <button class="btn primary" id="task-submit" type="submit">开始任务</button>
+            <button class="btn" id="task-cancel" type="button">取消</button>
+          </div>
+        </form>
+        <div id="tasks-list" class="stack task-groups"></div>
       </section>
     </div>
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"sort"
 	"strings"
 
 	"orbit/internal/model"
@@ -269,6 +270,22 @@ func Summarize(snap model.Snapshot) Summary {
 		}
 	}
 	return sum
+}
+
+// workingSessions returns the sessions currently marked as working, most
+// recent activity first. Its length always matches Summary.Working because
+// both read the same snapshot session list.
+func workingSessions(sessions []model.Session) []model.Session {
+	out := make([]model.Session, 0, len(sessions))
+	for _, s := range sessions {
+		if s.Status == model.StatusWorking {
+			out = append(out, s)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return sessionActivity(out[i]) > sessionActivity(out[j])
+	})
+	return out
 }
 
 // jumpRank orders sessions when the HUD has to pick the one conversation an

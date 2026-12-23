@@ -7,33 +7,74 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
-// legacyExe matches the executable names used by the old Agent HUD and the
-// earlier Agent HUD Go builds. Only the file name token is checked, so an Orbit
-// executable that lives in a directory containing "AgentHUD-Go" still counts
-// as ours.
-var legacyExe = regexp.MustCompile(`(?i)(?:^|[\\/"'\s])(?:agent-hud|agent-hud-go|agenthud-go)\.exe(?:$|[\\/"'\s])`)
-
+// isOurs reports whether a hook handler launches Orbit's executable with the
+// hook subcommand for agent. Handlers that launch other executables (including
+// separately installed legacy builds) are left untouched.
 func isOurs(v any, agent string) bool {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return false
 	}
 	lower := strings.ToLower(string(raw))
-	// Never adopt handlers from the old Agent HUD or the earlier Agent HUD Go
-	// builds; they keep working untouched until the user removes them.
-	if legacyExe.MatchString(lower) {
+	target := strings.ToLower(agent)
+	hasHook := strings.Contains(lower, `"hook"`) && strings.Contains(lower, `"--agent"`) &&
+		strings.Contains(lower, `"`+target+`"`)
+	if !hasHook && !strings.Contains(lower, "hook --agent "+target) {
 		return false
 	}
-	target := strings.ToLower(agent)
-	if strings.Contains(lower, `"hook"`) && strings.Contains(lower, `"--agent"`) &&
-		strings.Contains(lower, `"`+target+`"`) {
-		return true
+	return handlerRunsOrbitExe(v)
+}
+
+// handlerRunsOrbitExe reports whether any string in a handler (including
+// decoded PowerShell -EncodedCommand payloads) invokes orbit.exe.
+func handlerRunsOrbitExe(v any) bool {
+	hit := false
+	var walk func(any)
+	walk = func(x any) {
+		if hit {
+			return
+		}
+		switch t := x.(type) {
+		case string:
+			if strings.Contains(strings.ToLower(decodePowerShellText(t)), "orbit.exe") {
+				hit = true
+			}
+		case map[string]any:
+			for _, v := range t {
+				walk(v)
+			}
+		case []any:
+			for _, v := range t {
+				walk(v)
+			}
+		}
 	}
-	return strings.Contains(lower, "hook --agent "+target)
+	walk(v)
+	return hit
+}
+
+// decodePowerShellText decodes a PowerShell -EncodedCommand payload embedded
+// in s; other strings are returned unchanged.
+func decodePowerShellText(s string) string {
+	lower := strings.ToLower(s)
+	i := strings.Index(lower, "-encodedcommand ")
+	if i < 0 {
+		return s
+	}
+	b64 := strings.TrimSpace(s[i+len("-encodedcommand "):])
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(raw)%2 != 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(raw) / 2)
+	for j := 0; j+1 < len(raw); j += 2 {
+		b.WriteRune(rune(uint16(raw[j]) | uint16(raw[j+1])<<8))
+	}
+	return b.String()
 }
 
 func readJSONObject(path string) (map[string]any, error) {
@@ -226,19 +267,7 @@ func handlerRunsExe(v any, exe string) bool {
 		}
 		switch t := x.(type) {
 		case string:
-			lower := strings.ToLower(t)
-			if i := strings.Index(lower, "-encodedcommand "); i >= 0 {
-				b64 := strings.TrimSpace(t[i+len("-encodedcommand "):])
-				if raw, err := base64.StdEncoding.DecodeString(b64); err == nil && len(raw)%2 == 0 {
-					var b strings.Builder
-					b.Grow(len(raw) / 2)
-					for j := 0; j+1 < len(raw); j += 2 {
-						b.WriteRune(rune(uint16(raw[j]) | uint16(raw[j+1])<<8))
-					}
-					t = b.String()
-				}
-			}
-			if strings.Contains(normalizeExeText(t), needle) {
+			if strings.Contains(normalizeExeText(decodePowerShellText(t)), needle) {
 				hit = true
 			}
 		case map[string]any:

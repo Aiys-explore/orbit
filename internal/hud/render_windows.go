@@ -26,9 +26,15 @@ var (
 	colInk    = rgb(11, 16, 32)
 )
 
-// flightDur is how long a cross-agent message dot hops across the capsule
-// icons.
-const flightDur = 950 * time.Millisecond
+// flightDur is how long one cross-agent message hand-off takes: pull the
+// bubble out of the sender icon, fly it across, and land it in the receiver.
+const flightDur = 1500 * time.Millisecond
+
+// Flight stage boundaries in normalised progress (0..1).
+const (
+	flightPullEnd      = 0.26
+	flightDeliverStart = 0.80
+)
 
 // sceneFlight is one cross-agent message hop drawn over the capsule icons.
 type sceneFlight struct {
@@ -44,8 +50,6 @@ type scene struct {
 	quick        float64
 	quickIdx     int
 	pokeStart    time.Time
-	pokeX, pokeY float64
-	pokeMsg      string
 	open         float64
 	pinned       bool
 	now          time.Time
@@ -101,16 +105,6 @@ func (sc *scene) pokeElapsed() float64 {
 	return d
 }
 
-func (sc *scene) pokeMessage() (string, float64) {
-	if sc.pokeMsg == "" {
-		return "", 0
-	}
-	if sc.pokeElapsed() < 0 {
-		return "", 0
-	}
-	return sc.pokeMsg, 1
-}
-
 // pokeWaveDur is how long the staggered icon reaction lasts from the first
 // slot starting to the last slot finishing.
 func pokeWaveDur(slots int) float64 {
@@ -120,11 +114,10 @@ func pokeWaveDur(slots int) float64 {
 	return pokeReactDur + float64(slots-1)*pokeReactStagger
 }
 
-// drawLogo paints the Orbit mark directly from shared geometry so each HUD
-// theme can color it. The mark already contains its blue satellite dot; it
-// deliberately adds no separate red accent, because red dots on the capsule
-// read as unread indicators. The mark has no background tile, so it sits
-// cleanly on the capsule and panels.
+// drawLogo paints the Orbit bubble-buddy mark directly from shared geometry
+// so each HUD theme can color it (blue bubble body, theme ink outline and
+// capsule eyes, yellow new-message dot). The mark has no background tile, so
+// it sits cleanly on the capsule and panels.
 func drawLogo(c *canvas, x, y, size float64, th *hudPalette) {
 	if size <= 1 {
 		return
@@ -132,10 +125,7 @@ func drawLogo(c *canvas, x, y, size float64, th *hudPalette) {
 	if th == nil {
 		th = &darkPalette
 	}
-	if len(th.logoStops) == 0 {
-		return
-	}
-	drawOrbitMark(c, x, y, size, th.logoStops)
+	drawOrbitMark(c, x, y, size, th.logoPalette)
 }
 
 // drawHeadingPill paints the blue section pill used by the panel and
@@ -235,6 +225,25 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 
 	botTime := sc.elapsed()
 	reactPoke := sc.pokeElapsed()
+	present := make(map[string]bool, len(sc.view.marks))
+	for _, m := range sc.view.marks {
+		present[m.Agent] = true
+	}
+	// While a message is being handed off, the sender and receiver icons
+	// play the pull/landing reaction instead of talking bubbles.
+	sendP := make(map[string]float64)
+	recvP := make(map[string]float64)
+	for _, f := range sc.flights {
+		if f.from == f.to || !present[f.from] || !present[f.to] {
+			continue
+		}
+		if cur, ok := sendP[f.from]; !ok || f.p < cur {
+			sendP[f.from] = f.p
+		}
+		if cur, ok := recvP[f.to]; !ok || f.p < cur {
+			recvP[f.to] = f.p
+		}
+	}
 	centers := make(map[string][2]float64, len(sc.view.marks))
 	if len(sc.view.marks) == 0 {
 		if hoverKind == capHitAgent && hoverID == "" {
@@ -254,21 +263,23 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 				c.fillCircle(dx, dy, slot*0.44, th.rowHover, th.rowHoverAlpha*1.8)
 			}
 			centers[m.Agent] = [2]float64{dx, dy}
+			sP, sending := sendP[m.Agent]
+			rP, receiving := recvP[m.Agent]
 			drawBot(c, m.Agent, m.Status, dx, dy, bsize, botTime, botAnim{
-				talking:     sc.talking[m.Agent],
+				talking:     sc.talking[m.Agent] && !sending && !receiving,
 				pokeOn:      reactPoke >= 0,
 				pokeElapsed: reactPoke,
 				index:       i,
+				sendOn:      sending,
+				sendP:       sP,
+				recvOn:      receiving,
+				recvP:       rP,
 			})
 		}
 	}
 
 	if sc.lay.horizontal {
-		status := capsuleStatus(sc.view.sum)
-		text := status
-		if msg, a := sc.pokeMessage(); a > 0 && msg != "" {
-			text = msg
-		}
+		text := capsuleStatus(sc.view.sum)
 		placeholder := text == ""
 		if placeholder {
 			text = "⋯"
@@ -300,57 +311,154 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			te.measure(text, fontPx, 400)+4)
 	}
 
-	// Cross-agent message hops travel between the matching Agent icons.
+	// Cross-agent messages are pulled out of the sender icon, arc over to the
+	// receiver icon and drop in with a landing pulse.
 	for _, f := range sc.flights {
 		from, okFrom := centers[f.from]
 		to, okTo := centers[f.to]
 		if !okFrom || !okTo || f.from == f.to {
 			continue
 		}
-		drawCapsuleFlight(c, from, to, f.p, sc.lay.horizontal, charPaletteFor(f.from).main, th, s)
+		drawCapsuleFlight(c, from, to, f.p, sc.lay.horizontal, charPaletteFor(f.from), th, s)
 	}
 }
 
-// drawCapsuleFlight paints one cross-agent message dot hopping along a
-// quadratic arc between two icon centres, with two fading trail dots and an
-// ink outline so it reads on top of the icons.
-func drawCapsuleFlight(c *canvas, a, b [2]float64, p float64, horizontal bool, col color, th *hudPalette, s float64) {
+// bubbleTail returns the centre of the small round tail dot attached to the
+// bottom-left of a message bubble at (x, y) rotated by tilt.
+func bubbleTail(x, y, bw, bh, tilt float64) (float64, float64) {
+	lx := -bw * 0.24
+	ly := bh * 0.676
+	cos, sin := math.Cos(tilt), math.Sin(tilt)
+	return x + lx*cos - ly*sin, y + lx*sin + ly*cos
+}
+
+// drawCapsuleFlight animates one cross-agent message in three stages: the
+// message bubble is pulled out of the sender icon with a short tether, arcs
+// over the capsule icons with fading trail dots, then shrinks into the
+// receiver icon. The receiver's landing pulse is drawn by drawBot.
+func drawCapsuleFlight(c *canvas, a, b [2]float64, p float64, horizontal bool, pal charPalette, th *hudPalette, s float64) {
 	if p < 0 || p > 1 {
 		return
 	}
-	mx := (a[0] + b[0]) / 2
-	my := (a[1] + b[1]) / 2
+	mx, my := (a[0]+b[0])/2, (a[1]+b[1])/2
 	var cx, cy float64
 	if horizontal {
-		cx, cy = mx, my-16*s
+		// Quadratic peak reaches 18*s above the icon centres, staying just
+		// inside the capsule silhouette.
+		cx, cy = mx, my-36*s
 	} else {
-		cx, cy = mx+15*s, my
+		// Quadratic peak reaches 16*s to the right of the icon centres.
+		cx, cy = mx+32*s, my
 	}
 	at := func(t float64) (float64, float64) {
 		q := 1 - t
 		return q*q*a[0] + 2*q*t*cx + t*t*b[0], q*q*a[1] + 2*q*t*cy + t*t*b[1]
 	}
-	alpha := 1.0
-	if p < 0.12 {
-		alpha = p / 0.12
+
+	stage := 0 // 0 pull-out, 1 flight, 2 delivery
+	var t, scale, alpha float64
+	switch {
+	case p < flightPullEnd:
+		stage = 0
+		q := p / flightPullEnd
+		ease := 1 - (1-q)*(1-q)
+		t = 0.16 * ease
+		scale = 0.25 + 0.75*ease + 0.10*math.Sin(math.Pi*q)
+		alpha = 1
+	case p < flightDeliverStart:
+		stage = 1
+		q := (p - flightPullEnd) / (flightDeliverStart - flightPullEnd)
+		ease := q * q * (3 - 2*q)
+		t = 0.16 + 0.72*ease
+		scale = 1 + 0.06*math.Sin(math.Pi*q)
+		alpha = 1
+	default:
+		stage = 2
+		q := (p - flightDeliverStart) / (1 - flightDeliverStart)
+		t = 0.88 + 0.12*q
+		scale = 1 - 0.78*clamp01(q*1.1)
+		alpha = 1 - clamp01((q-0.55)/0.45)
 	}
-	if p > 0.85 {
-		alpha = (1 - p) / 0.15
-	}
-	if alpha <= 0 {
+	if alpha <= 0 || scale <= 0.01 {
 		return
 	}
-	r := 4.4 * s * (0.7 + 0.3*math.Sin(math.Pi*p))
-	for i := 2; i >= 1; i-- {
-		pp := p - float64(i)*0.08
-		if pp <= 0 {
-			continue
+	x, y := at(t)
+
+	tilt := 0.0
+	if stage == 1 {
+		x2, y2 := at(math.Min(1, t+0.04))
+		x1, y1 := at(math.Max(0, t-0.04))
+		tilt = math.Atan2(y2-y1, x2-x1) * 0.18
+		if tilt > 0.28 {
+			tilt = 0.28
+		} else if tilt < -0.28 {
+			tilt = -0.28
 		}
-		tx, ty := at(pp)
-		c.fillCircle(tx, ty, r*(1-0.28*float64(i)), col, alpha*(0.45-0.15*float64(i)))
 	}
-	x, y := at(p)
-	c.fillCircle(x+1*s, y+1.6*s, r, th.shadow, th.shadowAlpha*alpha)
-	c.fillCircle(x, y, r, col, alpha)
-	c.strokeArc(x, y, r, 1.6*s, -math.Pi, math.Pi, th.outline, alpha)
+
+	bw, bh := 19*s*scale, 14*s*scale
+	ow := 2.0 * s
+	rad := bh * 0.42
+
+	// Fading trail dots mark the path during the flight stage.
+	if stage == 1 {
+		for i := 2; i >= 1; i-- {
+			tt := t - float64(i)*0.065
+			if tt <= 0.04 {
+				continue
+			}
+			tx, ty := at(tt)
+			tr := 2.5 * s * scale * (1 - 0.22*float64(i))
+			c.fillCircle(tx+0.7*s, ty+1.1*s, tr, th.shadow, th.shadowAlpha*alpha*0.5)
+			c.fillCircle(tx, ty, tr, pal.main, alpha*(0.46-0.17*float64(i)))
+		}
+	}
+
+	// Pull-out tether: a slightly curved string still linking the bubble to
+	// the sender icon while it is being dragged out.
+	tailX, tailY := bubbleTail(x, y, bw, bh, tilt)
+	if stage == 0 {
+		q := p / flightPullEnd
+		// Start on the sender icon's rim so the string reads as attached to
+		// the icon rather than crossing its face.
+		startX, startY := a[0], a[1]
+		if dx, dy := tailX-a[0], tailY-a[1]; math.Hypot(dx, dy) > 13*s {
+			dist := math.Hypot(dx, dy)
+			startX, startY = a[0]+dx/dist*13*s, a[1]+dy/dist*13*s
+		}
+		midx, midy := (startX+tailX)/2+(cx-mx)*0.25, (startY+tailY)/2+(cy-my)*0.25
+		const steps = 7
+		prevX, prevY := startX, startY
+		for i := 1; i <= steps; i++ {
+			f := float64(i) / steps
+			u := 1 - f
+			px := u*u*startX + 2*u*f*midx + f*f*tailX
+			py := u*u*startY + 2*u*f*midy + f*f*tailY
+			c.strokeSegment(prevX, prevY, px, py, 2.0*s, pal.main, (1-q)*0.9)
+			prevX, prevY = px, py
+		}
+	}
+
+	// Round tail dot tucked under the bubble body.
+	tailR := 2.7 * s * scale
+	c.fillCircle(tailX+0.6*s, tailY+0.9*s, tailR+ow*0.5, th.shadow, th.shadowAlpha*alpha*0.7)
+	c.fillCircle(tailX, tailY, tailR+ow*0.5, th.outline, alpha*th.outlineAlpha)
+	c.fillCircle(tailX, tailY, tailR, pal.soft, alpha)
+
+	// Bubble body: pastel agent fill + ink outline.
+	c.fillRoundRectRot(x+1.0*s*scale, y+1.6*s*scale, bw+2*ow, bh+2*ow, rad+ow, tilt, th.shadow, th.shadowAlpha*alpha*0.8)
+	c.fillRoundRectRot(x, y, bw+2*ow, bh+2*ow, rad+ow, tilt, th.outline, alpha*th.outlineAlpha)
+	c.fillRoundRectRot(x, y, bw, bh, rad, tilt, pal.soft, alpha)
+
+	// Two short rotated text lines inside the bubble.
+	line := func(ly, halfLen float64) {
+		cos, sin := math.Cos(tilt), math.Sin(tilt)
+		ax := x + (-halfLen*cos-ly*sin)*s*scale
+		ay := y + (-halfLen*sin+ly*cos)*s*scale
+		bx := x + (halfLen*cos-ly*sin)*s*scale
+		by := y + (halfLen*sin+ly*cos)*s*scale
+		c.strokeSegment(ax, ay, bx, by, 1.7*s*scale, pal.deep, alpha*0.9)
+	}
+	line(-2.2, 4.8)
+	line(2.2, 4.0)
 }

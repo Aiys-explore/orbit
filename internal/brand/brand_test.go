@@ -21,7 +21,7 @@ func TestLogoPNG(t *testing.T) {
 		t.Fatalf("logo.png size = %dx%d, want 512x512", b.Dx(), b.Dy())
 	}
 	// The mark is a transparent-background symbol: corners and a margin ring
-	// stay clear while the center carries the ring and pulse artwork.
+	// stay clear while the center carries the bubble mascot.
 	for _, pt := range [][2]int{{0, 0}, {511, 0}, {0, 511}, {511, 511}, {256, 0}, {0, 256}} {
 		c := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA)
 		if c.A != 0 {
@@ -42,22 +42,49 @@ func TestLogoPNG(t *testing.T) {
 	}
 }
 
-func TestLogoPNGHasBlueSatellite(t *testing.T) {
+func TestLogoPNGColors(t *testing.T) {
 	img, err := png.Decode(bytes.NewReader(PNG()))
 	if err != nil {
 		t.Fatalf("decode logo.png: %v", err)
 	}
-	// The satellite sits at (55.75, 21.42) in the 64x64 mark grid.
 	const scale = 512.0 / MarkGrid
-	dotX, dotY, _ := MarkSatellite()
-	c := color.NRGBAModel.Convert(img.At(int(dotX*scale), int(dotY*scale))).(color.NRGBA)
-	if c.A < 200 {
-		t.Fatalf("satellite alpha = %d, want opaque", c.A)
+	at := func(gx, gy float64) color.NRGBA {
+		return color.NRGBAModel.Convert(img.At(int(gx*scale), int(gy*scale))).(color.NRGBA)
 	}
-	if int(c.B) <= int(c.R)+40 {
-		t.Fatalf("satellite color = %+v, want blue (not red)", c)
+
+	// Bubble body below the eyes stays Orbit blue (#3aa5f2).
+	body := at(32, 40)
+	if body.A < 250 {
+		t.Fatalf("body alpha = %d, want opaque", body.A)
 	}
-	// The whole brand mark must be free of red/pink accent pixels now.
+	if int(body.B) <= int(body.R)+100 || int(body.G) < 120 {
+		t.Fatalf("body color = %+v, want Orbit blue", body)
+	}
+
+	// Left capsule eye center is deep-blue ink (#16294a).
+	eye := at((MarkEyes[0].X + MarkEyes[0].W/2), (MarkEyes[0].Y + MarkEyes[0].H/2))
+	if eye.A < 250 || int(eye.R) > 80 || int(eye.B) > 130 {
+		t.Fatalf("eye color = %+v, want deep-blue ink", eye)
+	}
+	rightEye := at((MarkEyes[1].X + MarkEyes[1].W/2), (MarkEyes[1].Y + MarkEyes[1].H/2))
+	if rightEye.A < 250 || int(rightEye.R) > 80 || int(rightEye.B) > 130 {
+		t.Fatalf("right eye color = %+v, want deep-blue ink", rightEye)
+	}
+
+	// The new-message dot is yellow (#ffd35c) with a deep-blue ink ring.
+	dot := at(MarkDotCX, MarkDotCY)
+	if dot.A < 250 {
+		t.Fatalf("dot alpha = %d, want opaque", dot.A)
+	}
+	if int(dot.R) < 230 || int(dot.G) < 170 || int(dot.B) > 150 {
+		t.Fatalf("dot color = %+v, want yellow", dot)
+	}
+	ring := at(MarkDotCX, MarkDotCY-MarkDotR-MarkDotStrokeW/2)
+	if ring.A < 200 || int(ring.R) > 110 {
+		t.Fatalf("dot ring color = %+v, want deep-blue ink outline", ring)
+	}
+
+	// The whole brand mark must be free of red/pink accent pixels.
 	for y := 0; y < 512; y += 4 {
 		for x := 0; x < 512; x += 4 {
 			p := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
@@ -69,14 +96,31 @@ func TestLogoPNGHasBlueSatellite(t *testing.T) {
 }
 
 func TestMarkGeometry(t *testing.T) {
-	if d := MarkSDF(MarkCenter, MarkCenter); d > 0 {
-		t.Fatalf("mark center SDF = %v, pulse should cross the center", d)
+	if len(markBodyPoly) < 40 {
+		t.Fatalf("flattened body polygon has %d points, want a smooth curve", len(markBodyPoly))
 	}
-	if d := MarkSDF(1, 1); d <= 0 {
+	if d := polygonSDF(markBodyPoly, 32, 40); d > 0 {
+		t.Fatalf("body interior SDF = %v, want inside the bubble", d)
+	}
+	if d := polygonSDF(markBodyPoly, 1, 1); d <= 0 {
 		t.Fatalf("corner SDF = %v, want outside the mark", d)
 	}
-	if len(MarkRingArc()) < 30 || len(MarkPulse) < 4 {
-		t.Fatal("mark geometry missing")
+
+	// MarkSample layers body, eyes and dot like the SVG.
+	body := MarkSample(32, 40, 8, DefaultMarkPalette)
+	if body.A < 250 || int(body.B) <= int(body.R)+100 {
+		t.Fatalf("MarkSample body = %+v, want opaque blue", body)
+	}
+	eye := MarkSample(MarkEyes[0].X+MarkEyes[0].W/2, MarkEyes[0].Y+MarkEyes[0].H/2, 8, DefaultMarkPalette)
+	if eye.A < 250 || int(eye.R) > 80 {
+		t.Fatalf("MarkSample eye = %+v, want dark ink", eye)
+	}
+	dot := MarkSample(MarkDotCX, MarkDotCY, 8, DefaultMarkPalette)
+	if dot.A < 250 || int(dot.R) < 230 || int(dot.B) > 150 {
+		t.Fatalf("MarkSample dot = %+v, want yellow", dot)
+	}
+	if empty := MarkSample(1, 1, 8, DefaultMarkPalette); empty.A != 0 {
+		t.Fatalf("MarkSample corner = %+v, want transparent", empty)
 	}
 }
 

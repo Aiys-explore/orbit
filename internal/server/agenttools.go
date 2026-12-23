@@ -200,6 +200,15 @@ func (s *Server) agentListSessions(c agentCallerPayload) map[string]any {
 	caller, known := s.resolveCaller(c)
 	sessions := s.Store.Sessions()
 	s.ApplyTitles(sessions)
+	// Agents that are no longer installed on this machine are not reachable
+	// recipients; keep their old sessions out of list_sessions just like the
+	// HUD and panel snapshots do.
+	hidden := make(map[string]bool)
+	for _, c := range hooks.AllStatus(s.Exe) {
+		if !c.Installed {
+			hidden[c.Agent] = true
+		}
+	}
 	now := s.nowMs()
 	cutoff := now - agentListWindowMs
 	sort.SliceStable(sessions, func(i, j int) bool {
@@ -207,7 +216,7 @@ func (s *Server) agentListSessions(c agentCallerPayload) map[string]any {
 	})
 	rows := make([]map[string]any, 0, len(sessions))
 	for _, sess := range sessions {
-		if sess.SessionID == "" || sess.SessionID == "unknown" {
+		if sess.SessionID == "" || sess.SessionID == "unknown" || hidden[sess.Agent] {
 			continue
 		}
 		self := known && sess.Key == caller.Key
@@ -419,10 +428,8 @@ func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (ma
 
 func replyToolName(client string) string {
 	switch client {
-	case "codex":
-		return "mcp__agent_hud__send_message"
-	case "claude", "deepseek", "zcode", "kimi", "qoder", "workbuddy", "codebuddy", "minimax-code":
-		return "mcp__agent-hud__send_message"
+	case "codex", "claude", "deepseek", "zcode", "kimi", "qoder", "workbuddy", "codebuddy", "minimax-code":
+		return "mcp__orbit__send_message"
 	default:
 		return "send_message"
 	}

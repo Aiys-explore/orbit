@@ -193,8 +193,11 @@ func TestACPMiniMaxHooksRecordChainForMCPCaller(t *testing.T) {
 	if !found {
 		t.Fatalf("acp session missing: %+v", out)
 	}
-	if got := replyToolName("minimax-code"); got != "mcp__agent-hud__send_message" {
+	if got := replyToolName("minimax-code"); got != "mcp__orbit__send_message" {
 		t.Fatalf("minimax reply tool = %q", got)
+	}
+	if got := replyToolName("codex"); got != "mcp__orbit__send_message" {
+		t.Fatalf("codex reply tool = %q", got)
 	}
 }
 
@@ -327,7 +330,7 @@ func TestSendMessageAndBidirectionalReply(t *testing.T) {
 	if !strings.Contains(last.Text, "[Orbit · 来自 Codex · "+msgID+" · 会话 c1]") ||
 		!strings.Contains(last.Text, "请检查 X") ||
 		!strings.Contains(last.Text, "reply_to: "+msgID) ||
-		!strings.Contains(last.Text, "mcp__agent-hud__send_message") ||
+		!strings.Contains(last.Text, "mcp__orbit__send_message") ||
 		!strings.Contains(last.Text, "你的回复会回到发送方的会话") {
 		t.Fatalf("delivered text = %q", last.Text)
 	}

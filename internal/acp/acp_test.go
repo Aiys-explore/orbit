@@ -443,7 +443,7 @@ func TestManagerStartAdvertisesOrbitMCPServer(t *testing.T) {
 		t.Fatalf("mcpServers = %+v", params.McpServers)
 	}
 	server := params.McpServers[0]
-	if server.Name != "agent-hud" || server.Command != `C:\Program Files\Orbit\orbit.exe` ||
+	if server.Name != "orbit" || server.Command != `C:\Program Files\Orbit\orbit.exe` ||
 		len(server.Args) != 2 || server.Args[0] != "mcp" || server.Args[1] != "--client=minimax-code" ||
 		server.Env == nil || len(server.Env) != 0 {
 		t.Fatalf("mcp server = %+v", server)
@@ -527,7 +527,7 @@ func TestManagerResumeKeepsExistingSession(t *testing.T) {
 		t.Fatalf("decode resume params %q: %v", lines[0], err)
 	}
 	if params.SessionID != "acp-existing-1" || params.Cwd != cwd || len(params.McpServers) != 1 ||
-		params.McpServers[0].Name != "agent-hud" || params.McpServers[0].Command != `C:\Program Files\Orbit\orbit.exe` {
+		params.McpServers[0].Name != "orbit" || params.McpServers[0].Command != `C:\Program Files\Orbit\orbit.exe` {
 		t.Fatalf("resume params = %+v", params)
 	}
 	if env := params.McpServers[0].Env; len(env) != 1 || env[0].Name != "ORBIT_MCP_SESSION_ID" || env[0].Value != "acp-existing-1" {

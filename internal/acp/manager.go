@@ -200,7 +200,7 @@ func (m *Manager) mcpServerConfig(sessionID string) []any {
 			})
 		}
 		mcpServers = append(mcpServers, map[string]any{
-			"name":    "agent-hud",
+			"name":    "orbit",
 			"command": mcpExe,
 			"args":    []string{"mcp", "--client=minimax-code"},
 			"env":     env,
@@ -487,6 +487,9 @@ func (m *Manager) worker(p *process, s *acpSession) {
 				Kind:   model.TimelinePrompt,
 				Detail: model.Truncate(strings.Join(strings.Fields(item.text), " "), 80),
 			})
+			s.mu.Lock()
+			s.text = ""
+			s.mu.Unlock()
 			_, written, err := p.conn.RequestWithWriteStatus(p.ctx, "session/prompt", map[string]any{
 				"sessionId": s.id,
 				"prompt":    []map[string]any{{"type": "text", "text": item.text}},
@@ -520,6 +523,13 @@ func (m *Manager) worker(p *process, s *acpSession) {
 				}
 			}
 			m.store.MarkMessage(item.msgID, "delivered", "acp:prompt", "")
+			s.mu.Lock()
+			replyText := strings.TrimSpace(s.text)
+			s.text = ""
+			s.mu.Unlock()
+			if replyText != "" {
+				m.store.AddTurn(s.key, model.TurnRoleAssistant, replyText, "acp")
+			}
 			pending := m.store.HasPendingApproval(s.key)
 			m.store.UpdateSession(s.key, func(sess *model.Session) {
 				if pending {

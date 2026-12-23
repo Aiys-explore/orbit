@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,10 +31,23 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("ORBIT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
-	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
-	t.Setenv("ZCODE_CONFIG_DIR", filepath.Join(dir, "zcode"))
-	t.Setenv("MINIMAX_DATA_DIR", filepath.Join(dir, "minimax"))
+	// Every supported Agent starts installed (its config directory exists) so
+	// snapshot filtering does not hide sessions created by these tests.
+	for _, c := range []struct {
+		env  string
+		path string
+	}{
+		{"CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude")},
+		{"CODEX_HOME", filepath.Join(dir, "codex")},
+		{"ZCODE_CONFIG_DIR", filepath.Join(dir, "zcode")},
+		{"MINIMAX_DATA_DIR", filepath.Join(dir, "minimax")},
+		{"DSH_HOME", filepath.Join(dir, "dsh")},
+	} {
+		t.Setenv(c.env, c.path)
+		if err := os.MkdirAll(c.path, 0o755); err != nil {
+			t.Fatalf("create %s: %v", c.path, err)
+		}
+	}
 	st := store.New(filepath.Join(dir, "state.json"))
 	mgr := acp.NewManager(st)
 	srv := New(st, "test-token", `C:\fake\orbit.exe`, "test", mgr)
@@ -428,6 +442,96 @@ func TestSettingsAndACPErrors(t *testing.T) {
 	code, _ = e.do(t, http.MethodPost, "/api/acp/stop", map[string]any{})
 	if code != http.StatusOK {
 		t.Fatalf("acp stop = %d", code)
+	}
+}
+
+func findClient(rows []model.ClientInfo, agent string) (model.ClientInfo, bool) {
+	for _, c := range rows {
+		if c.Agent == agent {
+			return c, true
+		}
+	}
+	return model.ClientInfo{}, false
+}
+
+func TestSnapshotHonorsInstalledClients(t *testing.T) {
+	e := newTestEnv(t)
+	code, body := e.do(t, http.MethodPost, "/api/hooks/codex",
+		`{"hook_event_name":"UserPromptSubmit","session_id":"thread-1","prompt":"codex task"}`)
+	if code != http.StatusOK {
+		t.Fatalf("codex prompt = %d %s", code, body)
+	}
+	code, body = e.do(t, http.MethodPost, "/api/hooks/zcode",
+		`{"hook_event_name":"UserPromptSubmit","session_id":"z-1","prompt":"zcode task"}`)
+	if code != http.StatusOK {
+		t.Fatalf("zcode prompt = %d %s", code, body)
+	}
+	if snap := e.state(t); len(snap.Sessions) != 2 {
+		t.Fatalf("sessions = %+v", snap.Sessions)
+	}
+
+	// Simulate ZCode being uninstalled: its config directory disappears.
+	if err := os.RemoveAll(filepath.Join(e.dir, "zcode")); err != nil {
+		t.Fatal(err)
+	}
+	snap := e.state(t)
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Agent != "codex" {
+		t.Fatalf("sessions after uninstall = %+v", snap.Sessions)
+	}
+	zcode, ok := findClient(snap.Clients, "zcode")
+	if !ok || zcode.Installed {
+		t.Fatalf("zcode client row = %+v ok=%v", zcode, ok)
+	}
+	if _, ok := e.st.GetSession("zcode:z-1"); !ok {
+		t.Fatal("filtered session was deleted from the store")
+	}
+	_, listed := callAgentTool(t, e, "list_sessions", nil, map[string]any{})
+	rows, _ := listed["sessions"].([]any)
+	for _, row := range rows {
+		if m, ok := row.(map[string]any); ok && m["client"] == "zcode" {
+			t.Fatalf("list_sessions still includes uninstalled zcode: %+v", row)
+		}
+	}
+
+	// Reinstalling the config directory brings the stored session back.
+	if err := os.MkdirAll(filepath.Join(e.dir, "zcode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if snap = e.state(t); len(snap.Sessions) != 2 {
+		t.Fatalf("sessions after reinstall = %+v", snap.Sessions)
+	}
+}
+
+func TestHudSnapshotFiltersUninstalledAgent(t *testing.T) {
+	e := newTestEnv(t)
+	e.st.ApplyHookEvent(model.HookEvent{Agent: "codex", Name: "UserPromptSubmit", SessionID: "c1", Prompt: "codex"})
+	e.st.ApplyHookEvent(model.HookEvent{Agent: "zcode", Name: "UserPromptSubmit", SessionID: "z1", Prompt: "zcode"})
+	if err := os.RemoveAll(filepath.Join(e.dir, "zcode")); err != nil {
+		t.Fatal(err)
+	}
+	snap := e.srv.HudSnapshot()
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Agent != "codex" {
+		t.Fatalf("hud snapshot sessions = %+v", snap.Sessions)
+	}
+	if zcode, ok := findClient(snap.Clients, "zcode"); !ok || zcode.Installed {
+		t.Fatalf("hud zcode client row = %+v ok=%v", zcode, ok)
+	}
+}
+
+func TestHudClientsCacheRefreshes(t *testing.T) {
+	e := newTestEnv(t)
+	base := time.Now()
+	if c, ok := findClient(e.srv.hudClients(base), "zcode"); !ok || !c.Installed {
+		t.Fatalf("initial zcode row = %+v ok=%v", c, ok)
+	}
+	if err := os.RemoveAll(filepath.Join(e.dir, "zcode")); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := findClient(e.srv.hudClients(base.Add(time.Second)), "zcode"); !c.Installed {
+		t.Fatalf("cache refreshed before interval: %+v", c)
+	}
+	if c, _ := findClient(e.srv.hudClients(base.Add(hudClientRefreshInterval)), "zcode"); c.Installed {
+		t.Fatalf("cache did not refresh after interval: %+v", c)
 	}
 }
 

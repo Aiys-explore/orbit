@@ -1,7 +1,7 @@
 // Package agentlogo embeds the official provider marks shown for the agents
 // Orbit tracks.
 //
-// The PNGs are copied unchanged from jazzenchen/agent-hud-open at
+// The PNGs are copied unchanged from the upstream project at
 // 69b255649e0ecba19426f862c5215fd7ebe4a3c3 (see NOTICE.md).
 // Codex shares the ChatGPT mark, which the
 // upstream renderer tints #10a37f; ZCode's mark is a monochrome template that

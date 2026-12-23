@@ -45,11 +45,19 @@ func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
 		h.talkUntil = make(map[string]time.Time)
 	}
 	cue := h.tracker.ingest(snap)
-	for _, agent := range cue.agents {
-		h.talkUntil[agent] = now.Add(1700 * time.Millisecond)
-	}
+	flightAgents := make(map[string]bool, len(cue.flights)*2)
 	for _, f := range cue.flights {
+		// Cross-agent messages play the message hand-off animation on both
+		// icons, so skip the generic talking bubble that would cover it.
+		flightAgents[f.from] = true
+		flightAgents[f.to] = true
 		h.flights = append(h.flights, hudFlight{from: f.from, to: f.to, at: now})
+	}
+	for _, agent := range cue.agents {
+		if flightAgents[agent] {
+			continue
+		}
+		h.talkUntil[agent] = now.Add(1700 * time.Millisecond)
 	}
 	if len(h.flights) > 12 {
 		h.flights = h.flights[len(h.flights)-12:]
@@ -104,6 +112,11 @@ func (h *hudWindow) applyDemoPhase(phase int, now time.Time) {
 	if agent != "" {
 		h.talkUntil[agent] = now.Add(1200 * time.Millisecond)
 	}
+	// Play one cross-agent message hand-off per loop in the working phase so
+	// demo mode also shows the new animation.
+	if phase == 1 {
+		h.flights = append(h.flights, hudFlight{from: "codex", to: "minimax-code", at: now})
+	}
 }
 
 func (h *hudWindow) updateDemo(now time.Time) {
@@ -136,27 +149,10 @@ func (h *hudWindow) setDemoMode(on bool, now time.Time) {
 	h.setFlash("已退出演示模式", false, now)
 }
 
-var pokeMessages = [...]string{"在呢", "嗨", "嗯？", "收到"}
-
-func (h *hudWindow) triggerPoke(now time.Time, px, py float64) {
-	h.startReaction(now)
-	h.pokeX, h.pokeY = px, py
-	h.pokeMsg = pokeMessages[h.pokeCount%len(pokeMessages)]
-	h.pokeCount++
-	if h.talkUntil == nil {
-		h.talkUntil = make(map[string]time.Time)
-	}
-	for _, m := range h.view.marks {
-		h.talkUntil[m.Agent] = now.Add(950 * time.Millisecond)
-	}
-	h.renderDirty = true
-}
-
-// startReaction plays the capsule click wave (red outline, happy eyes, hop)
-// without replacing the status text with a click phrase.
+// startReaction plays the capsule click wave (red outline, happy eyes, hop).
+// It never replaces the capsule status text or shows a canned reply.
 func (h *hudWindow) startReaction(now time.Time) {
 	h.pokeAt = now
-	h.pokeMsg = ""
 	h.renderDirty = true
 }
 
@@ -440,7 +436,7 @@ func (h *hudWindow) sceneKey(now time.Time) string {
 	}
 	poke := ""
 	if h.pokeActive(now) {
-		poke = "1:" + h.pokeMsg
+		poke = "1"
 	}
 	open, quick := 0, 0
 	if h.open > 0.01 {
@@ -491,9 +487,6 @@ func (h *hudWindow) render(now time.Time, px, py float64) {
 		quick:        h.quickVis,
 		quickIdx:     h.quickIdx,
 		pokeStart:    h.pokeAt,
-		pokeX:        h.pokeX,
-		pokeY:        h.pokeY,
-		pokeMsg:      h.pokeMsg,
 		open:         h.open,
 		pinned:       h.pinned,
 		now:          now,

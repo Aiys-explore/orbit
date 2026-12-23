@@ -90,10 +90,30 @@ func (s *Store) EnsureSession(agent, sid, title string, acpManaged bool) string 
 	return key
 }
 
-// Snapshot returns a UI-ready copy of the state.
+// hiddenAgentSet returns the agents that are listed in clients as not
+// installed on this machine. A nil or empty clients slice disables filtering
+// so callers that only need raw store state keep seeing every session.
+func hiddenAgentSet(clients []model.ClientInfo) map[string]bool {
+	if len(clients) == 0 {
+		return nil
+	}
+	hidden := make(map[string]bool, len(clients))
+	for _, c := range clients {
+		if !c.Installed {
+			hidden[c.Agent] = true
+		}
+	}
+	return hidden
+}
+
+// Snapshot returns a UI-ready copy of the state. Sessions, pending approvals,
+// turns and timeline events of agents whose client row reports Installed=false
+// are left out so an uninstalled Agent disappears from the HUD and panel while
+// its stored history stays intact in state.json.
 func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	hidden := hiddenAgentSet(clients)
 	snap := model.Snapshot{
 		Now:      s.now().UnixMilli(),
 		Clients:  clients,
@@ -101,7 +121,7 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 		Sessions: make([]model.Session, 0, len(s.sessions)),
 	}
 	for _, sess := range s.sessions {
-		if sess == nil || sess.IsInternal() {
+		if sess == nil || sess.IsInternal() || hidden[sess.Agent] {
 			continue
 		}
 		snap.Sessions = append(snap.Sessions, *sess)
@@ -110,7 +130,7 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 		return snap.Sessions[i].UpdatedAt > snap.Sessions[j].UpdatedAt
 	})
 	for _, a := range s.approvals {
-		if a.Status == "pending" {
+		if a.Status == "pending" && !hidden[a.Agent] {
 			snap.Approvals = append(snap.Approvals, *a)
 		}
 	}
@@ -130,6 +150,9 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 		}
 		snap.AgentMessages = append(snap.AgentMessages, cloneAgentMessage(m))
 	}
+	snap.AgentReplies = s.snapshotAgentRepliesLocked()
+	snap.Turns = s.snapshotTurnsLocked(hidden)
+	snap.TurnsRev = s.turnsRev
 	if clients == nil {
 		snap.Clients = []model.ClientInfo{}
 	}
@@ -142,16 +165,16 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 	if snap.AgentMessages == nil {
 		snap.AgentMessages = []model.AgentMessage{}
 	}
-	snap.Timeline = s.snapshotTimelineLocked()
+	snap.Timeline = s.snapshotTimelineLocked(hidden)
 	return snap
 }
 
 // snapshotTimelineLocked returns timeline events for visible sessions ordered
 // oldest to newest, capped so SSE snapshots stay small.
-func (s *Store) snapshotTimelineLocked() []model.TimelineEvent {
+func (s *Store) snapshotTimelineLocked(hidden map[string]bool) []model.TimelineEvent {
 	keys := make([]string, 0, len(s.sessions))
 	for key, sess := range s.sessions {
-		if sess != nil && !sess.IsInternal() {
+		if sess != nil && !sess.IsInternal() && !hidden[sess.Agent] {
 			keys = append(keys, key)
 		}
 	}

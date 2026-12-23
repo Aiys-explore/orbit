@@ -89,7 +89,7 @@ func TestClientInstallUninstallCoversHooksAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read minimax mcp.json: %v", err)
 	}
-	if strings.Contains(string(mcpJSON), "agent-hud") || strings.Contains(string(mcpJSON), "mcpServers") || strings.TrimSpace(string(mcpJSON)) != "{}" {
+	if strings.Contains(string(mcpJSON), "orbit") || strings.Contains(string(mcpJSON), "mcpServers") || strings.TrimSpace(string(mcpJSON)) != "{}" {
 		t.Fatalf("minimax mcp.json not cleaned: %s", mcpJSON)
 	}
 	minimaxHooks, err := os.ReadFile(hooks.MiniMaxConfigPath())
@@ -103,14 +103,14 @@ func TestClientInstallUninstallCoversHooksAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read zcode config.json: %v", err)
 	}
-	if strings.Contains(string(zcodeConfig), "agent-hud") || strings.Contains(string(zcodeConfig), "orbit.exe") || strings.TrimSpace(string(zcodeConfig)) != "{}" {
+	if strings.Contains(string(zcodeConfig), "\"orbit\"") || strings.Contains(string(zcodeConfig), "orbit.exe") || strings.TrimSpace(string(zcodeConfig)) != "{}" {
 		t.Fatalf("zcode config.json not cleaned: %s", zcodeConfig)
 	}
 	codexConfig, err := os.ReadFile(hooks.CodexMCPConfigPath())
 	if err != nil {
 		t.Fatalf("read codex config.toml: %v", err)
 	}
-	if strings.Contains(string(codexConfig), "agent-hud") || strings.Contains(string(codexConfig), "orbit.exe") {
+	if strings.Contains(string(codexConfig), "orbit.exe") || strings.Contains(string(codexConfig), "[mcp_servers.orbit]") {
 		t.Fatalf("codex config.toml not cleaned: %s", codexConfig)
 	}
 }

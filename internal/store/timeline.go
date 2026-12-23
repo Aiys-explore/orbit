@@ -58,6 +58,9 @@ func (s *Store) appendHookTimelineLocked(sess *model.Session, ev model.HookEvent
 	case "SessionStart":
 		s.appendTimelineLocked(key, model.TimelineEvent{Kind: model.TimelineSessionStart, At: now})
 	case "UserPromptSubmit":
+		if model.IsRuntimeNoticePrompt(ev.Prompt) {
+			return
+		}
 		s.appendTimelineLocked(key, model.TimelineEvent{
 			Kind:   model.TimelinePrompt,
 			At:     now,
@@ -173,8 +176,11 @@ func timelineKindForHook(name string) string {
 }
 
 // loadTimeline restores persisted history and seeds one point for sessions
-// saved before the timeline existed, using their real last event.
-func (s *Store) loadTimeline(saved map[string][]*model.TimelineEvent) {
+// saved before the timeline existed, using their real last event. Legacy
+// prompt events persisted for runtime notices are dropped; the return value
+// reports whether anything was removed so the caller can persist the cleanup.
+func (s *Store) loadTimeline(saved map[string][]*model.TimelineEvent) bool {
+	changed := false
 	s.timeline = map[string][]*model.TimelineEvent{}
 	for key, list := range saved {
 		sess := s.sessions[key]
@@ -184,6 +190,10 @@ func (s *Store) loadTimeline(saved map[string][]*model.TimelineEvent) {
 		out := make([]*model.TimelineEvent, 0, len(list))
 		for _, ev := range list {
 			if ev == nil || ev.At <= 0 {
+				continue
+			}
+			if ev.Kind == model.TimelinePrompt && model.IsRuntimeNoticeFragment(ev.Detail) {
+				changed = true
 				continue
 			}
 			ev.SessionKey = key
@@ -216,4 +226,5 @@ func (s *Store) loadTimeline(saved map[string][]*model.TimelineEvent) {
 			At:         sess.LastEventAt,
 		}}
 	}
+	return changed
 }

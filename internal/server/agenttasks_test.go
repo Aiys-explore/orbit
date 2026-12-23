@@ -159,6 +159,9 @@ func TestRunTaskAsyncGetTaskAndPersistence(t *testing.T) {
 	if done["cwd"] != cwd || done["mode"] != "workspace-write" || done["model"] != "gpt-test" {
 		t.Fatalf("task metadata = %+v", done)
 	}
+	if done["prompt"] != "算一下" {
+		t.Fatalf("task prompt = %v, want 算一下", done["prompt"])
+	}
 
 	raw, err := os.ReadFile(e.srv.tasks.path)
 	if err != nil {
@@ -168,7 +171,7 @@ func TestRunTaskAsyncGetTaskAndPersistence(t *testing.T) {
 	if err := json.Unmarshal(raw, &persisted); err != nil {
 		t.Fatalf("decode tasks.json: %v", err)
 	}
-	if len(persisted.Tasks) != 1 || persisted.Tasks[0].ID != id || persisted.Tasks[0].Output != "完成：42" {
+	if len(persisted.Tasks) != 1 || persisted.Tasks[0].ID != id || persisted.Tasks[0].Output != "完成：42" || persisted.Tasks[0].Prompt != "算一下" {
 		t.Fatalf("persisted tasks = %+v", persisted.Tasks)
 	}
 	if calls.Load() != 1 {
@@ -277,6 +280,91 @@ func TestAgentTasksListAPI(t *testing.T) {
 	code, body = e.do(t, http.MethodGet, "/api/agent-tasks", nil)
 	if code != http.StatusOK || strings.Contains(string(body), "mutated") {
 		t.Fatalf("list result aliases manager state: %d %s", code, body)
+	}
+}
+
+func TestAgentTaskCreateAPI(t *testing.T) {
+	e := newTestEnv(t)
+	cwd := t.TempDir()
+
+	// The create endpoint is authenticated like every panel API.
+	resp, err := http.Post(e.ts.URL+"/api/agent-tasks", "application/json",
+		strings.NewReader(`{"agent":"codex","prompt":"hi","cwd":"`+strings.ReplaceAll(cwd, `\`, `\\`)+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no-token create status = %d, want 401", resp.StatusCode)
+	}
+
+	code, body := e.do(t, http.MethodPost, "/api/agent-tasks", map[string]any{
+		"agent": "codex", "prompt": "   ", "cwd": cwd,
+	})
+	if code != http.StatusBadRequest || !strings.Contains(string(body), "prompt 不能为空") {
+		t.Fatalf("invalid create = %d %s", code, body)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	e.srv.tasks.mu.Lock()
+	e.srv.tasks.runner = funcTaskRunner(func(ctx context.Context, req taskRequest) (taskOutcome, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return taskOutcome{}, ctx.Err()
+		}
+		exit := 0
+		return taskOutcome{Output: "异步结果", SessionID: "sess-async", ExitCode: &exit}, nil
+	})
+	e.srv.tasks.mu.Unlock()
+
+	// wait=10 must be ignored by the panel endpoint so the HTTP call returns
+	// immediately with the queued/running snapshot.
+	callStart := time.Now()
+	code, body = e.do(t, http.MethodPost, "/api/agent-tasks", map[string]any{
+		"agent": "codex", "prompt": "整理交接文档", "cwd": cwd, "mode": "read-only", "wait": 10,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	if time.Since(callStart) > 2*time.Second {
+		t.Fatalf("create waited for the task instead of returning immediately")
+	}
+	var created agentTask
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("decode create: %v (%s)", err, body)
+	}
+	if created.ID == "" || created.Prompt != "整理交接文档" || created.Agent != "codex" ||
+		(created.State != taskStateQueued && created.State != taskStateRunning) {
+		t.Fatalf("created task = %+v", created)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runner did not start for created task")
+	}
+
+	// The list includes the persisted intent so the panel can show it.
+	code, body = e.do(t, http.MethodGet, "/api/agent-tasks", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list = %d %s", code, body)
+	}
+	var listed struct {
+		Tasks []agentTask `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listed.Tasks) != 1 || listed.Tasks[0].ID != created.ID || listed.Tasks[0].Prompt != "整理交接文档" {
+		t.Fatalf("listed tasks = %+v", listed.Tasks)
+	}
+
+	close(release)
+	done, ok := e.srv.tasks.Wait(context.Background(), created.ID, 3*time.Second)
+	if !ok || done.State != taskStateSucceeded || done.Output != "异步结果" || done.Prompt != "整理交接文档" {
+		t.Fatalf("finished task = %+v ok=%v", done, ok)
 	}
 }
 

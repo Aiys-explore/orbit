@@ -1,13 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
-  <defs>
-    <linearGradient id="orbit-logo" gradientUnits="userSpaceOnUse" x1="8" y1="32" x2="56" y2="32">
-      <stop offset="0" stop-color="#06b6d4"/>
-      <stop offset="0.38" stop-color="#3b82f6"/>
-      <stop offset="0.68" stop-color="#3b82f6"/>
-      <stop offset="1" stop-color="#3b82f6"/>
-    </linearGradient>
-  </defs>
-  <path d="M54.64 30.82 A26 14 -24 1 1 48.02 15.96" fill="none" stroke="url(#orbit-logo)" stroke-width="3.8" stroke-linecap="round"/>
-  <path d="M18 32 L22.8 32 L26 37.4 L29.8 24.6 L34.2 40 L38.2 24 L41.8 32 L46 32" fill="none" stroke="url(#orbit-logo)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="55.75" cy="21.42" r="4.8" fill="url(#orbit-logo)"/>
+  <path d="M21.5 7.5 H42.5 C51.9 7.5 59 14.6 59 24 V30.5 C59 39.9 51.9 47 42.5 47 H27 L14.5 56.8 Q12.5 58.2 12.5 55.8 V43.7 C8.1 40.4 5 35.6 5 30.5 V24 C5 14.6 12.1 7.5 21.5 7.5 Z" fill="#3aa5f2" stroke="#16294a" stroke-width="4" stroke-linejoin="round" paint-order="stroke"/>
+  <rect x="22.4" y="22.2" width="5.8" height="10.6" rx="2.9" fill="#16294a"/>
+  <rect x="35.4" y="22.2" width="5.8" height="10.6" rx="2.9" fill="#16294a"/>
+  <circle cx="56.2" cy="10.6" r="4.6" fill="#ffd35c" stroke="#16294a" stroke-width="3.2" paint-order="stroke"/>
 </svg>

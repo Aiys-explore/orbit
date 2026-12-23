@@ -95,6 +95,12 @@ func TestDemoViewsCycleAllStates(t *testing.T) {
 	if got := demoViewForPhase(99, now); got.sum.Total != 0 || len(got.marks) != len(AgentOrder) {
 		t.Fatalf("out-of-range phase should wrap to idle: %+v", got)
 	}
+	for phase := 0; phase < demoPhaseCount; phase++ {
+		v := demoViewForPhase(phase, now)
+		if got := len(workingSessions(v.sessions)); got != v.sum.Working {
+			t.Fatalf("phase %d: working list = %d, summary Working = %d", phase, got, v.sum.Working)
+		}
+	}
 }
 
 func TestSetDemoModeAndCycle(t *testing.T) {
@@ -122,6 +128,12 @@ func TestSetDemoModeAndCycle(t *testing.T) {
 	h.updateDemo(now.Add(demoPhaseEvery))
 	if h.demoPhase != 1 || h.view.sum.Working != len(AgentOrder) {
 		t.Fatalf("phase 1: %d %+v", h.demoPhase, h.view.sum)
+	}
+	if len(h.flights) != 1 || h.flights[0].from != "codex" || h.flights[0].to != "minimax-code" {
+		t.Fatalf("demo working phase should play one cross-agent hand-off: %+v", h.flights)
+	}
+	if got := len(workingSessions(h.view.sessions)); got != h.view.sum.Working {
+		t.Fatalf("demo working list = %d, summary = %d", got, h.view.sum.Working)
 	}
 	h.updateDemo(now.Add(2 * demoPhaseEvery))
 	if h.demoPhase != 2 || len(h.view.approvals) != 2 {
@@ -176,38 +188,28 @@ func TestDemoModeHitsDoNotTouchRealState(t *testing.T) {
 	}
 }
 
-func TestClickPokeInteraction(t *testing.T) {
+func TestClickReactionLifecycle(t *testing.T) {
 	now := time.Unix(100, 0)
 	h := &hudWindow{view: sampleView(), talkUntil: make(map[string]time.Time)}
-	h.triggerPoke(now, 120, 30)
-	if h.pokeAt != now || h.pokeX != 120 || h.pokeY != 30 || h.pokeMsg == "" || h.pokeCount != 1 {
-		t.Fatalf("poke state = %+v", h)
+	h.startReaction(now)
+	if !h.pokeAt.Equal(now) || !h.pokeActive(now) {
+		t.Fatalf("reaction state = pokeAt %v active=%v", h.pokeAt, h.pokeActive(now))
 	}
-	for _, m := range h.view.marks {
-		if !h.talkUntil[m.Agent].After(now) {
-			t.Fatalf("mark %s should talk after poke", m.Agent)
-		}
+	if len(h.talkUntil) != 0 {
+		t.Fatalf("click reaction must not make icons talk: %v", h.talkUntil)
 	}
-	firstMsg := h.pokeMsg
-	h.triggerPoke(now.Add(time.Second), 140, 32)
-	if h.pokeCount != 2 || h.pokeMsg == firstMsg {
-		t.Fatalf("poke message should cycle: %q -> %q", firstMsg, h.pokeMsg)
+	if h.pokeActive(now.Add(time.Duration(pokeDurSecs*float64(time.Second)) + time.Millisecond)) {
+		t.Fatal("poke should be inactive after pokeDurSecs")
 	}
 
 	lay := &hudLayout{capsule: rectF{x: 10, y: 20, w: 120, h: 40}, scale: 1}
-	sc := scene{lay: lay, pokeStart: now, pokeX: 60, pokeY: 40, pokeMsg: "在呢", now: now.Add(275 * time.Millisecond)}
+	sc := scene{lay: lay, pokeStart: now, now: now.Add(275 * time.Millisecond)}
 	if el := sc.pokeElapsed(); el < 0.27 || el > 0.28 {
 		t.Fatalf("pokeElapsed = %v", el)
-	}
-	if msg, a := sc.pokeMessage(); msg != "在呢" || a <= 0 {
-		t.Fatalf("pokeMessage = %q %.2f", msg, a)
 	}
 	sc.now = now.Add(2 * time.Second)
 	if sc.pokeElapsed() >= 0 {
 		t.Fatal("poke should be inactive after 1.3s")
-	}
-	if msg, a := sc.pokeMessage(); msg != "" || a != 0 {
-		t.Fatalf("expired poke message = %q %.2f", msg, a)
 	}
 }
 
@@ -257,9 +259,6 @@ func TestRenderPokeAndDemoPhases(t *testing.T) {
 	poked := newCanvas(CanvasW, CanvasH)
 	sc2 := sc
 	sc2.pokeStart = now.Add(-275 * time.Millisecond)
-	sc2.pokeX = lay.capsule.x + lay.capsule.w/2
-	sc2.pokeY = lay.capsule.y + lay.capsule.h/2
-	sc2.pokeMsg = "在呢"
 	sc2.talking = map[string]bool{"codex": true}
 	drawScene(poked, te, &sc2)
 	diff := 0
@@ -304,8 +303,6 @@ func TestRenderPokeAndDemoPhases(t *testing.T) {
 	after := newCanvas(CanvasW, CanvasH)
 	sc3 := sc
 	sc3.pokeStart = sc2.pokeStart
-	sc3.pokeX, sc3.pokeY = sc2.pokeX, sc2.pokeY
-	sc3.pokeMsg = "在呢"
 	sc3.now = future
 	drawScene(after, te, &sc3)
 	plain := newCanvas(CanvasW, CanvasH)

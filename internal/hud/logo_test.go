@@ -106,14 +106,14 @@ func pixelsEqual(a, b *canvas) bool {
 func TestBrandMarkPaintAndThemes(t *testing.T) {
 	dark := paletteFor(ThemeDark)
 	mark := newCanvas(64, 64)
-	drawOrbitMark(mark, 0, 0, 64, dark.logoStops)
+	drawOrbitMark(mark, 0, 0, 64, dark.logoPalette)
 	for _, pt := range [][2]int{{0, 0}, {63, 0}, {0, 63}, {63, 63}} {
 		if mark.pix[pt[1]*64+pt[0]] != 0 {
 			t.Fatalf("corner %v must stay transparent: mark has no background tile", pt)
 		}
 	}
 	if countOpaque(mark) < 250 {
-		t.Fatalf("brand mark painted %d pixels, want a visible ring and pulse", countOpaque(mark))
+		t.Fatalf("brand mark painted %d pixels, want a visible bubble mascot", countOpaque(mark))
 	}
 	if r, g, b, ok := canvasDominantColor(mark); !ok || r+g+b < 150 {
 		t.Fatalf("brand mark dominant color = (%.0f, %.0f, %.0f) ok=%v", r, g, b, ok)
@@ -127,21 +127,34 @@ func TestBrandMarkPaintAndThemes(t *testing.T) {
 		if countOpaque(c) < 250 {
 			t.Fatalf("%s: drawLogo painted %d pixels", key, countOpaque(c))
 		}
-		// The old red overlay dot sat at (0.84, 0.16) of the logo box; the
-		// shared mark itself has no artwork there.
-		if c.pix[10*64+53] != 0 {
-			t.Fatalf("%s: logo still paints a separate accent dot at %#x", key, c.pix[10*64+53])
+		// The body below the eyes stays the theme's brand blue.
+		body := c.pix[40*64+32]
+		ba := float64(body>>24) / 255
+		if ba < 0.9 {
+			t.Fatalf("%s: body pixel alpha = %.2f, want opaque", key, ba)
 		}
-		// The shared mark's satellite at (55.75, 21.42) stays blue, never red.
-		sat := c.pix[21*64+55]
-		a := float64(sat>>24) / 255
-		if a < 0.9 {
-			t.Fatalf("%s: satellite pixel alpha = %.2f, want opaque", key, a)
+		br := float64((body>>16)&0xff) / ba
+		bb := float64(body&0xff) / ba
+		if bb <= br+40 {
+			t.Fatalf("%s: body color r=%.0f b=%.0f, want blue", key, br, bb)
 		}
-		r := float64((sat>>16)&0xff) / a
-		b := float64(sat&0xff) / a
-		if b <= r+40 {
-			t.Fatalf("%s: satellite color r=%.0f b=%.0f, want blue", key, r, b)
+		// The left capsule eye is dark ink on the blue body.
+		eye := c.pix[27*64+25]
+		ea := float64(eye>>24) / 255
+		if ea < 0.9 || float64((eye>>16)&0xff)/ea > 90 {
+			t.Fatalf("%s: eye pixel = %#x, want dark ink", key, eye)
+		}
+		// The new-message dot at (56.2, 10.6) is yellow in every theme.
+		dot := c.pix[10*64+56]
+		da := float64(dot>>24) / 255
+		if da < 0.9 {
+			t.Fatalf("%s: dot pixel alpha = %.2f, want opaque", key, da)
+		}
+		dr := float64((dot>>16)&0xff) / da
+		dg := float64((dot>>8)&0xff) / da
+		db := float64(dot&0xff) / da
+		if dr < 200 || dg < 160 || db > 150 {
+			t.Fatalf("%s: dot color (%.0f, %.0f, %.0f), want yellow", key, dr, dg, db)
 		}
 		themePixels[key] = c
 	}

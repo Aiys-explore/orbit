@@ -23,10 +23,10 @@ type logoRaster struct {
 }
 
 // drawOrbitMark rasterizes the brand mark into a canvas box. The shared
-// signed-distance geometry keeps the HUD mark identical to the exported PNG,
-// ICO and SVG while the gradient comes from the active HUD theme.
-func drawOrbitMark(c *canvas, x, y, size float64, stops []gradStop) {
-	if size <= 1 || len(stops) == 0 {
+// geometry keeps the HUD mark identical to the exported PNG, ICO and SVG
+// while the body, ink and dot colors come from the active HUD theme.
+func drawOrbitMark(c *canvas, x, y, size float64, pal brand.MarkPalette) {
+	if size <= 1 {
 		return
 	}
 	scale := size / brand.MarkGrid
@@ -35,12 +35,11 @@ func drawOrbitMark(c *canvas, x, y, size float64, stops []gradStop) {
 		v := (float64(py) + 0.5 - y) / scale
 		for px := x0; px < x1; px++ {
 			u := (float64(px) + 0.5 - x) / scale
-			cov := clamp01(0.5 - brand.MarkSDF(u, v)*scale)
-			if cov <= 0 {
+			s := brand.MarkSample(u, v, scale, pal)
+			if s.A == 0 {
 				continue
 			}
-			col, _ := sampleStops(stops, clamp01((u-8)/48))
-			c.blendAt(px, py, col, cov)
+			c.blendAt(px, py, color{float64(s.R), float64(s.G), float64(s.B)}, float64(s.A)/255)
 		}
 	}
 }

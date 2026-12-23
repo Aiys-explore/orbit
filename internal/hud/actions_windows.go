@@ -100,24 +100,26 @@ func (h *hudWindow) onLButtonUp() {
 // toggleQuick opens or closes the click quick-actions panel.
 // activateCapsuleHit runs the action attached to a capsule hot zone. The
 // zones never overlap: Logo opens the program panel, each Agent icon jumps
-// to that Agent, and the trailing status area toggles the quick actions.
+// to that Agent, and the trailing status area toggles the quick overview,
+// which lists the working sessions behind "N 工作中" and the pending
+// approvals.
 func (h *hudWindow) activateCapsuleHit(hit hitArea, px, py float64, now time.Time) {
 	switch hit.kind {
 	case capHitLogo:
 		h.openProgramPanel(now)
 	case capHitAgent:
 		if hit.id == "" {
-			h.toggleQuickFromCapsule(px, py, now)
+			h.toggleQuickFromCapsule(now)
 			return
 		}
 		h.jumpToAgent(hit.id, now)
 	case capHitRest:
-		h.toggleQuickFromCapsule(px, py, now)
+		h.toggleQuickFromCapsule(now)
 	}
 }
 
-func (h *hudWindow) toggleQuickFromCapsule(px, py float64, now time.Time) {
-	h.triggerPoke(now, px, py)
+func (h *hudWindow) toggleQuickFromCapsule(now time.Time) {
+	h.startReaction(now)
 	h.toggleQuick(now)
 }
 
@@ -299,6 +301,8 @@ func (h *hudWindow) activateHit(hit hitArea, now time.Time) {
 			h.setFlash("已拒绝", false, now)
 		}
 	case "session":
+		h.jumpToSession(hit.sessionKey, now)
+	case "q-work":
 		h.jumpToSession(hit.sessionKey, now)
 	case "q-open":
 		if h.demoMode {

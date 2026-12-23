@@ -184,6 +184,30 @@ func TestSummarizeAndLabels(t *testing.T) {
 	}
 }
 
+func TestWorkingSessionsMatchSummary(t *testing.T) {
+	sessions := []model.Session{
+		{Key: "a", Agent: "codex", Status: model.StatusWorking, UpdatedAt: 100},
+		{Key: "b", Agent: "claude", Status: model.StatusDone, UpdatedAt: 900},
+		{Key: "c", Agent: "zcode", Status: model.StatusWorking, LastEventAt: 300},
+		{Key: "d", Agent: "codex", Status: model.StatusWaitingApproval, UpdatedAt: 500},
+		{Key: "e", Agent: "deepseek", Status: model.StatusWorking, UpdatedAt: 300, LastEventAt: 300},
+	}
+	got := workingSessions(sessions)
+	if len(got) != 3 || len(got) != Summarize(model.Snapshot{Sessions: sessions}).Working {
+		t.Fatalf("working sessions = %+v, summary Working = %d", got, Summarize(model.Snapshot{Sessions: sessions}).Working)
+	}
+	// Most recent activity first; exact ties keep the input order.
+	want := []string{"c", "e", "a"}
+	for i, k := range want {
+		if got[i].Key != k {
+			t.Fatalf("working order[%d] = %s, want %s", i, got[i].Key, k)
+		}
+	}
+	if len(workingSessions(nil)) != 0 {
+		t.Fatal("no sessions should yield no working rows")
+	}
+}
+
 func TestApprovalDecisions(t *testing.T) {
 	if _, _, ok := ApprovalDecisions(model.Approval{Resolvable: false}); ok {
 		t.Fatal("non-resolvable approval must not report ok")

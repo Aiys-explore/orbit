@@ -41,6 +41,7 @@ const (
 	quickGap         = 6.0
 	quickHitID       = "cur"
 	quickActionCount = 3
+	maxQuickWorks    = 4
 )
 
 type rectF struct {
@@ -81,12 +82,30 @@ type panelSpec struct {
 	hasBody           bool
 }
 
+// quickWorkRows caps how many working sessions the quick panel lists.
+func quickWorkRows(works int) int {
+	if works < 0 {
+		return 0
+	}
+	if works > maxQuickWorks {
+		return maxQuickWorks
+	}
+	return works
+}
+
 // quickHeight returns the click quick-action panel height for the current
-// number of pending approvals.
-func quickHeight(approvals int) float64 {
+// number of pending approvals and working sessions.
+func quickHeight(approvals, works int) float64 {
 	h := quickPad + quickHeaderH
 	if approvals > 0 {
 		h += quickCardHeadH + rowApprovalH + quickGap
+	}
+	if works > 0 {
+		h += quickCardHeadH + float64(quickWorkRows(works))*quickRowH
+		if works > maxQuickWorks {
+			h += extraLineH
+		}
+		h += quickGap
 	}
 	h += quickActionCount*quickRowH + quickGap + quickFooterH + quickPad
 	return h
@@ -199,9 +218,9 @@ func scaledFontPx(base int, scale float64) int {
 	return px
 }
 
-// minStatusFontPx is the smallest pixel size used for the capsule status text
-// and click phrases. The capsule shrinks with the dock scale, but its text
-// never drops below this size so it stays legible at 70%.
+// minStatusFontPx is the smallest pixel size used for the capsule status text.
+// The capsule shrinks with the dock scale, but its text never drops below
+// this size so it stays legible at 70%.
 const minStatusFontPx = 14
 
 // statusFontPx returns the pixel size of the capsule status text.
@@ -298,11 +317,6 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	}
 	if lay.horizontal {
 		statusW := float64(te.measure(capsuleTrailingText(view.sum), statusFontPx(s), 400))
-		// Reserve room for the longest click phrase so a poke message never
-		// outgrows the capsule when no approval/working summary is shown.
-		if pw := float64(te.measure(pokeMessages[0], statusFontPx(s), 400)); pw > statusW {
-			statusW = pw
-		}
 		botsW := float64(slots)*botSlot*s - 2*s
 		pad := capsulePad * s
 		lay.capsuleSize = rectF{
@@ -361,7 +375,7 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	lay.panel = rectF{x: clampRange(px, 4, CanvasW-pw-4), y: py, w: pw, h: ph}
 
 	lay.quickW = quickWidth
-	lay.quickH = quickHeight(len(view.approvals))
+	lay.quickH = quickHeight(len(view.approvals), len(workingSessions(view.sessions)))
 	qw, qh := lay.quickW, lay.quickH
 	var qx, qy float64
 	switch dock.Edge {
@@ -408,6 +422,22 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 			hitArea{kind: "q-deny", id: quickHitID, x: denyX, y: by, w: btnW, h: btnH},
 		)
 		qyCursor = cardY + rowApprovalH + quickGap
+	}
+	works := workingSessions(view.sessions)
+	if len(works) > 0 {
+		qyCursor += quickCardHeadH
+		for i := 0; i < quickWorkRows(len(works)); i++ {
+			s := works[i]
+			lay.quickHits = append(lay.quickHits, hitArea{
+				kind: "q-work", id: s.Key, sessionKey: s.Key,
+				x: qRowX, y: qyCursor, w: qRowW, h: quickRowH,
+			})
+			qyCursor += quickRowH
+		}
+		if len(works) > maxQuickWorks {
+			qyCursor += extraLineH
+		}
+		qyCursor += quickGap
 	}
 	for _, kind := range []string{"q-open", "q-copy", "q-theme"} {
 		lay.quickHits = append(lay.quickHits, hitArea{

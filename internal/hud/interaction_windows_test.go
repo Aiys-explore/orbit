@@ -132,8 +132,8 @@ func TestCapsuleZoneActions(t *testing.T) {
 	if opened != 1 || !h.suppress || h.quickOn || h.open != 0 || !h.pokeAt.Equal(now) {
 		t.Fatalf("logo action: opened=%d suppress=%v quickOn=%v open=%v poke=%v", opened, h.suppress, h.quickOn, h.open, h.pokeAt)
 	}
-	if h.pokeMsg != "" || h.flashBad {
-		t.Fatalf("logo action should not show a phrase or error: msg=%q flash=%q bad=%v", h.pokeMsg, h.flash, h.flashBad)
+	if h.flashBad {
+		t.Fatalf("logo action should not show an error: flash=%q bad=%v", h.flash, h.flashBad)
 	}
 
 	// Agent icon opens that Agent's preferred conversation and lets it talk.
@@ -179,23 +179,30 @@ func TestCapsuleZoneActions(t *testing.T) {
 		t.Fatalf("missing session fallback focused=%v suppress=%v", focused, h.suppress)
 	}
 
-	// The empty generic icon zone behaves like the trailing rest zone.
+	// The empty generic icon zone behaves like the trailing rest zone: it
+	// starts the click reaction and toggles the quick overview without any
+	// canned reply or talking bubbles.
 	h = newHud()
 	h.activateCapsuleHit(hitArea{kind: capHitAgent, id: ""}, 10, 10, now)
-	if !h.quickOn || h.pokeMsg == "" || h.pokeAt.IsZero() {
-		t.Fatalf("generic icon zone should toggle quick actions: quick=%v msg=%q", h.quickOn, h.pokeMsg)
+	if !h.quickOn || !h.pokeAt.Equal(now) {
+		t.Fatalf("generic icon zone should toggle quick actions: quick=%v poke=%v", h.quickOn, h.pokeAt)
+	}
+	if len(h.talkUntil) != 0 {
+		t.Fatalf("status click should not make icons talk: %v", h.talkUntil)
 	}
 
-	// Rest zone toggles the quick panel and cycles the poke phrase.
+	// Rest zone toggles the quick overview with only the click wave.
 	h = newHud()
 	h.activateCapsuleHit(hitArea{kind: capHitRest, id: "rest"}, 300, 20, now)
-	if !h.quickOn || h.pokeMsg == "" || !h.pokeAt.Equal(now) {
-		t.Fatalf("rest click = quick:%v msg:%q poke:%v", h.quickOn, h.pokeMsg, h.pokeAt)
+	if !h.quickOn || !h.pokeAt.Equal(now) {
+		t.Fatalf("rest click = quick:%v poke:%v", h.quickOn, h.pokeAt)
 	}
-	firstMsg := h.pokeMsg
 	h.activateCapsuleHit(hitArea{kind: capHitRest, id: "rest"}, 300, 20, now.Add(time.Second))
-	if h.quickOn || h.pokeMsg == firstMsg {
-		t.Fatalf("second rest click should close quick and cycle phrase: quick=%v msg=%q", h.quickOn, h.pokeMsg)
+	if h.quickOn {
+		t.Fatal("second rest click should close the quick overview")
+	}
+	if len(h.talkUntil) != 0 {
+		t.Fatalf("rest click should keep icons quiet: %v", h.talkUntil)
 	}
 
 	// Demo mode never calls real jump/open callbacks.
@@ -291,8 +298,8 @@ func TestApplySnapshotDetectsAgentMessagesAndFlights(t *testing.T) {
 	if len(h.flights) != 1 || h.flights[0].from != "codex" || h.flights[0].to != "zcode" {
 		t.Fatalf("flights after new root = %+v", h.flights)
 	}
-	if !h.talkUntil["codex"].After(at) || !h.talkUntil["zcode"].After(at) {
-		t.Fatalf("both agents should talk after a cross-agent message: %v", h.talkUntil)
+	if len(h.talkUntil) != 0 {
+		t.Fatalf("cross-agent message should play the hand-off instead of talking bubbles: %v", h.talkUntil)
 	}
 	mid := h.activeFlights(at.Add(flightDur / 2))
 	if len(mid) != 1 || math.Abs(mid[0].p-0.5) > 0.02 {
@@ -350,6 +357,53 @@ func TestCapsuleFlightRendering(t *testing.T) {
 		t.Fatalf("cross-agent flight should add visible pixels, diff = %d", diff)
 	}
 
+	// Pull-out, flight and delivery stages all paint and animate: every
+	// sampled frame differs from the resting capsule and from the frame
+	// before it.
+	frames := []float64{0.05, 0.18, 0.4, 0.6, 0.78, 0.9}
+	var prev *canvas
+	for _, p := range frames {
+		scf.flights = []sceneFlight{{from: "codex", to: "zcode", p: p}}
+		frame := newCanvas(CanvasW, CanvasH)
+		drawScene(frame, te, &scf)
+		d := 0
+		for i := range base.pix {
+			if base.pix[i] != frame.pix[i] {
+				d++
+			}
+		}
+		if d < 20 {
+			t.Fatalf("flight stage p=%.2f should paint visible pixels, diff = %d", p, d)
+		}
+		if prev != nil && pixelsEqual(prev, frame) {
+			t.Fatalf("flight frame p=%.2f should differ from the previous frame", p)
+		}
+		prev = frame
+	}
+
+	// Every dock edge and scale renders the flight inside the canvas.
+	for _, edge := range []string{"top", "bottom", "left", "right"} {
+		for _, scale := range []float64{MinScale, 1, MaxScale} {
+			l := computeLayout(te, view, Dock{Edge: edge, Offset: 0.5, Scale: scale, Theme: ThemeDark}, work)
+			plain := scene{view: view, lay: &l, theme: ThemeDark, now: now, start: start}
+			fly := plain
+			fly.flights = []sceneFlight{{from: "codex", to: "zcode", p: 0.5}}
+			c0 := newCanvas(CanvasW, CanvasH)
+			c1 := newCanvas(CanvasW, CanvasH)
+			drawScene(c0, te, &plain)
+			drawScene(c1, te, &fly)
+			d := 0
+			for i := range c0.pix {
+				if c0.pix[i] != c1.pix[i] {
+					d++
+				}
+			}
+			if d < 20 {
+				t.Fatalf("%s@%.2f: flight should paint visible pixels, diff = %d", edge, scale, d)
+			}
+		}
+	}
+
 	// Self-flights and flights for agents missing from the capsule draw nothing.
 	scSame := sc
 	scSame.flights = []sceneFlight{{from: "codex", to: "codex", p: 0.5}, {from: "ghost", to: "zcode", p: 0.5}}
@@ -357,6 +411,32 @@ func TestCapsuleFlightRendering(t *testing.T) {
 	drawScene(same, te, &scSame)
 	if !pixelsEqual(base, same) {
 		t.Fatal("self or missing-agent flights must not paint")
+	}
+}
+
+func TestBotMessageHandoffReactionsAnimate(t *testing.T) {
+	render := func(anim botAnim) *canvas {
+		c := newCanvas(140, 140)
+		drawBot(c, "codex", model.StatusIdle, 70, 70, 64, 1.0, anim)
+		return c
+	}
+	idle := render(botAnim{})
+	sendA := render(botAnim{sendOn: true, sendP: 0.06})
+	sendB := render(botAnim{sendOn: true, sendP: 0.13})
+	if pixelsEqual(idle, sendA) || pixelsEqual(sendA, sendB) {
+		t.Fatal("sender tug should animate during the pull-out stage")
+	}
+	if off := render(botAnim{sendOn: true, sendP: 0.6}); !pixelsEqual(idle, off) {
+		t.Fatal("sender reaction must stay inactive outside the pull-out stage")
+	}
+
+	recvA := render(botAnim{recvOn: true, recvP: 0.84})
+	recvB := render(botAnim{recvOn: true, recvP: 0.97})
+	if pixelsEqual(idle, recvA) || pixelsEqual(recvA, recvB) {
+		t.Fatal("receiver landing hop and ring should animate during delivery")
+	}
+	if off := render(botAnim{recvOn: true, recvP: 0.4}); !pixelsEqual(idle, off) {
+		t.Fatal("receiver reaction must stay inactive before delivery")
 	}
 }
 

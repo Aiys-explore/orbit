@@ -18,88 +18,18 @@ import (
 	"orbit/internal/brand"
 )
 
-type markStop struct {
-	pos     float64
-	r, g, b float64
-}
-
-func hexStop(pos float64, hex string) markStop {
-	var v uint32
-	_, _ = fmt.Sscanf(strings.TrimPrefix(hex, "#"), "%06x", &v)
-	return markStop{pos, float64((v >> 16) & 0xff), float64((v >> 8) & 0xff), float64(v & 0xff)}
-}
-
-var (
-	universalStops = []markStop{
-		hexStop(0.00, "#06b6d4"),
-		hexStop(0.38, "#3b82f6"),
-		hexStop(0.68, "#3b82f6"),
-		hexStop(1.00, "#3b82f6"),
-	}
-	darkStops = []markStop{
-		hexStop(0.00, "#22d3ee"),
-		hexStop(0.38, "#3b82f6"),
-		hexStop(0.68, "#3b82f6"),
-		hexStop(1.00, "#3b82f6"),
-	}
-	lightStops = []markStop{
-		hexStop(0.00, "#0891b2"),
-		hexStop(0.38, "#2563eb"),
-		hexStop(0.68, "#2563eb"),
-		hexStop(1.00, "#2563eb"),
-	}
-	warmStops = []markStop{
-		hexStop(0.00, "#0f766e"),
-		hexStop(0.38, "#1b78b5"),
-		hexStop(0.68, "#1b78b5"),
-		hexStop(1.00, "#1b78b5"),
-	}
-)
-
-func clamp01(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
-
-func sampleMark(stops []markStop, t float64) (r, g, b float64) {
-	if t <= stops[0].pos {
-		return stops[0].r, stops[0].g, stops[0].b
-	}
-	for i := 1; i < len(stops); i++ {
-		if t <= stops[i].pos {
-			a, c := stops[i-1], stops[i]
-			f := (t - a.pos) / (c.pos - a.pos)
-			return a.r + (c.r-a.r)*f, a.g + (c.g-a.g)*f, a.b + (c.b-a.b)*f
-		}
-	}
-	last := stops[len(stops)-1]
-	return last.r, last.g, last.b
-}
-
-func renderMark(size int, stops []markStop) *image.NRGBA {
+func renderMark(size int, pal brand.MarkPalette) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	pxScale := float64(size) / brand.MarkGrid
 	for py := 0; py < size; py++ {
 		v := (float64(py) + 0.5) / pxScale
 		for px := 0; px < size; px++ {
 			u := (float64(px) + 0.5) / pxScale
-			cov := clamp01(0.5 - brand.MarkSDF(u, v)*pxScale)
-			if cov <= 0 {
+			c := brand.MarkSample(u, v, pxScale, pal)
+			if c.A == 0 {
 				continue
 			}
-			t := clamp01((u - 8) / 48)
-			r, g, b := sampleMark(stops, t)
-			img.SetNRGBA(px, py, color.NRGBA{
-				R: uint8(math.Round(r)),
-				G: uint8(math.Round(g)),
-				B: uint8(math.Round(b)),
-				A: uint8(math.Round(cov * 255)),
-			})
+			img.SetNRGBA(px, py, c)
 		}
 	}
 	return img
@@ -113,14 +43,14 @@ func encodePNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func encodeICO(sizes []int, stops []markStop) ([]byte, error) {
+func encodeICO(sizes []int, pal brand.MarkPalette) ([]byte, error) {
 	type frame struct {
 		size int
 		data []byte
 	}
 	frames := make([]frame, 0, len(sizes))
 	for _, size := range sizes {
-		data, err := encodePNG(renderMark(size, stops))
+		data, err := encodePNG(renderMark(size, pal))
 		if err != nil {
 			return nil, err
 		}
@@ -159,35 +89,30 @@ func num(v float64) string {
 	return s
 }
 
-func svgMark(stops []markStop) string {
-	arc := brand.MarkRingArc()
-	start, end := arc[0], arc[len(arc)-1]
-	dotX, dotY, dotR := brand.MarkSatellite()
+func hexRGB(c brand.MarkRGB) string {
+	return fmt.Sprintf("#%02x%02x%02x", int(math.Round(c.R)), int(math.Round(c.G)), int(math.Round(c.B)))
+}
+
+func svgMark(pal brand.MarkPalette) string {
+	ink := hexRGB(pal.Ink)
 	var b strings.Builder
 	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">` + "\n")
-	b.WriteString("  <defs>\n")
-	b.WriteString(`    <linearGradient id="orbit-logo" gradientUnits="userSpaceOnUse" x1="8" y1="32" x2="56" y2="32">` + "\n")
-	for _, s := range stops {
-		fmt.Fprintf(&b, "      <stop offset=\"%s\" stop-color=\"#%02x%02x%02x\"/>\n",
-			num(s.pos), int(math.Round(s.r)), int(math.Round(s.g)), int(math.Round(s.b)))
+	fmt.Fprintf(&b, "  <path d=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%s\" stroke-linejoin=\"round\" paint-order=\"stroke\"/>\n",
+		brand.MarkBodyPath, hexRGB(pal.Body), ink, num(brand.MarkBodyStrokeW))
+	for _, e := range brand.MarkEyes {
+		fmt.Fprintf(&b, "  <rect x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" rx=\"%s\" fill=\"%s\"/>\n",
+			num(e.X), num(e.Y), num(e.W), num(e.H), num(e.RX), ink)
 	}
-	b.WriteString("    </linearGradient>\n  </defs>\n")
-	fmt.Fprintf(&b, "  <path d=\"M%s %s A%s %s -24 1 1 %s %s\" fill=\"none\" stroke=\"url(#orbit-logo)\" stroke-width=\"%s\" stroke-linecap=\"round\"/>\n",
-		num(start.X), num(start.Y), num(brand.MarkRingRX), num(brand.MarkRingRY), num(end.X), num(end.Y), num(brand.MarkRingW))
-	pts := brand.MarkPulse
-	fmt.Fprintf(&b, "  <path d=\"M%s %s", num(pts[0].X), num(pts[0].Y))
-	for _, p := range pts[1:] {
-		fmt.Fprintf(&b, " L%s %s", num(p.X), num(p.Y))
-	}
-	fmt.Fprintf(&b, "\" fill=\"none\" stroke=\"url(#orbit-logo)\" stroke-width=\"%s\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n", num(brand.MarkPulseW))
-	fmt.Fprintf(&b, "  <circle cx=\"%s\" cy=\"%s\" r=\"%s\" fill=\"url(#orbit-logo)\"/>\n", num(dotX), num(dotY), num(dotR))
+	fmt.Fprintf(&b, "  <circle cx=\"%s\" cy=\"%s\" r=\"%s\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%s\" paint-order=\"stroke\"/>\n",
+		num(brand.MarkDotCX), num(brand.MarkDotCY), num(brand.MarkDotR), hexRGB(pal.Dot), ink, num(brand.MarkDotStrokeW))
 	b.WriteString("</svg>\n")
 	return b.String()
 }
 
 func parseBG(hex string) color.NRGBA {
-	std := hexStop(0, hex)
-	return color.NRGBA{uint8(std.r), uint8(std.g), uint8(std.b), 255}
+	var v uint32
+	_, _ = fmt.Sscanf(strings.TrimPrefix(hex, "#"), "%06x", &v)
+	return color.NRGBA{R: uint8((v >> 16) & 0xff), G: uint8((v >> 8) & 0xff), B: uint8(v & 0xff), A: 255}
 }
 
 func composite(dst *image.NRGBA, img *image.NRGBA, x0, y0 int) {
@@ -208,12 +133,12 @@ func composite(dst *image.NRGBA, img *image.NRGBA, x0, y0 int) {
 
 func renderPreview() *image.NRGBA {
 	rows := []struct {
-		bg    string
-		stops []markStop
+		bg  string
+		pal brand.MarkPalette
 	}{
-		{"#0b1020", darkStops},
-		{"#f2f6fd", lightStops},
-		{"#f4efe6", warmStops},
+		{"#0b1020", brand.DefaultMarkPalette},
+		{"#f2f6fd", brand.DefaultMarkPalette},
+		{"#f4efe6", brand.DefaultMarkPalette},
 	}
 	sizes := []int{16, 24, 32, 48, 64, 96}
 	const rowH = 120
@@ -228,7 +153,7 @@ func renderPreview() *image.NRGBA {
 		}
 		x := 18
 		for _, size := range sizes {
-			img := renderMark(size, row.stops)
+			img := renderMark(size, row.pal)
 			composite(sheet, img, x, ri*rowH+(rowH-size)/2)
 			x += size + 18
 		}
@@ -250,7 +175,8 @@ func main() {
 	previewOut := flag.String("preview", "", "optional preview sheet PNG output")
 	flag.Parse()
 
-	logoPNG, err := encodePNG(renderMark(512, universalStops))
+	pal := brand.DefaultMarkPalette
+	logoPNG, err := encodePNG(renderMark(512, pal))
 	if err != nil {
 		fail(err)
 	}
@@ -261,11 +187,11 @@ func main() {
 		if err := writeFile(filepath.Join(*docsDir, "orbit-icon.png"), logoPNG); err != nil {
 			fail(err)
 		}
-		if err := writeFile(filepath.Join(*docsDir, "orbit-icon.svg"), []byte(svgMark(universalStops))); err != nil {
+		if err := writeFile(filepath.Join(*docsDir, "orbit-icon.svg"), []byte(svgMark(pal))); err != nil {
 			fail(err)
 		}
 	}
-	ico, err := encodeICO([]int{16, 24, 32, 48, 64, 128, 256}, universalStops)
+	ico, err := encodeICO([]int{16, 24, 32, 48, 64, 128, 256}, pal)
 	if err != nil {
 		fail(err)
 	}

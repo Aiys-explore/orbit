@@ -65,6 +65,25 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		y = cardY + rowApprovalH + quickGap
 	}
 
+	works := workingSessions(sc.view.sessions)
+	if len(works) > 0 {
+		headCY := y + quickCardHeadH/2
+		te.drawLine(c, fmt.Sprintf("工作中 %d", len(works)), int(math.Round(rowX+2)),
+			int(math.Round(headCY)), 12, 400, th.cyanText, 1, 0)
+		y += quickCardHeadH
+		n := quickWorkRows(len(works))
+		for i := 0; i < n; i++ {
+			drawQuickWorkRow(c, te, sc, works[i], rowX, y, rowW, th)
+			y += quickRowH
+		}
+		if len(works) > maxQuickWorks {
+			te.drawLine(c, fmt.Sprintf("还有 %d 个工作中会话", len(works)-maxQuickWorks),
+				int(math.Round(rowX+10)), int(math.Round(y+extraLineH/2)), 12, 400, th.muted, 1, 0)
+			y += extraLineH
+		}
+		y += quickGap
+	}
+
 	latest := latestReplyText(sc.view.sessions)
 	copyHint := "无最近回复"
 	if latest != "" {
@@ -88,9 +107,38 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		}
 		te.drawLine(c, sc.flash, int(math.Round(rowX+2)), int(math.Round(fy)), 13, 400, fl, 1, int(rowW-4))
 	} else {
-		te.drawLine(c, "点状态区收起 · 悬停胶囊看详情", int(math.Round(rowX+2)), int(math.Round(fy)),
+		hint := "点状态区收起 · 悬停胶囊看详情"
+		if len(workingSessions(sc.view.sessions)) > 0 {
+			hint = "点工作会话跳转 · 点状态区收起"
+		}
+		te.drawLine(c, hint, int(math.Round(rowX+2)), int(math.Round(fy)),
 			12, 400, th.dim, 1, int(rowW-4))
 	}
+}
+
+// drawQuickWorkRow paints one working-session shortcut: agent mascot, the
+// app title (never prompt text) and a chevron. Clicking it jumps straight to
+// that conversation.
+func drawQuickWorkRow(c *canvas, te *textEngine, sc *scene, s model.Session, x, y, w float64, th *hudPalette) {
+	key := "q-work:" + s.Key
+	hovered := sc.hoverKey == key
+	pressed := sc.pressKey == key
+	if hovered || pressed {
+		a := th.rowHoverAlpha
+		if pressed {
+			a *= 1.5
+		}
+		c.fillRoundRect(x, y+2, w, quickRowH-4, 13, th.rowHover, a)
+	}
+	cy := y + quickRowH/2
+	drawBot(c, s.Agent, s.Status, x+20, cy, 24, sc.elapsed(), botAnim{})
+	title := AgentName(s.Agent) + " · " + sessionTitle(s)
+	maxW := int(w - 40 - 24)
+	if maxW < 40 {
+		maxW = 40
+	}
+	te.drawLine(c, title, int(math.Round(x+40)), int(math.Round(cy)), 13, 400, th.text, 1, maxW)
+	te.drawRight(c, "›", x+w-12, int(math.Round(cy)), 14, 400, th.muted, 1)
 }
 
 func drawQuickPager(c *canvas, te *textEngine, sc *scene, rightX, y, centerY float64, th *hudPalette) {

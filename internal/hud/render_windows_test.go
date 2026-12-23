@@ -522,9 +522,6 @@ func TestCapsuleStatusWidthUsesMinFontAtMinScale(t *testing.T) {
 	s := MinScale
 	slots := len(view.marks)
 	statusW := float64(te.measure(capsuleTrailingText(view.sum), minStatusFontPx, 400))
-	if pokeW := float64(te.measure(pokeMessages[0], minStatusFontPx, 400)); pokeW > statusW {
-		statusW = pokeW
-	}
 	botsW := float64(slots)*botSlot*s - 2*s
 	pad := capsulePad * s
 	want := pad + capsuleLogo*s + 8*s + botsW + 10*s + 7*s + 5*s + statusW + pad
@@ -535,16 +532,15 @@ func TestCapsuleStatusWidthUsesMinFontAtMinScale(t *testing.T) {
 	if statusW <= smallW {
 		t.Fatalf("status width at %dpx (%.0f) should exceed 9px width (%.0f)", minStatusFontPx, statusW, smallW)
 	}
-	// With no approval/working summary the capsule still reserves room for
-	// the placeholder and the longest click phrase, so nothing overflows.
+	// With no approval/working summary the capsule only reserves room for the
+	// placeholder ellipsis: there is no click phrase to fit any more.
 	emptyView := view
 	emptyView.sum = Summary{Total: 3, Done: 3}
 	emptyLay := computeLayout(te, emptyView, dock, Rect{X: 0, Y: 0, W: 1920, H: 1080})
 	emptyStatus := float64(te.measure("⋯", minStatusFontPx, 400))
-	emptyPoke := float64(te.measure(pokeMessages[0], minStatusFontPx, 400))
-	wantEmpty := pad + capsuleLogo*s + 8*s + botsW + 10*s + 7*s + 5*s + emptyPoke + pad
+	wantEmpty := pad + capsuleLogo*s + 8*s + botsW + 10*s + 7*s + 5*s + emptyStatus + pad
 	if diff := emptyLay.capsuleSize.w - wantEmpty; diff > 0.01 || diff < -0.01 {
-		t.Fatalf("empty capsule width = %.2f, want %.2f (placeholder %.0f, poke reserve %.0f)", emptyLay.capsuleSize.w, wantEmpty, emptyStatus, emptyPoke)
+		t.Fatalf("empty capsule width = %.2f, want %.2f (placeholder %.0f)", emptyLay.capsuleSize.w, wantEmpty, emptyStatus)
 	}
 }
 
@@ -623,7 +619,7 @@ func TestSceneKeyTracksVisualState(t *testing.T) {
 	}
 
 	pokeNow := now.Add(5 * time.Second) // after the flash has expired
-	h.triggerPoke(pokeNow, 10, 10)
+	h.startReaction(pokeNow)
 	duringPoke := h.sceneKey(pokeNow.Add(500 * time.Millisecond))
 	if duringPoke == base {
 		t.Fatal("active poke should change sceneKey")

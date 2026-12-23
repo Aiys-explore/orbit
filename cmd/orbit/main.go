@@ -358,9 +358,7 @@ func serve(args []string) int {
 		}()
 		hudOpts := hud.Options{
 			Snapshot: func() model.Snapshot {
-				snap := st.Snapshot(nil, model.ACPStatus{})
-				handler.ApplyCachedTitles(snap.Sessions)
-				return snap
+				return handler.HudSnapshot()
 			},
 			Resolve: func(id, decision string) error {
 				_, err := st.ResolveApproval(id, decision, "")

@@ -84,8 +84,8 @@ func TestClaudeInstallUninstallPreservesOtherSettings(t *testing.T) {
 			},
 			"PostToolUse": []any{
 				map[string]any{"matcher": "Write", "hooks": []any{
-					map[string]any{"type": "command", "command": `C:\Program Files\Agent HUD\agent-hud.exe --client=claude`},
-					map[string]any{"type": "command", "command": `C:\Program Files\Agent HUD Go\agent-hud-go.exe`, "args": []any{"hook", "--agent", "claude"}},
+					map[string]any{"type": "command", "command": `C:\Program Files\OtherTool\other-hook.exe --client=claude`},
+					map[string]any{"type": "command", "command": `C:\Program Files\OtherTool\other-hook-cli.exe`, "args": []any{"hook", "--agent", "claude"}},
 				}},
 			},
 		},
@@ -146,7 +146,7 @@ func TestClaudeInstallUninstallPreservesOtherSettings(t *testing.T) {
 		t.Fatal("Stop key should be removed when only ours was present")
 	}
 	if findHandler(t, hooks["PostToolUse"], "claude") != nil {
-		t.Fatal("old Agent HUD handler should be preserved untouched")
+		t.Fatal("foreign handler should be preserved untouched")
 	}
 	if Status("claude", exe).HooksInstalled {
 		t.Fatal("still reports installed after uninstall")
@@ -169,7 +169,7 @@ func TestCodexInstallUninstall(t *testing.T) {
 	if err := writeJSONObject(path, existing); err != nil {
 		t.Fatal(err)
 	}
-	exe := `C:\Program Files\Agent's HUD\orbit.exe`
+	exe := `C:\Program Files\Orbit's App\orbit.exe`
 	if _, err := Install("codex", exe); err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestCodexInstallUninstall(t *testing.T) {
 
 func TestStatusDetectsStaleHookExecutable(t *testing.T) {
 	isolateAgentConfigs(t)
-	oldExe := `C:\Users\me\AgentHUD-Go\orbit.exe`
+	oldExe := `C:\Users\me\OrbitBackup\orbit.exe`
 	newExe := `C:\Users\me\Orbit\orbit.exe`
 	cases := []struct {
 		agent string
@@ -410,14 +410,14 @@ func TestMiniMaxInstallUninstall(t *testing.T) {
 }
 
 func TestIsOursMatchesOnlyOurHandlers(t *testing.T) {
-	oursArgs := map[string]any{"type": "command", "command": "/bin/x", "args": []any{"hook", "--agent", "zcode"}}
+	oursArgs := map[string]any{"type": "command", "command": `C:\Apps\Orbit\orbit.exe`, "args": []any{"hook", "--agent", "zcode"}}
 	if !isOurs(oursArgs, "zcode") {
 		t.Fatal("args handler should match")
 	}
 	if isOurs(oursArgs, "codex") {
 		t.Fatal("args handler should not match a different agent")
 	}
-	oursCmd := map[string]any{"type": "command", "command": `"C:\bin\renamed.exe" hook --agent codex`}
+	oursCmd := map[string]any{"type": "command", "command": `"C:\Apps\Orbit\orbit.exe" hook --agent codex`}
 	if !isOurs(oursCmd, "codex") {
 		t.Fatal("command handler should match")
 	}
@@ -425,31 +425,34 @@ func TestIsOursMatchesOnlyOurHandlers(t *testing.T) {
 	if isOurs(other, "codex") {
 		t.Fatal("foreign handler matched")
 	}
-	oldHUD := map[string]any{"type": "command", "command": `C:\Program Files\Agent HUD\agent-hud.exe hook --agent codex`}
-	if isOurs(oldHUD, "codex") {
-		t.Fatal("old Agent HUD handler should not be treated as ours")
+	noExe := map[string]any{"type": "command", "command": "/bin/x", "args": []any{"hook", "--agent", "zcode"}}
+	if isOurs(noExe, "zcode") {
+		t.Fatal("handler without orbit.exe should not be treated as ours")
 	}
-	oldGo := map[string]any{"type": "command", "command": `C:\Program Files\Agent HUD Go\agent-hud-go.exe`, "args": []any{"hook", "--agent", "claude"}}
-	if isOurs(oldGo, "claude") {
-		t.Fatal("old Agent HUD Go handler should not be treated as ours")
+	foreignCmd := map[string]any{"type": "command", "command": `C:\Program Files\OtherTool\other-hud.exe hook --agent codex`}
+	if isOurs(foreignCmd, "codex") {
+		t.Fatal("foreign command handler should not be treated as ours")
 	}
-	oldGoShell := map[string]any{"type": "command", "command": `'C:\Users\me\AgentHUD-Go\agent-hud-go.exe' hook --agent codex`}
-	if isOurs(oldGoShell, "codex") {
-		t.Fatal("single-quoted old Agent HUD Go handler should not be treated as ours")
+	foreignArgs := map[string]any{"type": "command", "command": `C:\Program Files\OtherTool\other-hud-go.exe`, "args": []any{"hook", "--agent", "claude"}}
+	if isOurs(foreignArgs, "claude") {
+		t.Fatal("foreign args handler should not be treated as ours")
 	}
-	oldHUDShell := map[string]any{"type": "command", "command": `'C:\Program Files\Agent HUD\agent-hud.exe' --permission-hook codex`}
-	if isOurs(oldHUDShell, "codex") {
-		t.Fatal("single-quoted old Agent HUD handler should not be treated as ours")
+	foreignShell := map[string]any{"type": "command", "command": `'C:\Users\me\LegacyTools\other-hud.exe' hook --agent codex`}
+	if isOurs(foreignShell, "codex") {
+		t.Fatal("single-quoted foreign handler should not be treated as ours")
 	}
-	// The checkout/install directory may still be called AgentHUD-Go; only the
-	// executable name matters, not the containing folder.
-	nested := map[string]any{"type": "command", "command": `C:\Users\me\AgentHUD-Go\orbit.exe`, "args": []any{"hook", "--agent", "claude"}}
+	foreignQuoted := map[string]any{"type": "command", "command": `'C:\Program Files\OtherTool\other-hud.exe' --permission-hook codex`}
+	if isOurs(foreignQuoted, "codex") {
+		t.Fatal("single-quoted foreign perm handler should not be treated as ours")
+	}
+	// The containing folder may have any name; only the executable name matters.
+	nested := map[string]any{"type": "command", "command": `C:\Users\me\LegacyTools\orbit.exe`, "args": []any{"hook", "--agent", "claude"}}
 	if !isOurs(nested, "claude") {
-		t.Fatal("orbit.exe under an AgentHUD-Go folder should be treated as ours")
+		t.Fatal("orbit.exe under another folder should be treated as ours")
 	}
-	shell := map[string]any{"type": "command", "command": `"C:/Users/me/AgentHUD-Go/orbit.exe" hook --agent deepseek`, "name": "Orbit"}
+	shell := map[string]any{"type": "command", "command": `"C:/Users/me/LegacyTools/orbit.exe" hook --agent deepseek`, "name": "Orbit"}
 	if !isOurs(shell, "deepseek") {
-		t.Fatal("shell-form orbit handler under an AgentHUD-Go folder should be treated as ours")
+		t.Fatal("shell-form orbit handler under another folder should be treated as ours")
 	}
 }
 

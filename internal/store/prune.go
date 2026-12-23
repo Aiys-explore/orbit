@@ -40,9 +40,14 @@ func (s *Store) PruneInactiveSessions(nowMs, maxAgeMs int64) int {
 		}
 		delete(s.sessions, key)
 		delete(s.timeline, key)
+		delete(s.turns, key)
 		removed++
 	}
-	if removed > 0 {
+	turnChanged := s.pruneTurnsLocked(nowMs)
+	if turnChanged {
+		s.turnsRev++
+	}
+	if removed > 0 || turnChanged {
 		s.changedLocked()
 	}
 	return removed

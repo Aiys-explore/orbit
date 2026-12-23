@@ -1,5 +1,5 @@
 // Package mcpconfig writes Orbit's cross-agent MCP server entry into the
-// client configs that used to point at the old Agent HUD executable.
+// client configs that may still point at a legacy executable.
 package mcpconfig
 
 import (
@@ -16,9 +16,9 @@ import (
 	"orbit/internal/model"
 )
 
-// ServerName is the MCP server key used by the old Agent HUD configs. Keeping
-// the key preserves tool names such as mcp__agent-hud__send_message.
-const ServerName = "agent-hud"
+// ServerName is the MCP server key Orbit writes into client configs. It also
+// determines the tool names clients expose, such as mcp__orbit__send_message.
+const ServerName = "orbit"
 
 // Supported reports whether Orbit knows where to write an MCP entry for agent.
 func Supported(agent string) bool {
@@ -66,7 +66,7 @@ func Status(agent, exe string) (bool, string) {
 			return false, path
 		}
 		lines := splitLines(string(data))
-		start, end := findCodexSection(lines)
+		start, end := findCodexSection(lines, ServerName)
 		if start < 0 {
 			return false, path
 		}
@@ -147,7 +147,7 @@ func hasMCPArgs(args []string, agent string) bool {
 
 // ---- Codex config.toml ----
 
-var codexHeaderRe = regexp.MustCompile(`(?i)^\s*\[\s*mcp_servers\s*\.\s*(?:agent-hud|"agent-hud"|'agent-hud')\s*\]\s*(?:#.*)?$`)
+var codexHeaderRe = regexp.MustCompile(`(?i)^\s*\[\s*mcp_servers\s*\.\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*\]\s*(?:#.*)?$`)
 var codexKeyRe = regexp.MustCompile(`^\s*(command|args)\s*=`)
 
 func splitLines(content string) []string {
@@ -173,11 +173,30 @@ func lineSep(content string) string {
 	return "\n"
 }
 
-// findCodexSection locates [mcp_servers.agent-hud] and returns [start, end).
-func findCodexSection(lines []string) (int, int) {
+// codexHeaderKey returns the server key of a [mcp_servers.<key>] header line.
+func codexHeaderKey(line string) (string, bool) {
+	m := codexHeaderRe.FindStringSubmatch(line)
+	if m == nil {
+		return "", false
+	}
+	for _, g := range m[1:] {
+		if g != "" {
+			return g, true
+		}
+	}
+	return "", false
+}
+
+// findCodexSection locates a [mcp_servers.<key>] section matching key
+// (case-insensitive) and returns [start, end). An empty key matches any.
+func findCodexSection(lines []string, key string) (int, int) {
 	start := -1
 	for i, line := range lines {
-		if codexHeaderRe.MatchString(line) {
+		k, ok := codexHeaderKey(line)
+		if !ok {
+			continue
+		}
+		if key == "" || strings.EqualFold(k, key) {
 			start = i
 			break
 		}
@@ -194,6 +213,39 @@ func findCodexSection(lines []string) (int, int) {
 		}
 	}
 	return start, end
+}
+
+func codexSectionEnd(lines []string, start int) int {
+	for i := start + 1; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(t, "[") {
+			return i
+		}
+	}
+	return len(lines)
+}
+
+// codexOrbitSection finds an existing mcp_servers section whose command and
+// args launch Orbit for codex. When skipKey is non-empty, sections with that
+// key are ignored.
+func codexOrbitSection(lines []string, exe, skipKey string) (int, int) {
+	for i := 0; i < len(lines); i++ {
+		key, ok := codexHeaderKey(lines[i])
+		if !ok {
+			continue
+		}
+		end := codexSectionEnd(lines, i)
+		if skipKey != "" && strings.EqualFold(key, skipKey) {
+			i = end - 1
+			continue
+		}
+		cmd, args := parseCodexSection(lines[i:end])
+		if isOrbitCommand(cmd, exe) && hasMCPArgs(args, "codex") {
+			return i, end
+		}
+		i = end - 1
+	}
+	return -1, -1
 }
 
 func parseCodexSection(section []string) (string, []string) {
@@ -326,7 +378,11 @@ func installCodex(exe string) (string, error) {
 	content := string(raw)
 	sep := lineSep(content)
 	lines := splitLines(content)
-	start, end := findCodexSection(lines)
+	start, end := findCodexSection(lines, ServerName)
+	if start < 0 {
+		// Migrate an existing Orbit entry that was stored under another key.
+		start, end = codexOrbitSection(lines, exe, "")
+	}
 	if start < 0 {
 		for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 			lines = lines[:len(lines)-1]
@@ -336,7 +392,6 @@ func installCodex(exe string) (string, error) {
 		}
 		lines = append(lines, codexSectionLines(exe)...)
 	} else {
-		header := lines[start]
 		hasFollowingSection := end < len(lines)
 		hadTrailingBlank := end > start+1 && strings.TrimSpace(lines[end-1]) == ""
 		kept := make([]string, 0, end-start)
@@ -354,7 +409,7 @@ func installCodex(exe string) (string, error) {
 		for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
 			kept = kept[:len(kept)-1]
 		}
-		section := []string{header, "command = " + tomlString(exe), `args = ["mcp", "--client=codex"]`}
+		section := []string{"[mcp_servers." + ServerName + "]", "command = " + tomlString(exe), `args = ["mcp", "--client=codex"]`}
 		section = append(section, kept...)
 		if hasFollowingSection && hadTrailingBlank {
 			section = append(section, "")
@@ -365,10 +420,33 @@ func installCodex(exe string) (string, error) {
 		newLines = append(newLines, lines[end:]...)
 		lines = newLines
 	}
+	// Drop any duplicate Orbit entry stored under another key; entries that
+	// launch other executables are left untouched.
+	for {
+		ls, le := codexOrbitSection(lines, exe, ServerName)
+		if ls < 0 {
+			break
+		}
+		lines = removeCodexSpan(lines, ls, le)
+	}
 	if err := writeFileAtomic(path, []byte(joinLines(lines, sep))); err != nil {
 		return path, err
 	}
 	return path, nil
+}
+
+func removeCodexSpan(lines []string, start, end int) []string {
+	newLines := append([]string{}, lines[:start]...)
+	newLines = append(newLines, lines[end:]...)
+	// Collapse a duplicated blank line left at the join point and trim
+	// trailing blank lines when the section was at the end of the file.
+	if start > 0 && start < len(newLines) && strings.TrimSpace(newLines[start-1]) == "" && strings.TrimSpace(newLines[start]) == "" {
+		newLines = append(newLines[:start-1], newLines[start:]...)
+	}
+	for len(newLines) > 0 && strings.TrimSpace(newLines[len(newLines)-1]) == "" {
+		newLines = newLines[:len(newLines)-1]
+	}
+	return newLines
 }
 
 func uninstallCodex(exe string) (string, bool, error) {
@@ -383,25 +461,19 @@ func uninstallCodex(exe string) (string, bool, error) {
 	content := string(raw)
 	sep := lineSep(content)
 	lines := splitLines(content)
-	start, end := findCodexSection(lines)
-	if start < 0 {
+	removed := false
+	for {
+		start, end := codexOrbitSection(lines, exe, "")
+		if start < 0 {
+			break
+		}
+		lines = removeCodexSpan(lines, start, end)
+		removed = true
+	}
+	if !removed {
 		return path, false, nil
 	}
-	cmd, args := parseCodexSection(lines[start:end])
-	if !isOrbitCommand(cmd, exe) || !hasMCPArgs(args, "codex") {
-		return path, false, nil
-	}
-	newLines := append([]string{}, lines[:start]...)
-	newLines = append(newLines, lines[end:]...)
-	// Collapse a duplicated blank line left at the join point and trim
-	// trailing blank lines when our section was at the end of the file.
-	if start > 0 && start < len(newLines) && strings.TrimSpace(newLines[start-1]) == "" && strings.TrimSpace(newLines[start]) == "" {
-		newLines = append(newLines[:start-1], newLines[start:]...)
-	}
-	for len(newLines) > 0 && strings.TrimSpace(newLines[len(newLines)-1]) == "" {
-		newLines = newLines[:len(newLines)-1]
-	}
-	if err := writeFileAtomic(path, []byte(joinLines(newLines, sep))); err != nil {
+	if err := writeFileAtomic(path, []byte(joinLines(lines, sep))); err != nil {
 		return path, false, err
 	}
 	return path, true, nil
@@ -498,6 +570,69 @@ func writeJSONMap(path string, root map[string]any) error {
 	return writeFileAtomic(path, data)
 }
 
+// adoptEntry returns servers[ServerName], taking over an existing Orbit entry
+// stored under another key in place when the current key is absent. Entries
+// that launch other executables are left untouched. Install is an explicit
+// request to manage Orbit's entry, so duplicate Orbit keys are removed.
+func adoptEntry(servers map[string]any, exe, agent string) map[string]any {
+	entry, _ := servers[ServerName].(map[string]any)
+	if entry == nil {
+		for key, raw := range servers {
+			m, ok := raw.(map[string]any)
+			if !ok || m == nil {
+				continue
+			}
+			cmd, _ := m["command"].(string)
+			args := toStringSlice(m["args"])
+			if isOrbitCommand(cmd, exe) && hasMCPArgs(args, agent) {
+				entry = m
+				servers[ServerName] = m
+				delete(servers, key)
+				break
+			}
+		}
+		if entry == nil {
+			entry = map[string]any{}
+			servers[ServerName] = entry
+		}
+	}
+	for key, raw := range servers {
+		if key == ServerName {
+			continue
+		}
+		m, ok := raw.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		cmd, _ := m["command"].(string)
+		args := toStringSlice(m["args"])
+		if isOrbitCommand(cmd, exe) && hasMCPArgs(args, agent) {
+			delete(servers, key)
+		}
+	}
+	return entry
+}
+
+// removeOrbitJSONEntries deletes every entry that launches Orbit for agent.
+// Entries that launch other executables are preserved.
+func removeOrbitJSONEntries(servers map[string]any, exe, agent string) bool {
+	removed := false
+	for key, raw := range servers {
+		entry, ok := raw.(map[string]any)
+		if !ok || entry == nil {
+			continue
+		}
+		cmd, _ := entry["command"].(string)
+		args := toStringSlice(entry["args"])
+		if !isOrbitCommand(cmd, exe) || !hasMCPArgs(args, agent) {
+			continue
+		}
+		delete(servers, key)
+		removed = true
+	}
+	return removed
+}
+
 func installZCode(exe string) (string, error) {
 	path := hooks.ZCodeConfigPath()
 	root, err := readJSONMap(path)
@@ -505,11 +640,7 @@ func installZCode(exe string) (string, error) {
 		return path, err
 	}
 	servers := zcodeServers(root, true)
-	entry := zcodeEntry(root)
-	if entry == nil {
-		entry = map[string]any{}
-		servers[ServerName] = entry
-	}
+	entry := adoptEntry(servers, exe, "zcode")
 	entry["type"] = "stdio"
 	entry["command"] = exe
 	args := make([]any, 0, 2)
@@ -529,17 +660,13 @@ func uninstallZCode(exe string) (string, bool, error) {
 	if err != nil {
 		return path, false, err
 	}
-	entry := zcodeEntry(root)
-	if entry == nil {
-		return path, false, nil
-	}
-	cmd, _ := entry["command"].(string)
-	args := toStringSlice(entry["args"])
-	if !isOrbitCommand(cmd, exe) || !hasMCPArgs(args, "zcode") {
-		return path, false, nil
-	}
 	servers := zcodeServers(root, false)
-	delete(servers, ServerName)
+	if servers == nil {
+		return path, false, nil
+	}
+	if !removeOrbitJSONEntries(servers, exe, "zcode") {
+		return path, false, nil
+	}
 	if len(servers) == 0 {
 		if mcp, ok := root["mcp"].(map[string]any); ok {
 			delete(mcp, "servers")
@@ -589,11 +716,7 @@ func installMiniMax(exe string) (string, error) {
 		return path, err
 	}
 	servers := minimaxServers(root, true)
-	entry := minimaxEntry(root)
-	if entry == nil {
-		entry = map[string]any{}
-		servers[ServerName] = entry
-	}
+	entry := adoptEntry(servers, exe, "minimax-code")
 	entry["type"] = "stdio"
 	entry["enabled"] = true
 	entry["configured"] = true
@@ -617,17 +740,13 @@ func uninstallMiniMax(exe string) (string, bool, error) {
 	if err != nil {
 		return path, false, err
 	}
-	entry := minimaxEntry(root)
-	if entry == nil {
-		return path, false, nil
-	}
-	cmd, _ := entry["command"].(string)
-	args := toStringSlice(entry["args"])
-	if !isOrbitCommand(cmd, exe) || !hasMCPArgs(args, "minimax-code") {
-		return path, false, nil
-	}
 	servers := minimaxServers(root, false)
-	delete(servers, ServerName)
+	if servers == nil {
+		return path, false, nil
+	}
+	if !removeOrbitJSONEntries(servers, exe, "minimax-code") {
+		return path, false, nil
+	}
 	if len(servers) == 0 {
 		delete(root, "mcpServers")
 	}

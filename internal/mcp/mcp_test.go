@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,10 +26,21 @@ func newMCPTestEnv(t *testing.T) *mcpTestEnv {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("ORBIT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
-	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
-	t.Setenv("ZCODE_CONFIG_DIR", filepath.Join(dir, "zcode"))
-	t.Setenv("MINIMAX_DATA_DIR", filepath.Join(dir, "minimax"))
+	for _, c := range []struct {
+		env  string
+		path string
+	}{
+		{"CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude")},
+		{"CODEX_HOME", filepath.Join(dir, "codex")},
+		{"ZCODE_CONFIG_DIR", filepath.Join(dir, "zcode")},
+		{"MINIMAX_DATA_DIR", filepath.Join(dir, "minimax")},
+		{"DSH_HOME", filepath.Join(dir, "dsh")},
+	} {
+		t.Setenv(c.env, c.path)
+		if err := os.MkdirAll(c.path, 0o755); err != nil {
+			t.Fatalf("create %s: %v", c.path, err)
+		}
+	}
 	st := store.New(filepath.Join(dir, "state.json"))
 	mgr := acp.NewManager(st)
 	srv := server.New(st, "tok", `C:\fake\orbit.exe`, "test", mgr)

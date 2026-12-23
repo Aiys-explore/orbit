@@ -205,6 +205,65 @@ func TestOpenSessionMethodSharedByHUDAndHTTP(t *testing.T) {
 	}
 }
 
+func TestOpenSessionByIDForUntrackedTaskSession(t *testing.T) {
+	e := newTestEnv(t)
+	const id = "01a2964c-58ae-7f31-a673-4636f7749233"
+	var opened string
+	e.srv.OpenURL = func(u string) error { opened = u; return nil }
+	e.srv.FocusApp = func(string) openapp.FocusResult {
+		t.Fatal("FocusApp should not be called when the Codex deep link works")
+		return openapp.FocusResult{}
+	}
+	code, raw := e.do(t, http.MethodPost, "/api/sessions/open", map[string]string{
+		"agent": "codex", "sessionId": id,
+	})
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode open response %q: %v", raw, err)
+	}
+	if code != http.StatusOK || out["ok"] != true || out["action"] != "deep-link" {
+		t.Fatalf("open untracked codex = %d %+v", code, out)
+	}
+	if opened != "codex://threads/"+id {
+		t.Fatalf("opened URL = %q", opened)
+	}
+
+	// Non-deep-link agents foreground their window even without a tracked session.
+	var focused []string
+	e.srv.OpenURL = func(string) error {
+		t.Fatal("OpenURL should not be called for zcode")
+		return nil
+	}
+	e.srv.FocusApp = func(agent string) openapp.FocusResult {
+		focused = append(focused, agent)
+		return openapp.FocusResult{OK: true}
+	}
+	code, raw = e.do(t, http.MethodPost, "/api/sessions/open", map[string]string{
+		"agent": "zcode", "sessionId": "sess_task_1",
+	})
+	out = nil
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode open response %q: %v", raw, err)
+	}
+	if code != http.StatusOK || out["ok"] != true || out["action"] != "foreground" {
+		t.Fatalf("open untracked zcode = %d %+v", code, out)
+	}
+	if len(focused) != 1 || focused[0] != "zcode" {
+		t.Fatalf("focused = %v", focused)
+	}
+
+	// A key-only request for a missing tracked session stays 404.
+	code, _ = e.do(t, http.MethodPost, "/api/sessions/open", map[string]string{"key": "codex:missing"})
+	if code != http.StatusNotFound {
+		t.Fatalf("missing tracked key = %d, want 404", code)
+	}
+	// Agent/sessionId pairs still need both fields.
+	code, _ = e.do(t, http.MethodPost, "/api/sessions/open", map[string]string{"agent": "codex"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("missing sessionId = %d, want 400", code)
+	}
+}
+
 func TestIsUUID(t *testing.T) {
 	cases := map[string]bool{
 		"01a281d1-f349-73c1-ba2d-ffd009f95bb8": true,

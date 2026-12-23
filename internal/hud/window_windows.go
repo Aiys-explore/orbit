@@ -218,11 +218,7 @@ type hudWindow struct {
 	demoStart time.Time
 	demoPhase int
 
-	pokeAt    time.Time
-	pokeX     float64
-	pokeY     float64
-	pokeMsg   string
-	pokeCount int
+	pokeAt time.Time
 
 	mouseX, mouseY int32
 	hoveredInside  bool
