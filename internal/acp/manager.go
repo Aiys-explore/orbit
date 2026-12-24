@@ -169,7 +169,7 @@ func (m *Manager) ensureProcessLocked(cwd string, configured []string) (*process
 		initParams := map[string]any{
 			"protocolVersion":    protocolVersion,
 			"clientCapabilities": map[string]any{},
-			"clientInfo":         map[string]any{"name": "orbit", "version": "0.1.2"},
+			"clientInfo":         map[string]any{"name": "orbit", "version": "0.1.3"},
 		}
 		_, initErr := p.conn.Request(initCtx, "initialize", initParams)
 		cancel()

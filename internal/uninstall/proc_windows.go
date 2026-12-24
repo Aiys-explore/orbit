@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -208,15 +209,35 @@ func encodeUTF16LE(s string) []byte {
 }
 
 // scheduleSelfDeleteImpl starts a hidden PowerShell helper that waits for this
-// process to exit, deletes the executables (retrying briefly while they are
-// still locked) and removes their folder when it became empty. PowerShell is
-// used with -EncodedCommand so paths with non-ASCII characters are preserved.
+// process to exit, deletes the executables (retrying briefly while any handle
+// is still being released) and removes their folders when they became empty.
+// PowerShell is used with -EncodedCommand so paths with non-ASCII characters
+// are preserved.
 func scheduleSelfDeleteImpl(files []string) error {
+	return scheduleSelfDeleteForOwner(files, os.Getpid())
+}
+
+// scheduleSelfDeleteForOwner is scheduleSelfDeleteImpl with an explicit owner
+// PID. Waiting for the owner process to exit (instead of retrying for a fixed
+// short window) matters because the interactive uninstaller keeps its own
+// executable locked while the result message box is open, and the user may
+// read that box for arbitrarily long before clicking OK. ownerPID <= 0 skips
+// the wait (used by unit tests that remove unlocked temporary files).
+func scheduleSelfDeleteForOwner(files []string, ownerPID int) error {
 	if len(files) == 0 {
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString("Start-Sleep -Milliseconds 1500\r\n")
+	if ownerPID > 0 {
+		b.WriteString("$ownerPid = ")
+		b.WriteString(strconv.Itoa(ownerPID))
+		b.WriteString("\r\n")
+		b.WriteString("$deadline = (Get-Date).AddHours(24)\r\n")
+		b.WriteString("while ((Get-Date) -lt $deadline) {\r\n")
+		b.WriteString("  if (-not (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)) { break }\r\n")
+		b.WriteString("  Start-Sleep -Milliseconds 300\r\n")
+		b.WriteString("}\r\n")
+	}
 	b.WriteString("$files = @(")
 	for i, f := range files {
 		if i > 0 {
@@ -225,13 +246,14 @@ func scheduleSelfDeleteImpl(files []string) error {
 		b.WriteString("'" + strings.ReplaceAll(f, "'", "''") + "'")
 	}
 	b.WriteString(")\r\n")
-	b.WriteString("for ($i = 0; $i -lt 20; $i++) {\r\n")
+	b.WriteString("for ($i = 0; $i -lt 40; $i++) {\r\n")
 	b.WriteString("  foreach ($f in $files) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }\r\n")
 	b.WriteString("  $left = $false\r\n")
 	b.WriteString("  foreach ($f in $files) { if (Test-Path -LiteralPath $f) { $left = $true } }\r\n")
 	b.WriteString("  if (-not $left) { break }\r\n")
-	b.WriteString("  Start-Sleep -Milliseconds 500\r\n")
+	b.WriteString("  Start-Sleep -Milliseconds 250\r\n")
 	b.WriteString("}\r\n")
+	var dirs []string
 	seen := map[string]bool{}
 	for _, f := range files {
 		dir := filepath.Dir(f)
@@ -240,9 +262,27 @@ func scheduleSelfDeleteImpl(files []string) error {
 			continue
 		}
 		seen[key] = true
-		q := strings.ReplaceAll(dir, "'", "''")
-		b.WriteString("try { if (Test-Path -LiteralPath '" + q + "') { [System.IO.Directory]::Delete('" + q + "') } } catch { }\r\n")
+		dirs = append(dirs, dir)
 	}
+	b.WriteString("$dirs = @(")
+	for i, d := range dirs {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString("'" + strings.ReplaceAll(d, "'", "''") + "'")
+	}
+	b.WriteString(")\r\n")
+	b.WriteString("for ($i = 0; $i -lt 20; $i++) {\r\n")
+	b.WriteString("  $leftDir = $false\r\n")
+	b.WriteString("  foreach ($d in $dirs) {\r\n")
+	b.WriteString("    if (Test-Path -LiteralPath $d) {\r\n")
+	b.WriteString("      try { [System.IO.Directory]::Delete($d) } catch { }\r\n")
+	b.WriteString("      if (Test-Path -LiteralPath $d) { $leftDir = $true }\r\n")
+	b.WriteString("    }\r\n")
+	b.WriteString("  }\r\n")
+	b.WriteString("  if (-not $leftDir) { break }\r\n")
+	b.WriteString("  Start-Sleep -Milliseconds 500\r\n")
+	b.WriteString("}\r\n")
 	encoded := base64.StdEncoding.EncodeToString(encodeUTF16LE(b.String()))
 	cmd := exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
 	// The helper must not inherit the uninstaller's working directory: when
