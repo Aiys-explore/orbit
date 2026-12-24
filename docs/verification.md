@@ -76,4 +76,15 @@
   - `orbit.exe uninstall --full`（运行中 daemon）：同样完成停止、清理配置、删除数据目录并删除 `orbit.exe` 自身。
   - 同路径残留 `orbit.exe` 进程（使用不同数据目录，无法经 `daemon.json` 停止）：按可执行文件路径结束残留进程后成功删除程序文件并自删。
   - 仅存在 `orbit-uninstall.exe`（同目录无 `orbit.exe`）：按 `orbit.exe` 文件名清理另一路径安装的 Codex / ZCode hooks 与 MCP 配置、删除数据目录并自删。
-- 未自动化：`orbit-uninstall.exe` 双击时的确认对话框与结果对话框（`MessageBoxW`）未在自动化中点击，交互分支由代码审阅与 `--yes` / `--keep-data` 非交互路径覆盖；真实 Windows 11 资源管理器双击与杀毒软件/SmartScreen 对未签名卸载工具的提示未在干净机器上验证。
+- 弹窗交互自动化：v0.1.1 当时未自动点击确认对话框与结果对话框（交互分支由代码审阅与 `--yes` / `--keep-data` 非交互路径覆盖），v0.1.2 已补真实按钮点击自动化，见下一节；真实 Windows 11 资源管理器双击与杀毒软件/SmartScreen 对未签名卸载工具的提示仍未在干净机器上验证。
+
+## v0.1.2 弹窗自动化与压缩包验证记录
+
+- 新增 `cmd/orbit-uninstall/dialog_windows_test.go` 的 `TestInteractiveDialogButtons`（`-short` 跳过）：构建并启动真实 `orbit-uninstall.exe`（`ORBIT_DATA_DIR` 与五个 Agent 配置目录全部指向临时目录，`orbit.exe` 用真实构建产物并用 `orbit.exe install --agent ...` 预置 6 个配置文件），用 Win32 `EnumWindows` / `EnumChildWindows` / `GetDlgCtrlID` / `BM_CLICK`（必要时回退 `WM_COMMAND`）按标准按钮控件 ID 点击真实 `MessageBoxW` 对话框，并读取对话框静态文本：
+  - 「取消」（ID 2）：进程退出码 0、无任何标准输出与结果弹窗；数据目录哨兵文件、两个 exe 原样保留，6 个 Agent 配置中的 `orbit` 条目不被修改。
+  - 「否」（ID 7）：结果弹窗文案包含「保留数据目录」与「退出后将自动删除」；点「确定」后退出码 0；数据目录与哨兵文件保留；`orbit.exe`、`orbit-uninstall.exe` 与空应用目录在退出后自删成功；6 个 Agent 配置中 `orbit` 条目清零。
+  - 「是」（ID 6）：结果弹窗文案包含「已删除数据目录」与「退出后将自动删除」；点「确定」后退出码 0；数据目录已删除；两个 exe 与空应用目录自删成功；6 个 Agent 配置中 `orbit` 条目清零。
+  - 实现细节：实测 Windows 11 的 `MB_OK` 结果弹窗「确定」按钮控件 ID 为 2（不是 IDOK=1），测试改为枚举 `Button` 子控件点击结果弹窗的唯一按钮；确认弹窗按存在 IDYES/IDNO 按钮识别。`go test ./cmd/orbit-uninstall -run TestInteractiveDialogButtons -count=3` 连续 3 轮通过（约 8.5 秒/轮），`-v` 输出会打印两类弹窗全文与卸载日志。
+  - 测试发现并修复：自删除 PowerShell 助手继承卸载器的工作目录（双击场景下即程序所在目录），Windows 不允许删除仍是某进程当前目录的文件夹，导致两个 exe 删除后空应用目录残留；`internal/uninstall/proc_windows.go` 的 `scheduleSelfDeleteImpl` 现将助手 `cmd.Dir` 设为 `os.TempDir()`。
+- 发布压缩包：`orbit-windows-amd64.zip` 内含 `orbit.exe`、`orbit-uninstall.exe` 与面向用户的 `README.txt`（版本 v0.1.2）；解压到全新的临时目录后运行 `orbit.exe version` 与 `orbit-uninstall.exe --version` 均输出 `0.1.2`；压缩包与两个 exe 的 SHA-256 写入发布资产 `SHA256SUMS.txt`，并从 Release 重新下载复核哈希一致。
+- 仍未自动化/未验证：真实 Windows 11 资源管理器双击启动与 UAC/杀毒软件/SmartScreen 首次运行提示（未签名）；测试通过 `BM_CLICK` 消息点击按钮，与物理鼠标走同一按钮通知路径但非人工物理点击。

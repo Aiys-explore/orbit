@@ -52,7 +52,7 @@ Windows 本地 Agent 小助手：一个置顶的悬浮状态胶囊（HUD）与�
 
 ### 方式一：下载发布版（推荐，无需安装 Go）
 
-前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit.exe`，放到任意目录后双击运行（或命令行 `.\orbit.exe`）。发布页同时提供一键卸载工具 `orbit-uninstall.exe`、34 秒介绍片 `orbit-intro.mp4` 与 `SHA256SUMS.txt` 校验文件。
+前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；发布页同时提供 34 秒介绍片 `orbit-intro.mp4` 与 `SHA256SUMS.txt` 校验文件。
 
 - 系统要求：Windows 10 / 11 x64。
 - `orbit.exe` 未做代码签名，首次运行若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。

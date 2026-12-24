@@ -245,6 +245,11 @@ func scheduleSelfDeleteImpl(files []string) error {
 	}
 	encoded := base64.StdEncoding.EncodeToString(encodeUTF16LE(b.String()))
 	cmd := exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
+	// The helper must not inherit the uninstaller's working directory: when
+	// the exe is launched from its own folder that folder is the helper's
+	// current directory, and Windows refuses to delete a directory that is a
+	// live process's current directory.
+	cmd.Dir = os.TempDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNewProcessGroup | createNoWindow}
 	if err := cmd.Start(); err != nil {
 		return err
