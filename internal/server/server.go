@@ -32,6 +32,7 @@ type Server struct {
 	OpenURL         func(string) error
 	FocusApp        func(string) openapp.FocusResult
 	OpenPanel       func()
+	Shutdown        func()
 	tasks           *taskManager
 	mux             *http.ServeMux
 	titles          externalTitleCache
@@ -69,6 +70,7 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	mux.HandleFunc("GET /api/sessions/transcript", s.auth(s.handleSessionTranscript))
 	mux.HandleFunc("POST /api/sessions/open", s.auth(s.handleOpenSession))
 	mux.HandleFunc("POST /api/panel/open", s.auth(s.handlePanelOpen))
+	mux.HandleFunc("POST /api/shutdown", s.auth(s.handleShutdown))
 	mux.HandleFunc("POST /api/agent-tools/{name}", s.auth(s.handleAgentTool))
 	mux.HandleFunc("GET /api/agent-tasks", s.auth(s.handleAgentTasksList))
 	mux.HandleFunc("POST /api/agent-tasks", s.auth(s.handleAgentTaskCreate))
@@ -167,6 +169,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version": s.Version,
 		"pid":     os.Getpid(),
 	})
+}
+
+// handleShutdown lets the local CLI or uninstaller stop a running daemon.
+// The response is written before the shutdown hook runs.
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if s.Shutdown != nil {
+		go s.Shutdown()
+	}
 }
 
 func (s *Server) snapshot() model.Snapshot {

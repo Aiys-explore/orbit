@@ -29,10 +29,11 @@ import (
 	"orbit/internal/server"
 	"orbit/internal/store"
 	"orbit/internal/tray"
+	"orbit/internal/uninstall"
 	"orbit/internal/webview2"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -52,7 +53,7 @@ func run(args []string) int {
 	case "install":
 		return installCommand(args[1:], false)
 	case "uninstall":
-		return installCommand(args[1:], true)
+		return uninstallCommand(args[1:])
 	case "status":
 		return statusCommand()
 	case "version", "--version", "-v":
@@ -76,9 +77,12 @@ func usage() {
   orbit hook --agent <claude|codex|zcode|minimax-code|deepseek>
   orbit mcp [--client=<agent>]
   orbit install [--agent <agent>]
-  orbit uninstall [--agent <agent>]
+  orbit uninstall [--agent <agent>] [--full] [--keep-data]
   orbit status
-  orbit version`)
+  orbit version
+
+uninstall --full 会停止运行中的 Orbit、移除全部 Agent 的 hooks 与 MCP 配置、
+删除数据目录，并在退出后删除 orbit.exe 自身（加 --keep-data 可保留数据目录）。`)
 }
 
 func mcpCommand(args []string) int {
@@ -195,6 +199,48 @@ func installCommand(args []string, uninstall bool) int {
 	if failed > 0 {
 		return 1
 	}
+	if uninstall && strings.TrimSpace(*agent) == "" {
+		fmt.Println("提示：如需一并停止运行中的 Orbit、删除数据目录与 orbit.exe，请使用 orbit-uninstall.exe 或 orbit.exe uninstall --full。")
+	}
+	return 0
+}
+
+func uninstallCommand(args []string) int {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	agent := fs.String("agent", "", "agent id")
+	full := fs.Bool("full", false, "停止服务并移除 Agent 接入、数据目录与程序自身")
+	keepData := fs.Bool("keep-data", false, "与 --full 一起使用：保留本地数据目录")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*full {
+		if *keepData {
+			fmt.Fprintln(os.Stderr, "--keep-data 只能与 --full 一起使用")
+			return 2
+		}
+		return installCommand(args, true)
+	}
+	if strings.TrimSpace(*agent) != "" {
+		fmt.Fprintln(os.Stderr, "--full 不能与 --agent 一起使用")
+		return 2
+	}
+	exe, err := executablePath()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法获取程序路径:", err)
+		return 1
+	}
+	fmt.Println("正在卸载 Orbit…")
+	res := uninstall.Run(uninstall.Options{
+		ExePath:   exe,
+		KeepData:  *keepData,
+		DeleteExe: true,
+		Log:       func(line string) { fmt.Println(line) },
+	})
+	if res.Failed > 0 {
+		fmt.Printf("卸载未完成（%d 项失败），请查看上面的提示。\n", res.Failed)
+		return 1
+	}
+	fmt.Println("卸载完成；请重启 Claude Code / Codex / ZCode / MiniMax Code / DeepSeek Harness 使卸载生效。")
 	return 0
 }
 
@@ -320,6 +366,7 @@ func serve(args []string) int {
 	defer stopSignals()
 	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
+	handler.Shutdown = cancel
 
 	go func() {
 		ticker := time.NewTicker(time.Hour)

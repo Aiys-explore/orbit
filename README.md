@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://github.com/Aiys-explore/orbit/releases/latest/download/orbit-intro.mp4">▶ 观看 34 秒完整介绍片（1080×1920 · MP4）</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Aiys-explore/orbit/releases/latest">⬇ 下载 orbit.exe</a>
+  <a href="https://github.com/Aiys-explore/orbit/releases/latest">⬇ 下载发布版</a>
 </p>
 
 Windows 本地 Agent 小助手：一个置顶的悬浮状态胶囊（HUD）与网页面板，统一为哆啦A梦式圆润漫画风（夜空蓝调 / 蓝天白卡 / 泛黄旧纸三主题：圆角纸面卡片、深蓝描边、柔和偏移投影、蓝色胶囊标题、圆形徽标与网点；不使用发光、毛玻璃与渐变，只保留低帧率的矢量图标动画与消息提示）+ 托盘图标（仅监听 `127.0.0.1`），集中查看各 Agent 的会话状态、处理工具审批、给会话追加消息，并通过 MCP 让各 Agent 会话互相发送消息和回复。支持 **Claude Code、Codex、ZCode、MiniMax Code、DeepSeek Harness**。不包含工作树、终端、任务编排或多 Agent 调度。
@@ -52,7 +52,7 @@ Windows 本地 Agent 小助手：一个置顶的悬浮状态胶囊（HUD）与�
 
 ### 方式一：下载发布版（推荐，无需安装 Go）
 
-前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit.exe`，放到任意目录后双击运行（或命令行 `.\orbit.exe`）。发布页同时提供 34 秒介绍片 `orbit-intro.mp4` 与 `SHA256SUMS.txt` 校验文件。
+前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit.exe`，放到任意目录后双击运行（或命令行 `.\orbit.exe`）。发布页同时提供一键卸载工具 `orbit-uninstall.exe`、34 秒介绍片 `orbit-intro.mp4` 与 `SHA256SUMS.txt` 校验文件。
 
 - 系统要求：Windows 10 / 11 x64。
 - `orbit.exe` 未做代码签名，首次运行若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
@@ -82,6 +82,13 @@ go build -o orbit.exe ./cmd/orbit
 - 托盘右键菜单：打开面板 / 退出。
 - 不需要悬浮 HUD 时可使用 `--no-hud` 或环境变量 `ORBIT_NO_HUD=1`。
 - 面板引擎默认 WebView2；可用环境变量 `ORBIT_PANEL_ENGINE=edge` 强制回退 Edge 应用窗口，`ORBIT_PANEL_ENGINE=browser` 直接使用默认浏览器。
+
+## 卸载
+
+- **一键卸载（推荐）**：双击发布包里的 `orbit-uninstall.exe`。在确认对话框点「是」后会依次完成：停止正在运行的 Orbit（状态胶囊、托盘、面板与服务）→ 移除 Claude Code / Codex / ZCode / MiniMax Code / DeepSeek Harness 的 hooks 与 Orbit MCP 配置 → 删除数据目录 `%LOCALAPPDATA%\Orbit` → 删除同目录的 `orbit.exe` 与卸载工具本身。点「否」则保留本地数据，只移除程序与 Agent 接入；点「取消」退出。
+- 与 `orbit.exe` 放在同一目录时，卸载工具会一并结束同路径残留的 Orbit 进程（例如各 Agent 启动的 `orbit.exe mcp`）再删除程序文件；即使 `orbit.exe` 已被手动删除，`orbit-uninstall.exe` 仍可单独运行，按 `orbit.exe` 文件名清理各 Agent 配置与数据目录。
+- **命令行用法**：`.\orbit-uninstall.exe --yes`（不弹确认直接完整卸载）、`.\orbit-uninstall.exe --keep-data`（保留本地数据）。装有 `orbit.exe` 时也可直接运行 `.\orbit.exe uninstall --full`（或 `--full --keep-data`），退出后自动删除 `orbit.exe` 自身；只移除 Agent 接入而保留程序与数据时，仍使用 `.\orbit.exe uninstall`（可加 `--agent <agent>` 指定单个 Agent）。
+- 卸载完成后请重启对应 Agent 使配置变更生效；DeepSeek Harness 的桥接插件 `@deepseek-ai/dsh-hooks-claude-code` 属于 DSH，不会被卸载工具删除。
 
 ## 品牌与图标
 

@@ -66,3 +66,14 @@
 - 实际卸载或不存在系统 WebView2 Runtime 的情况未在本机做（本机已安装 159.0.4402.55，且不改动系统 Runtime/Registry）；已用指向不存在目录的 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 模拟运行时不可用并验证自动回退 Edge，也通过 `ORBIT_PANEL_ENGINE=edge` 验证了强制回退。`windows/amd64` 以外的架构未在真机运行；WebView2 窗口的真实鼠标点击、中文输入法和最小化恢复已验证（最小化由 `SW_MINIMIZE` 触发而非点击标题栏按钮；纯 ASCII 合成按键一次注入漏了 1 个字符，未判定是注入时序还是输入法状态）。
 - HUD 只读取主屏工作区（多显示器下不会跟随到副屏）；不同系统缩放比例组合下的显示位置未逐一验收。
 - MiniMax 原生 hooks 的审批只能在 MiniMax Code 内处理；面板与 HUD 可操作审批的只有 hooks 可解决的 Agent（Claude Code / Codex / ZCode）和 ACP 托管会话。
+
+## v0.1.1 卸载工具验证记录
+
+- 新增 `POST /api/shutdown`（需 `X-Orbit-Token`）：`TestShutdownEndpointRequiresTokenAndCallsShutdown` 覆盖未带令牌返回 401 且不触发回调、带令牌触发退出回调。
+- 新增 `internal/uninstall` 与 `cmd/orbit-uninstall`：`go test ./... -count=1` 全部通过（新增 `TestRunRemovesAgentsDataAndSchedulesDelete`、`TestRunKeepDataKeepsDataDir`、`TestRunStopsDaemonThroughShutdownAPI`、`TestRunReportsFailureWhenDaemonCannotBeStopped`、`TestScheduleSelfDeleteRemovesFiles`），覆盖：移除 Claude Code / Codex / ZCode / MiniMax Code 的 hooks 与 MCP 配置并删除数据目录、`KeepData` 保留数据目录、经 `/api/shutdown` 停止运行中的 daemon 并清理 `daemon.json`、运行中的旧版 daemon（无 `/api/shutdown`，返回 404）无法停止时上报失败且不误杀无关进程、退出后由隐藏 PowerShell 助手删除程序文件与空目录。
+- 隔离环境端到端演练（临时 `ORBIT_DATA_DIR` 与五个 Agent 配置目录环境变量，未触碰真实配置与生产中的 Orbit）：
+  - `orbit-uninstall.exe --yes`，同目录 `orbit.exe serve --no-hud --no-tray --no-browser` 正在运行：经 `/api/shutdown` 停止 daemon、清理 hooks 与 MCP 配置、删除数据目录、退出后自动删除 `orbit.exe`、`orbit-uninstall.exe` 与空文件夹。
+  - `orbit.exe uninstall --full`（运行中 daemon）：同样完成停止、清理配置、删除数据目录并删除 `orbit.exe` 自身。
+  - 同路径残留 `orbit.exe` 进程（使用不同数据目录，无法经 `daemon.json` 停止）：按可执行文件路径结束残留进程后成功删除程序文件并自删。
+  - 仅存在 `orbit-uninstall.exe`（同目录无 `orbit.exe`）：按 `orbit.exe` 文件名清理另一路径安装的 Codex / ZCode hooks 与 MCP 配置、删除数据目录并自删。
+- 未自动化：`orbit-uninstall.exe` 双击时的确认对话框与结果对话框（`MessageBoxW`）未在自动化中点击，交互分支由代码审阅与 `--yes` / `--keep-data` 非交互路径覆盖；真实 Windows 11 资源管理器双击与杀毒软件/SmartScreen 对未签名卸载工具的提示未在干净机器上验证。
