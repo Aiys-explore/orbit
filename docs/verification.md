@@ -114,4 +114,40 @@
   - 操作方式：由用户本人接管真实鼠标在资源管理器窗口完成完整卸载——双击 `orbit-uninstall.exe`，在确认框选择「是(Y)」（完整卸载），并在结果弹窗点「确定」。属真实物理鼠标点击（非 Computer Use `SendInput` 注入）：助手在这一轮只完成隔离构建、基线记录与将资源管理器窗口置前，助手此前发送的双击仅选中 `orbit-uninstall` 文件（未启动进程），随后由用户自行点击完成；助手未截取到该次弹窗画面，结果弹窗文案由 `TestInteractiveDialogButtons`（「是」分支含「已删除数据目录」与「退出后将自动删除」）覆盖。
   - 结果核对（14:59:32 检查，隔离配置重写时间为 14:59:05）：`app\` 整个目录不存在（`app\orbit.exe`、`app\orbit-uninstall.exe` 均已被删除）；`data\` 整个目录不存在（`data\sentinel.txt` 一并删除），隔离根下仅剩 `cfg\`；6 个隔离配置文件均 `orbit` 字符串 0 命中（5 个 JSON 文件为 3 字节 `{}\n`，`codex\config.toml` 为 0 字节）；无残留卸载器或自删除助手进程。与隔离前快照对照：两个 exe 与数据目录从存在变为全部删除。
   - 真实环境基线核对：7 个真实配置的 SHA-256 / 缺失状态、真实数据目录 19 个条目、4 个生产 Orbit 进程 PID（6344、18148、27796、42744）与测试前基线完全一致；未触碰生产。测试用资源管理器窗口已由用户关闭（进程无主窗口），鼠标位置由用户接管未由助手改动；隔离目录保留在 `%TEMP%\orbit-ui-v013-144355\` 供复查。
-- 仍未验证：UAC / 杀毒软件 / SmartScreen 对未签名卸载工具的首次运行提示仍未在干净机器上验证。
+- 仍未验证：UAC / 杀毒软件 / SmartScreen 对未签名卸载工具的首次运行提示仍未在干净机器上验证（2026-12-24 尝试未果的原因与手工核对清单见下一节）。
+
+## 干净 Windows 机器首次运行验证（未执行，附手工核对清单）
+
+- 状态（2026-12-24）：**未验证**。本轮尝试寻找可用的「干净 Windows 机器」未果，当前环境不具备条件：
+  - 本机为 Windows 10 家庭版（`CoreCountrySpecific`，Build 26300，8 核 16 线程 / 22.8 GB 内存），当前会话账户 `Mini\ian` 非管理员；
+  - 无 Windows 沙盒（`%WINDIR%\System32\WindowsSandbox.exe` 不存在，家庭版不支持）、无 Hyper-V（`vmms` 服务不存在；`HvHost` 运行来自 VBS/核心隔离）、无 VirtualBox / VMware / QEMU / Docker，WSL 未安装；
+  - C:（140.2 GB 可用）与 D:（1907.6 GB 可用，几乎为空）未找到现成 Windows ISO 或 `*.vhdx` / `*.vhd` / `*.vmdk` / `*.ova` 镜像；
+  - 用户选择不在这台工作机上安装虚拟化软件或下载 Windows 镜像，未做任何系统更改。GitHub Actions 等云端 Windows runner 无交互桌面且禁用 Defender，无法观察 UAC / SmartScreen / 杀软弹窗，未采用。
+- 已核实的事实（供干净机验证对照，不替代实机验证）：
+  - `orbit-uninstall.exe`（v0.1.3）为 64 位 Go 可执行文件，二进制中不含 `requestedExecutionLevel` / `asInvoker` / `requireAdministrator` 或 manifest XML；`cmd/orbit-uninstall` 与 `internal` 中无提权调用或 `runas` 启动。
+  - 按 Windows 规则，64 位无 manifest 程序默认 `asInvoker`（Installer Detection 启发式不适用于 64 位程序），绿色版也不写 Program Files / HKLM，因此**预期双击不出现 UAC 提示**，需干净机确认。
+  - SmartScreen「Windows 已保护你的电脑」只对带 MOTW（`Zone.Identifier`，`ZoneId=3`）的未知发布者文件生效，并取决于目标机「基于声誉的保护 / 检查应用和文件」开关；浏览器从 GitHub Release 下载 zip 后解压出的 exe 通常会继承 MOTW，命令行下载工具获取的文件可能没有 MOTW。
+  - 杀软 / Microsoft Defender 是否提示或隔离取决于目标机安全软件与云端信誉；本机（Windows Defender 实时保护开启、特征更新于 2026-12-23）的结果不能代表干净机。
+- 干净 Windows 机器手工核对清单（建议全新安装的 Windows 10 22H2 或 Windows 11，快照或一次性虚拟机，从未运行过任何 Orbit 版本）：
+  1. 记录基线：Windows 版本与架构、Defender 实时保护状态与特征版本、SmartScreen 设置（设置 → 隐私和安全性 → Windows 安全中心 → 应用和浏览器控制 → 基于声誉的保护）。
+  2. 用**浏览器**从 https://github.com/Aiys-explore/orbit/releases/latest 下载 `orbit-windows-amd64.zip`（不要用命令行下载，以保留 MOTW），核对 SHA-256 与发布页 `SHA256SUMS.txt` 一致。
+  3. 解压前确认 zip 属性中有「安全：此文件来自其他计算机」；解压到新目录后确认 `orbit.exe`、`orbit-uninstall.exe` 同样带该标记（或 PowerShell `Get-Item -Stream *` 能看到 `Zone.Identifier` 流）。
+  4. 首次双击 `orbit-uninstall.exe`，记录是否出现：
+     - UAC 弹窗（预期不出现；若出现，记录提示程序名/发布者/是否可取消）；
+     - SmartScreen「Windows 已保护你的电脑」（若出现，记录应用名、发布者「未知发布者」、能否「更多信息 → 仍要运行」）；
+     - 杀软 / Defender 提示或隔离（记录产品名、提示文案、文件是否被隔离或删除）。
+  5. 若被 SmartScreen 拦截，点「更多信息 → 仍要运行」继续；确认框应显示「卸载 Orbit」与数据目录路径，点「取消」退出并确认无残留进程（保持机器干净）。选择「是/否」做完整卸载分支验证仅建议在快照或一次性虚拟机内进行。
+  6. （可选）对 `orbit.exe` 重复第 4 步，记录主程序首次运行的三类提示。
+  7. 把结果（含日期、机器与获取方式）按下面模板补记到本节。
+
+结果记录模板：
+
+```text
+机器：Windows 版本 / 架构；全新安装或虚拟机；日期
+获取方式：浏览器下载 zip / 其他（是否带 MOTW：是 / 否）
+UAC：未出现 / 出现（文案…，操作：取消 / 允许）
+SmartScreen：未出现 / 出现（应用名、发布者…，操作：更多信息 → 仍要运行 / 不运行）
+杀毒：未提示 / 提示（产品名、文案、处置）
+校验：zip SHA-256 与 SHA256SUMS.txt 一致（是 / 否）
+结论：
+```

@@ -268,6 +268,7 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 - 网页以桌面宽度为主设计；窄屏布局（860×820 与 390×844）已用无头 Chrome 验收，未在真实手机浏览器或触屏设备上验收。
 - 跨 Agent 消息、任务与设置数据只保存在本机 `%LOCALAPPDATA%\Orbit`；服务只监听 `127.0.0.1`，`/api/*` 需要访问令牌。
 - MiniMax Code 原生 hooks 的审批只能在 MiniMax Code 内处理；面板与 HUD 可直接操作审批的只有 Claude Code / Codex / ZCode 与 ACP 托管会话。
+- 干净 Windows 机器上的首次运行提示（UAC / SmartScreen / 杀毒软件）尚未实测：当前构建未嵌入 UAC manifest（64 位程序默认 `asInvoker`，预期不弹 UAC），SmartScreen 与杀软提示取决于是否带 MOTW 及目标机设置；手工核对清单见 [docs/verification.md](docs/verification.md)。
 - 未在本机真机验证：Claude Code、DeepSeek Harness 与 `mcode` CLI 的真实会话流程；Codex 交互式会话中的消息续跑（按官方 hooks 文档实现并有接口级测试）；重启客户端后真实 Codex / ZCode 会话之间的完整跨 Agent 来回对话；真实卸载 WebView2 Runtime 的回退路径（已用模拟方式验证自动回退 Edge）；真实 WebView2 面板窗口内的逐项交互（多由无头 Chrome、离屏渲染与单测覆盖）。
 - 完整的已验证清单（逐项测试与验收记录）与未验证边界见 [docs/verification.md](docs/verification.md)。
 
