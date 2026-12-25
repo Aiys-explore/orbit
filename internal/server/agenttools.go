@@ -13,9 +13,16 @@ import (
 )
 
 const (
-	agentMessageMaxRunes = 20000
-	agentListWindowMs    = 24 * 60 * 60 * 1000
-	noCallerReason       = "Orbit 无法判断是哪个会话在调用（客户端没有提供会话标识，且进程不匹配任何已知会话），不会发送匿名消息。"
+	agentMessageMaxRunes     = 20000
+	agentListWindowMs        = 24 * 60 * 60 * 1000
+	agentMaxHop              = 8
+	agentPairBurstWindowMs   = 10 * 60 * 1000
+	agentPairBurstLimit      = 16
+	agentIdempotencyKeyMax   = 200
+	noCallerReason           = "Orbit 无法判断是哪个会话在调用（客户端没有提供会话标识，且进程不匹配任何已知会话），不会发送匿名消息。"
+	agentHopLimitReason      = "跨 Agent 消息跳数已达上限，已停止继续转发以免形成循环。"
+	agentPairBurstReason     = "这两个会话在短时间内互发次数过多，已停止继续发送以免形成循环。"
+	agentIdempotencyKeyError = "idempotency_key 无效（最多 200 个字符，不能包含空白）"
 )
 
 type agentCallerPayload struct {
@@ -51,9 +58,11 @@ func (s *Server) handleAgentTool(w http.ResponseWriter, r *http.Request) {
 	case "get_replies":
 		result, errText = s.agentGetReplies(r, req.Caller, req.Arguments)
 	case "run_task":
-		result, errText = s.agentRunTask(r, req.Arguments)
+		result, errText = s.agentRunTask(r, req.Caller, req.Arguments)
 	case "get_task":
 		result, errText = s.agentGetTask(r, req.Arguments)
+	case "cancel_task":
+		result, errText = s.agentCancelTask(req.Arguments)
 	default:
 		writeError(w, http.StatusNotFound, "unknown tool: "+name)
 		return
@@ -223,14 +232,21 @@ func (s *Server) agentListSessions(c agentCallerPayload) map[string]any {
 		if !self && sess.UpdatedAt < cutoff {
 			continue
 		}
+		live, liveReason := s.sessionLive(sess)
 		reachable, reason := s.agentReachability(sess)
+		if !live && liveReason != "" && (reason == "" || reachable == false) {
+			reason = liveReason
+		}
 		rows = append(rows, map[string]any{
-			"id":          sess.SessionID,
+			"id":          sess.Key,
+			"key":         sess.Key,
+			"sessionId":   sess.SessionID,
 			"client":      sess.Agent,
 			"title":       nullableString(sess.Title),
 			"project":     nullableString(sess.CWD),
 			"state":       agentSessionState(sess.Status),
 			"model":       nullableString(sess.Model),
+			"live":        live,
 			"reachable":   reachable,
 			"reason":      reason,
 			"steerable":   false,
@@ -251,6 +267,15 @@ func (s *Server) findTargetSession(to string) (model.Session, string) {
 	for _, sess := range s.Store.Sessions() {
 		if sess.SessionID == to || sess.Key == to {
 			exact = append(exact, sess)
+		}
+	}
+	if len(exact) == 0 {
+		if agent, sid, ok := splitQualifiedSessionID(to); ok {
+			for _, sess := range s.Store.Sessions() {
+				if sess.Agent == agent && sess.SessionID == sid {
+					exact = append(exact, sess)
+				}
+			}
 		}
 	}
 	if len(exact) == 1 {
@@ -286,10 +311,70 @@ func boolArg(args map[string]any, key string) bool {
 	return false
 }
 
+func splitQualifiedSessionID(id string) (agent, sessionID string, ok bool) {
+	id = strings.TrimSpace(id)
+	agent, sessionID, found := strings.Cut(id, ":")
+	if !found {
+		return "", "", false
+	}
+	agent = normalizeClient(agent)
+	sessionID = strings.TrimSpace(sessionID)
+	if agent == "" || sessionID == "" {
+		return "", "", false
+	}
+	return agent, sessionID, true
+}
+
+func parseIdempotencyKey(args map[string]any) (string, string) {
+	key := strings.TrimSpace(stringArg(args, "idempotency_key"))
+	if key == "" {
+		return "", ""
+	}
+	if len([]rune(key)) > agentIdempotencyKeyMax || strings.ContainsAny(key, " \t\r\n") {
+		return "", agentIdempotencyKeyError
+	}
+	return key, ""
+}
+
+func sendMessageResultFromRecord(m model.AgentMessage) map[string]any {
+	state := m.State
+	if state == "" {
+		state = "queued"
+	}
+	resp := map[string]any{
+		"id":          m.ID,
+		"to":          partyRow(m.ToAgent, m.ToSessionID, m.ToTitle),
+		"delivered":   state != "failed" && state != "cancelled",
+		"state":       state,
+		"expectReply": m.Asked,
+		"sentAtMs":    m.SentAtMs,
+		"idempotent":  true,
+	}
+	if m.Reason != "" {
+		resp["reason"] = m.Reason
+	}
+	if m.IdempotencyKey != "" {
+		resp["idempotencyKey"] = m.IdempotencyKey
+	}
+	return resp
+}
+
 func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (map[string]any, string) {
 	caller, known := s.resolveCaller(c)
 	if !known {
 		return refusal(noCallerReason), ""
+	}
+	s.Store.ExpireQueuedAgentMessages(s.nowMs())
+	idemKey, idemErr := parseIdempotencyKey(args)
+	if idemErr != "" {
+		return nil, idemErr
+	}
+	if idemKey != "" {
+		s.sendMu.Lock()
+		defer s.sendMu.Unlock()
+		if existing, ok := s.Store.AgentMessageByIdempotency(caller.Key, idemKey, s.nowMs(), store.AgentIdempotencyWindowMs); ok {
+			return sendMessageResultFromRecord(existing), ""
+		}
 	}
 	text := stringArg(args, "text")
 	if strings.TrimSpace(text) == "" {
@@ -354,9 +439,27 @@ func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (ma
 	if reachable == false {
 		return refusal(reachReason), ""
 	}
+	hop := 1
+	if replyTo != "" {
+		parent, ok := s.Store.GetAgentMessage(replyTo)
+		if !ok {
+			return refusal("reply_to " + replyTo + " 对应的消息已不存在。"), ""
+		}
+		parentHop := parent.Hop
+		if parentHop <= 0 {
+			parentHop = 1
+		}
+		hop = parentHop + 1
+	}
+	if hop > agentMaxHop {
+		return refusal(agentHopLimitReason), ""
+	}
+	now := s.nowMs()
+	if s.Store.CountRecentAgentPairMessages(caller.Key, target.Key, now-agentPairBurstWindowMs) >= agentPairBurstLimit {
+		return refusal(agentPairBurstReason), ""
+	}
 	id := store.NewID("am")
 	dmID := store.NewID("msg")
-	now := s.nowMs()
 	deliveredText := composeAgentMessage(caller, target, id, replyTo, asked, text)
 	msg := model.AgentMessage{
 		ID:                id,
@@ -374,6 +477,8 @@ func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (ma
 		Asked:             asked,
 		State:             "queued",
 		DeliveryMessageID: dmID,
+		Hop:               hop,
+		IdempotencyKey:    idemKey,
 	}
 	dm := model.Message{
 		ID:         dmID,
@@ -422,6 +527,9 @@ func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (ma
 	}
 	if state == "failed" {
 		resp["reason"] = reason
+	}
+	if idemKey != "" {
+		resp["idempotencyKey"] = idemKey
 	}
 	return resp, ""
 }

@@ -683,7 +683,7 @@ func uninstallZCode(exe string) (string, bool, error) {
 
 // ---- MiniMax Code mcp.json ----
 
-const miniMaxMCPDescription = "Orbit 跨 Agent 工具：run_task/get_task、list_sessions/send_message/get_replies"
+const miniMaxMCPDescription = "Orbit 跨 Agent 工具：run_task/get_task/cancel_task、list_sessions/send_message/get_replies"
 
 func minimaxServers(root map[string]any, create bool) map[string]any {
 	servers, ok := root["mcpServers"].(map[string]any)

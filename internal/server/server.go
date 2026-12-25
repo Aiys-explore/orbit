@@ -38,6 +38,9 @@ type Server struct {
 	titles          externalTitleCache
 	transcripts     transcriptCache
 	hudClientsCache hudClientCache
+	pidAlive        func(int) bool
+	sendMu          sync.Mutex
+	taskIdemMu      sync.Mutex
 }
 
 // New builds the HTTP handler.
@@ -51,6 +54,7 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 		OpenURL:  openapp.OpenURL,
 		FocusApp: openapp.FocusAgent,
 		tasks:    newTaskManager(config.TasksFile(), agentTaskMaxConcurrent),
+		pidAlive: defaultPIDAlive,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)

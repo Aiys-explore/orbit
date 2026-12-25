@@ -51,6 +51,9 @@ func newTestEnv(t *testing.T) *testEnv {
 	st := store.New(filepath.Join(dir, "state.json"))
 	mgr := acp.NewManager(st)
 	srv := New(st, "test-token", `C:\fake\orbit.exe`, "test", mgr)
+	// Existing tests inject synthetic hook PIDs; treat those as live unless a
+	// liveness test overrides pidAlive.
+	srv.pidAlive = func(int) bool { return true }
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	t.Cleanup(srv.tasks.StopAll)

@@ -28,12 +28,13 @@
     running: { label: '运行中', cls: 'working', bot: 'working', glyph: '◐' },
     succeeded: { label: '已完成', cls: 'done', bot: 'done', glyph: '✓' },
     failed: { label: '失败', cls: 'error', bot: 'error', glyph: '✕' },
-    timeout: { label: '超时', cls: 'error', bot: 'error', glyph: '!' }
+    timeout: { label: '超时', cls: 'error', bot: 'error', glyph: '!' },
+    cancelled: { label: '已取消', cls: 'idle', bot: 'idle', glyph: '⊘' }
   };
   const TASK_GROUPS = [
     { id: 'active', label: '运行中', states: ['queued', 'running'], hint: '正在后台运行，自动刷新' },
     { id: 'attention', label: '需处理', states: ['failed', 'timeout'], hint: '失败或超时，需要你看一下' },
-    { id: 'done', label: '已完成', states: ['succeeded'], hint: '已结束的结果' }
+    { id: 'done', label: '已完成', states: ['succeeded', 'cancelled'], hint: '已结束的结果' }
   ];
   const TASK_CWD_KEY = 'orbit.taskCwd';
   const FLOW_GLYPH = {
