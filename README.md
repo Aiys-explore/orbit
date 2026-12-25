@@ -64,7 +64,7 @@ Windows 本地 Agent 小助手：一个置顶的悬浮状态胶囊（HUD）与�
 需要 Go 1.24 或更高版本（详见下方「构建」）：
 
 ```powershell
-go build -o orbit.exe ./cmd/orbit
+go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/orbit
 .\orbit.exe
 ```
 
@@ -74,6 +74,8 @@ go build -o orbit.exe ./cmd/orbit
 .\orbit.exe serve --no-hud --no-tray --no-browser --port 18765
 .\orbit.exe status
 .\orbit.exe version
+.\orbit.exe update --check
+.\orbit.exe update
 .\orbit.exe help
 ```
 
@@ -241,6 +243,7 @@ orbit hook --agent <claude|codex|zcode|minimax-code|deepseek>
 orbit install [--agent <agent>]
 orbit uninstall [--agent <agent>]
 orbit status
+orbit update [--check] [--prerelease] [--force] [--no-restart]
 orbit version
 ```
 
@@ -252,15 +255,22 @@ orbit version
 
 ```powershell
 go test ./... -count=1
-go build -o orbit.exe ./cmd/orbit
+go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/orbit
+go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit-uninstall.exe ./cmd/orbit-uninstall
 go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 ```
+
+未注入版本时，`orbit version` 输出 `dev`。正式发布由 `.github/workflows/release.yml` 按 Git 标签注入版本、交叉编译 Windows 程序、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
 
 `cmd/orbit/rsrc_windows_amd64.syso` 已随仓库提供，用于把 `internal/brand/orbit.ico` 嵌入 `orbit.exe` 的文件资源图标；更换图标后需用 MinGW-w64 的 windres 重新生成再编译：
 
 ```powershell
 windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_windows_amd64.syso --target=pe-x86-64
 ```
+
+## 更新
+
+`orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（先改名为 `orbit.exe.old`，下次启动时清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
 
 ## 边界与已知限制
 

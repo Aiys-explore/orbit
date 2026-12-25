@@ -13,9 +13,8 @@ import (
 
 	"orbit/internal/config"
 	"orbit/internal/uninstall"
+	"orbit/internal/version"
 )
-
-const version = "0.1.3"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -34,7 +33,7 @@ func run(args []string) int {
 		return 2
 	}
 	if *showVersion {
-		fmt.Println("orbit-uninstall " + version)
+		fmt.Println("orbit-uninstall " + version.String())
 		return 0
 	}
 
