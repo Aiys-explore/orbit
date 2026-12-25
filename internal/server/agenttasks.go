@@ -33,10 +33,13 @@ const (
 	taskStateSucceeded = "succeeded"
 	taskStateFailed    = "failed"
 	taskStateTimeout   = "timeout"
+	taskStateCancelled = "cancelled"
+
+	taskIdempotencyWindowMs = 24 * 60 * 60 * 1000
 )
 
 func isTerminalTaskState(state string) bool {
-	return state == taskStateSucceeded || state == taskStateFailed || state == taskStateTimeout
+	return state == taskStateSucceeded || state == taskStateFailed || state == taskStateTimeout || state == taskStateCancelled
 }
 
 type taskRequest struct {
@@ -83,6 +86,11 @@ type agentTask struct {
 	StartedAtMs  int64          `json:"startedAtMs,omitempty"`
 	FinishedAtMs int64          `json:"finishedAtMs,omitempty"`
 	DurationMs   int64          `json:"durationMs,omitempty"`
+	// Caller attribution is recorded when run_task can resolve the MCP caller.
+	CallerClient    string `json:"callerClient,omitempty"`
+	CallerKey       string `json:"callerKey,omitempty"`
+	CallerSessionID string `json:"callerSessionId,omitempty"`
+	IdempotencyKey  string `json:"idempotencyKey,omitempty"`
 }
 
 type persistedTasks struct {
@@ -90,17 +98,19 @@ type persistedTasks struct {
 }
 
 type taskManager struct {
-	mu      sync.Mutex
-	path    string
-	tasks   map[string]*agentTask
-	order   []string
-	done    map[string]chan struct{}
-	runner  taskRunner
-	now     func() time.Time
-	sem     chan struct{}
-	ctx     context.Context
-	cancel  context.CancelFunc
-	stopped bool
+	mu              sync.Mutex
+	path            string
+	tasks           map[string]*agentTask
+	order           []string
+	done            map[string]chan struct{}
+	cancels         map[string]context.CancelFunc
+	cancelRequested map[string]bool
+	runner          taskRunner
+	now             func() time.Time
+	sem             chan struct{}
+	ctx             context.Context
+	cancel          context.CancelFunc
+	stopped         bool
 }
 
 func newTaskManager(path string, maxConcurrent int) *taskManager {
@@ -109,14 +119,16 @@ func newTaskManager(path string, maxConcurrent int) *taskManager {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &taskManager{
-		path:   path,
-		tasks:  map[string]*agentTask{},
-		done:   map[string]chan struct{}{},
-		runner: processTaskRunner{},
-		now:    time.Now,
-		sem:    make(chan struct{}, maxConcurrent),
-		ctx:    ctx,
-		cancel: cancel,
+		path:            path,
+		tasks:           map[string]*agentTask{},
+		done:            map[string]chan struct{}{},
+		cancels:         map[string]context.CancelFunc{},
+		cancelRequested: map[string]bool{},
+		runner:          processTaskRunner{},
+		now:             time.Now,
+		sem:             make(chan struct{}, maxConcurrent),
+		ctx:             ctx,
+		cancel:          cancel,
 	}
 	m.load()
 	return m
@@ -203,6 +215,8 @@ func (m *taskManager) pruneLocked() bool {
 			}
 			delete(m.tasks, id)
 			delete(m.done, id)
+			delete(m.cancels, id)
+			delete(m.cancelRequested, id)
 			m.order = append(m.order[:i], m.order[i+1:]...)
 			removed = true
 			changed = true
@@ -215,7 +229,49 @@ func (m *taskManager) pruneLocked() bool {
 	return changed
 }
 
+func (m *taskManager) FindByIdempotency(callerKey, key string, now, windowMs int64) (agentTask, bool) {
+	callerKey = strings.TrimSpace(callerKey)
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return agentTask{}, false
+	}
+	if windowMs <= 0 {
+		windowMs = taskIdempotencyWindowMs
+	}
+	cutoff := now - windowMs
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.order) - 1; i >= 0; i-- {
+		t := m.tasks[m.order[i]]
+		if t == nil || t.IdempotencyKey != key {
+			continue
+		}
+		if callerKey != "" && t.CallerKey != callerKey {
+			continue
+		}
+		if callerKey == "" && t.CallerKey != "" {
+			continue
+		}
+		if t.CreatedAtMs > 0 && t.CreatedAtMs < cutoff {
+			continue
+		}
+		return *t, true
+	}
+	return agentTask{}, false
+}
+
 func (m *taskManager) Start(req taskRequest) (agentTask, error) {
+	return m.StartAttributed(req, taskAttribution{})
+}
+
+type taskAttribution struct {
+	CallerClient    string
+	CallerKey       string
+	CallerSessionID string
+	IdempotencyKey  string
+}
+
+func (m *taskManager) StartAttributed(req taskRequest, attr taskAttribution) (agentTask, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
@@ -224,16 +280,20 @@ func (m *taskManager) Start(req taskRequest) (agentTask, error) {
 	id := store.NewID("task")
 	now := m.now().UnixMilli()
 	t := &agentTask{
-		ID:          id,
-		Agent:       req.Agent,
-		Prompt:      truncateTaskText(req.Prompt, agentTaskMaxPromptRunes),
-		CWD:         req.CWD,
-		Model:       req.Model,
-		Mode:        req.Mode,
-		Resume:      req.Resume,
-		State:       taskStateQueued,
-		TimeoutSec:  req.TimeoutSec,
-		CreatedAtMs: now,
+		ID:              id,
+		Agent:           req.Agent,
+		Prompt:          truncateTaskText(req.Prompt, agentTaskMaxPromptRunes),
+		CWD:             req.CWD,
+		Model:           req.Model,
+		Mode:            req.Mode,
+		Resume:          req.Resume,
+		State:           taskStateQueued,
+		TimeoutSec:      req.TimeoutSec,
+		CreatedAtMs:     now,
+		CallerClient:    attr.CallerClient,
+		CallerKey:       attr.CallerKey,
+		CallerSessionID: attr.CallerSessionID,
+		IdempotencyKey:  attr.IdempotencyKey,
 	}
 	m.tasks[id] = t
 	m.order = append(m.order, id)
@@ -260,6 +320,15 @@ func (m *taskManager) run(id string, req taskRequest) {
 		m.mu.Unlock()
 		return
 	}
+	if isTerminalTaskState(t.State) {
+		m.mu.Unlock()
+		return
+	}
+	if m.cancelRequested[id] {
+		m.mu.Unlock()
+		m.finish(id, taskStateCancelled, "任务已取消", taskOutcome{})
+		return
+	}
 	if m.ctx.Err() != nil {
 		m.mu.Unlock()
 		m.finish(id, taskStateFailed, "Orbit 已停止，任务未执行", taskOutcome{})
@@ -269,27 +338,78 @@ func (m *taskManager) run(id string, req taskRequest) {
 	t.StartedAtMs = m.now().UnixMilli()
 	m.saveLocked()
 	runner := m.runner
+	taskCtx, taskCancel := context.WithCancel(m.ctx)
+	m.cancels[id] = taskCancel
+	if m.cancelRequested[id] {
+		m.mu.Unlock()
+		taskCancel()
+		m.finish(id, taskStateCancelled, "任务已取消", taskOutcome{})
+		return
+	}
 	m.mu.Unlock()
+	defer taskCancel()
 
-	ctx, cancel := context.WithTimeout(m.ctx, time.Duration(req.TimeoutSec)*time.Second)
+	ctx, cancel := context.WithTimeout(taskCtx, time.Duration(req.TimeoutSec)*time.Second)
 	defer cancel()
 	outcome, err := runner.Run(ctx, req)
 	state := taskStateSucceeded
 	errMsg := ""
+	m.mu.Lock()
+	userCancel := m.cancelRequested[id]
+	m.mu.Unlock()
 	if err != nil {
 		switch {
+		case userCancel:
+			state = taskStateCancelled
+			errMsg = "任务已取消"
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			state = taskStateTimeout
 			errMsg = fmt.Sprintf("任务超时（%d 秒）", req.TimeoutSec)
-		case errors.Is(ctx.Err(), context.Canceled):
+		case errors.Is(m.ctx.Err(), context.Canceled):
 			state = taskStateFailed
 			errMsg = "Orbit 已停止，任务已取消"
+		case errors.Is(ctx.Err(), context.Canceled):
+			state = taskStateCancelled
+			errMsg = "任务已取消"
 		default:
 			state = taskStateFailed
 			errMsg = err.Error()
 		}
+	} else if userCancel {
+		state = taskStateCancelled
+		errMsg = "任务已取消"
 	}
 	m.finish(id, state, errMsg, outcome)
+}
+
+// Cancel stops a queued or running task and records a cancelled terminal state.
+// Cancelling an already finished task is a no-op that returns the current snapshot.
+func (m *taskManager) Cancel(id string) (agentTask, error) {
+	m.mu.Lock()
+	t := m.tasks[id]
+	if t == nil {
+		m.mu.Unlock()
+		return agentTask{}, errors.New("没有找到任务 id 为 " + id + " 的任务")
+	}
+	if isTerminalTaskState(t.State) {
+		cp := *t
+		m.mu.Unlock()
+		return cp, nil
+	}
+	m.cancelRequested[id] = true
+	if t.State == taskStateQueued {
+		m.finishLocked(id, taskStateCancelled, "任务已取消", taskOutcome{})
+		cp := *m.tasks[id]
+		m.mu.Unlock()
+		return cp, nil
+	}
+	cancel := m.cancels[id]
+	cp := *t
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return cp, nil
 }
 
 func (m *taskManager) finish(id, state, errMsg string, outcome taskOutcome) {
@@ -316,7 +436,9 @@ func (m *taskManager) finishLocked(id, state, errMsg string, outcome taskOutcome
 	}
 	if ch, ok := m.done[id]; ok {
 		close(ch)
+		delete(m.done, id)
 	}
+	delete(m.cancels, id)
 	m.saveLocked()
 }
 
@@ -460,7 +582,7 @@ func utf16Length(s string) int {
 	return n
 }
 
-func (s *Server) agentRunTask(r *http.Request, args map[string]any) (any, string) {
+func (s *Server) agentRunTask(r *http.Request, caller agentCallerPayload, args map[string]any) (any, string) {
 	agent := strings.ToLower(strings.TrimSpace(stringArg(args, "agent")))
 	if agent != "codex" && agent != "zcode" {
 		return nil, "agent 只支持 codex 或 zcode"
@@ -542,7 +664,29 @@ func (s *Server) agentRunTask(r *http.Request, args map[string]any) (any, string
 	if wait > agentTaskMaxWaitSec {
 		wait = agentTaskMaxWaitSec
 	}
-	t, err := s.tasks.Start(taskRequest{
+	idemKey, idemErr := parseIdempotencyKey(args)
+	if idemErr != "" {
+		return nil, idemErr
+	}
+	attr := taskAttribution{IdempotencyKey: idemKey}
+	if sess, ok := s.resolveCaller(caller); ok {
+		attr.CallerClient = sess.Agent
+		attr.CallerKey = sess.Key
+		attr.CallerSessionID = sess.SessionID
+	} else if client := normalizeClient(caller.Client); client != "" {
+		attr.CallerClient = client
+	}
+	if idemKey != "" {
+		s.taskIdemMu.Lock()
+		defer s.taskIdemMu.Unlock()
+		if existing, ok := s.tasks.FindByIdempotency(attr.CallerKey, idemKey, s.nowMs(), taskIdempotencyWindowMs); ok {
+			if wait > 0 && !isTerminalTaskState(existing.State) {
+				existing, _ = s.tasks.Wait(r.Context(), existing.ID, time.Duration(wait)*time.Second)
+			}
+			return existing, ""
+		}
+	}
+	t, err := s.tasks.StartAttributed(taskRequest{
 		Agent:      agent,
 		Prompt:     prompt,
 		CWD:        abs,
@@ -550,7 +694,7 @@ func (s *Server) agentRunTask(r *http.Request, args map[string]any) (any, string
 		Mode:       mode,
 		Resume:     resume,
 		TimeoutSec: timeoutSec,
-	})
+	}, attr)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -582,6 +726,24 @@ func (s *Server) agentGetTask(r *http.Request, args map[string]any) (any, string
 	return t, ""
 }
 
+func (s *Server) agentCancelTask(args map[string]any) (any, string) {
+	id := strings.TrimSpace(stringArg(args, "id"))
+	if id == "" {
+		return nil, "id 必填（run_task 返回的任务 id）"
+	}
+	t, err := s.tasks.Cancel(id)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if !isTerminalTaskState(t.State) {
+		got, ok := s.tasks.Wait(context.Background(), id, 5*time.Second)
+		if ok {
+			t = got
+		}
+	}
+	return t, ""
+}
+
 func (s *Server) handleAgentTasksList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.tasks.List()})
 }
@@ -599,7 +761,7 @@ func (s *Server) handleAgentTaskCreate(w http.ResponseWriter, r *http.Request) {
 		args = map[string]any{}
 	}
 	args["wait"] = 0
-	result, errText := s.agentRunTask(r, args)
+	result, errText := s.agentRunTask(r, agentCallerPayload{}, args)
 	if errText != "" {
 		writeError(w, http.StatusBadRequest, errText)
 		return

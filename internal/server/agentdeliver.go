@@ -16,7 +16,37 @@ func (s *Server) codexCLIAvailable() bool {
 // true: can deliver (now or when the current turn ends); false: cannot
 // deliver, with reason; nil: only at the end of the session's next turn,
 // with reason.
+func (s *Server) sessionLive(sess model.Session) (bool, string) {
+	if sess.ACPManaged {
+		if s.ACP != nil && s.ACP.HasSession(sess.Key) {
+			return true, ""
+		}
+		return false, "ACP 会话已断开或不在当前 ACP 进程中"
+	}
+	if sess.LastEvent == "SessionEnd" {
+		return false, "会话已结束"
+	}
+	if len(sess.HookPIDs) == 0 {
+		// After a daemon restart HookPIDs are cleared; fall back to recency
+		// rather than treating every restored session as dead.
+		return true, ""
+	}
+	alive := s.pidAlive
+	if alive == nil {
+		alive = defaultPIDAlive
+	}
+	for _, pid := range sess.HookPIDs {
+		if alive(pid) {
+			return true, ""
+		}
+	}
+	return false, "会话进程已退出"
+}
+
 func (s *Server) agentReachability(sess model.Session) (any, string) {
+	if live, reason := s.sessionLive(sess); !live {
+		return false, reason
+	}
 	if sess.ACPManaged {
 		return true, "ACP 会话会立即收到"
 	}
@@ -64,7 +94,14 @@ func (s *Server) deliverSessionMessage(sess model.Session, msg model.Message) (s
 			return "failed", "未找到 codex 命令"
 		}
 		if !s.Store.BeginDelivery(msg.ID, "codex-queue") {
-			return "queued", "消息已被 get_replies 读取，不再重复投递"
+			switch s.Store.DeliveryStatus(msg.ID) {
+			case "failed":
+				return "failed", "消息排队超时未投递，已过期"
+			case "cancelled":
+				return "queued", "消息已被 get_replies 读取，不再重复投递"
+			default:
+				return "queued", "消息已被 get_replies 读取，不再重复投递"
+			}
 		}
 		go s.deliverCodexQueue(msg)
 		if active {
