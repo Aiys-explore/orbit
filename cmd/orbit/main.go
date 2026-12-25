@@ -30,12 +30,15 @@ import (
 	"orbit/internal/store"
 	"orbit/internal/tray"
 	"orbit/internal/uninstall"
+	"orbit/internal/update"
+	"orbit/internal/version"
 	"orbit/internal/webview2"
 )
 
-const version = "0.1.3"
-
 func main() {
+	if exe, err := executablePath(); err == nil {
+		_ = update.CleanupOld(exe)
+	}
 	os.Exit(run(os.Args[1:]))
 }
 
@@ -56,8 +59,10 @@ func run(args []string) int {
 		return uninstallCommand(args[1:])
 	case "status":
 		return statusCommand()
+	case "update":
+		return updateCommand(args[1:])
 	case "version", "--version", "-v":
-		fmt.Println("orbit " + version)
+		fmt.Println("orbit " + version.String())
 		return 0
 	case "help", "--help", "-h":
 		usage()
@@ -79,6 +84,7 @@ func usage() {
   orbit install [--agent <agent>]
   orbit uninstall [--agent <agent>] [--full] [--keep-data]
   orbit status
+  orbit update [--check] [--prerelease] [--force] [--no-restart]
   orbit version
 
 uninstall --full 会停止运行中的 Orbit、移除全部 Agent 的 hooks 与 MCP 配置、
@@ -93,7 +99,7 @@ func mcpCommand(args []string) int {
 		fmt.Fprintln(os.Stderr, "mcp 参数无效:", err)
 		return 2
 	}
-	return mcp.Run(mcp.Options{Client: strings.TrimSpace(*client), Version: version})
+	return mcp.Run(mcp.Options{Client: strings.TrimSpace(*client), Version: version.String()})
 }
 
 func hookCommand(args []string) int {
@@ -341,7 +347,9 @@ func serve(args []string) int {
 	}
 	acpMgr := acp.NewManager(st)
 	acpMgr.SetMCPExe(exe)
-	handler := server.New(st, token, exe, version, acpMgr)
+	acpMgr.SetVersion(version.String())
+	handler := server.New(st, token, exe, version.String(), acpMgr)
+	handler.RestartArgs = append([]string{"serve"}, args...)
 	panelHost = webview2.New(config.DataDir(), panelEdgeFlags)
 	handler.OpenPanel = func() { go openPanel(panelURL) }
 	httpSrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}

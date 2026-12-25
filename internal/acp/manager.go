@@ -17,6 +17,7 @@ import (
 	"orbit/internal/config"
 	"orbit/internal/model"
 	"orbit/internal/store"
+	"orbit/internal/version"
 )
 
 const (
@@ -68,6 +69,7 @@ type Manager struct {
 	sessions map[string]*acpSession
 	command  string
 	mcpExe   string
+	appVer   string
 	lastErr  string
 	stderr   *ringBuffer
 }
@@ -88,6 +90,23 @@ func (m *Manager) SetMCPExe(exe string) {
 	m.mu.Lock()
 	m.mcpExe = strings.TrimSpace(exe)
 	m.mu.Unlock()
+}
+
+// SetVersion sets the Orbit version reported to the ACP agent.
+func (m *Manager) SetVersion(v string) {
+	m.mu.Lock()
+	m.appVer = strings.TrimSpace(v)
+	m.mu.Unlock()
+}
+
+func (m *Manager) clientVersion() string {
+	m.mu.Lock()
+	v := m.appVer
+	m.mu.Unlock()
+	if v == "" {
+		return version.String()
+	}
+	return v
 }
 
 // Status reports whether the ACP bridge can run.
@@ -169,7 +188,7 @@ func (m *Manager) ensureProcessLocked(cwd string, configured []string) (*process
 		initParams := map[string]any{
 			"protocolVersion":    protocolVersion,
 			"clientCapabilities": map[string]any{},
-			"clientInfo":         map[string]any{"name": "orbit", "version": "0.1.3"},
+			"clientInfo":         map[string]any{"name": "orbit", "version": m.clientVersion()},
 		}
 		_, initErr := p.conn.Request(initCtx, "initialize", initParams)
 		cancel()
