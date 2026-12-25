@@ -68,7 +68,7 @@ go build -o orbit.exe ./cmd/orbit
 .\orbit.exe
 ```
 
-启动后的默认行为（两种方式相同）：启动本地服务、显示悬浮灵动岛 HUD 与托盘图标，并在 daemon 进程内的原生 WebView2 窗口（Microsoft Edge WebView2 Runtime，使用独立数据目录 `panel-webview2` 与精简浏览器参数）中打开面板；WebView2 运行时不可用、平台不支持（仅 `windows/amd64`）或创建失败时，自动回退 Microsoft Edge 应用窗口（无地址栏与标签页，独立配置目录 `panel-edge`），二者都不可用时回退默认浏览器。再次运行会复用已经运行的实例，并将已打开的面板窗口带到前台。
+启动后的默认行为（两种方式相同）：启动本地服务、显示悬浮灵动岛 HUD 与托盘图标，并在 daemon 进程内的原生 WebView2 窗口（Microsoft Edge WebView2 Runtime，使用独立数据目录 `panel-webview2` 与精简浏览器参数）中打开面板；WebView2 运行时不可用、平台不支持（仅 `windows/amd64`）或创建失败时，自动回退 Microsoft Edge 应用窗口（无地址栏与标签页，独立配置目录 `panel-edge`），二者都不可用时回退默认浏览器。再次运行会通过 Windows 命名互斥锁与 `daemon.json` 健康检查复用已经运行的实例，并将已打开的面板窗口带到前台。
 
 ```powershell
 .\orbit.exe serve --no-hud --no-tray --no-browser --port 18765
@@ -77,8 +77,9 @@ go build -o orbit.exe ./cmd/orbit
 .\orbit.exe help
 ```
 
-- 数据目录：`%LOCALAPPDATA%\Orbit`（可用 `ORBIT_DATA_DIR` 覆盖），包含 `daemon.json`（PID、端口、访问令牌）、`state.json`、`settings.json`、`hud.json`（悬浮 HUD 停靠位置、胶囊大小与外观）、`actions.log`（点击会话动作的 JSONL 记录）、`panel-webview2`（WebView2 面板用户数据目录）、`WebView2Loader.dll`（从 `orbit.exe` 内嵌的官方 x64 loader 解出的文件），以及 `panel-edge`（Edge 回退窗口的独立配置目录）。
-- 面板地址会带令牌参数打开；令牌也会在 `daemon.json` 中。静态页面本身不含数据，`/api/*` 与 `/api/events` 需要令牌（`X-Orbit-Token` 请求头、`Authorization: Bearer` 或 `?token=`）。
+- 数据目录：`%LOCALAPPDATA%\Orbit`（可用 `ORBIT_DATA_DIR` 覆盖），包含 `daemon.json`（PID、端口、访问令牌）、`state.json`、`tasks.json`、`settings.json`、`hud.json`（悬浮 HUD 停靠位置、胶囊大小与外观）、`actions.log`（点击会话动作的 JSONL 记录）、`panel-webview2`（WebView2 面板用户数据目录）、`WebView2Loader.dll`（从 `orbit.exe` 内嵌的官方 x64 loader 解出的文件），以及 `panel-edge`（Edge 回退窗口的独立配置目录）。`state.json` 与 `tasks.json` 带 `schema_version`（当前为 1；无该字段的旧文件仍可加载），写入采用临时文件 + 替换；无法解析时会先改名为 `.corrupt.<timestamp>.bak` 再以空状态启动，避免静默覆盖。
+- 面板地址会带令牌参数打开；令牌也会在 `daemon.json` 中。静态页面本身不含数据，`/api/*` 与 `/api/events` 需要令牌（`X-Orbit-Token` 请求头、`Authorization: Bearer` 或 `?token=`）。本地 HTTP 还会校验 `Host` 仅为回环地址，并在请求带 `Origin` 时要求其为回环来源，以降低 DNS 重绑定与跨站请求风险。
+- 开机自动启动：`.\orbit.exe autostart enable` 会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写入 Orbit；`autostart disable` / `autostart status` 用于关闭与查询。一键卸载会清除该启动项。
 - 托盘右键菜单：打开面板 / 退出。
 - 不需要悬浮 HUD 时可使用 `--no-hud` 或环境变量 `ORBIT_NO_HUD=1`。
 - 面板引擎默认 WebView2；可用环境变量 `ORBIT_PANEL_ENGINE=edge` 强制回退 Edge 应用窗口，`ORBIT_PANEL_ENGINE=browser` 直接使用默认浏览器。
@@ -240,6 +241,7 @@ orbit mcp [--client=<codex|zcode|...>]   （--mcp 为兼容旧配置的等价写
 orbit hook --agent <claude|codex|zcode|minimax-code|deepseek>
 orbit install [--agent <agent>]
 orbit uninstall [--agent <agent>]
+orbit autostart [status|enable|disable]
 orbit status
 orbit version
 ```
@@ -266,7 +268,7 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 
 - 仅支持 Windows 10 / 11（`windows/amd64`）；HUD 只读取主屏工作区（多显示器下不会跟随到副屏），不同系统缩放比例组合下的显示位置未逐一验收。
 - 网页以桌面宽度为主设计；窄屏布局（860×820 与 390×844）已用无头 Chrome 验收，未在真实手机浏览器或触屏设备上验收。
-- 跨 Agent 消息、任务与设置数据只保存在本机 `%LOCALAPPDATA%\Orbit`；服务只监听 `127.0.0.1`，`/api/*` 需要访问令牌。
+- 跨 Agent 消息、任务与设置数据只保存在本机 `%LOCALAPPDATA%\Orbit`；服务只监听 `127.0.0.1`，`/api/*` 需要访问令牌，并校验回环 `Host` / `Origin`。
 - MiniMax Code 原生 hooks 的审批只能在 MiniMax Code 内处理；面板与 HUD 可直接操作审批的只有 Claude Code / Codex / ZCode 与 ACP 托管会话。
 - 干净 Windows 机器上的首次运行提示（UAC / SmartScreen / 杀毒软件）尚未实测：当前构建未嵌入 UAC manifest（64 位程序默认 `asInvoker`，预期不弹 UAC），SmartScreen 与杀软提示取决于是否带 MOTW 及目标机设置；手工核对清单见 [docs/verification.md](docs/verification.md)。
 - 未在本机真机验证：Claude Code、DeepSeek Harness 与 `mcode` CLI 的真实会话流程；Codex 交互式会话中的消息续跑（按官方 hooks 文档实现并有接口级测试）；重启客户端后真实 Codex / ZCode 会话之间的完整跨 Agent 来回对话；真实卸载 WebView2 Runtime 的回退路径（已用模拟方式验证自动回退 Edge）；真实 WebView2 面板窗口内的逐项交互（多由无头 Chrome、离屏渲染与单测覆盖）。

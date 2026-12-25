@@ -4,6 +4,7 @@
 
 **已验证**
 
+- daemon 可靠性与本地状态（本轮）：Windows 命名互斥锁 + 非 Windows flock 单实例锁（`TestAcquireDaemonExclusive`）；`Host`/`Origin` 回环校验（`TestAllowLocalRequest`、`TestHostAndOriginHTTPGuard`）；`state.json` / `tasks.json` 的 `schema_version`、旧无版本文件加载、损坏文件 `.corrupt.<timestamp>.bak` 隔离（`TestStoreQuarantinesCorruptState`、`TestTaskManagerQuarantinesCorruptTasks`）；Windows 登录自动启动 CLI/API 与卸载清理（`internal/autostart`、`GET/POST /api/autostart`）。
 - `go test ./...`：状态存储、hook 输入解析与输出格式、各 Agent 配置安装/卸载（含旧版其他 HUD 构建的 handler 保留不接管）、HTTP API 与 SSE（含 `POST /api/panel/open` 的令牌校验与回调触发）、品牌图标嵌入与 PNG/ICO 校验、网页品牌位与图标路由、ACP 客户端（使用 fake ACP 服务验证审批与消息）、托盘窗口创建与退出；HUD 的停靠计算与持久化、胶囊缩放归一化与滚轮步进、70%/100%/140% 下四边布局与命中区域（面板尺寸保持不变）、状态聚合、审批选项映射、消息/事件说话检测、画布光栅与裁剪、文本蒙版、场景渲染、操作回调、真实分层窗口创建与 `Run`/`Quit` 退出；WebView2 宿主的内嵌 loader 校验/解出、x64 架构门槛、COM 回调的 `QueryInterface`/引用计数与 `HRESULT` 判定；Edge 应用窗口参数（含精简参数）与可执行文件查找、面板窗口标题分类（`Orbit` / `Orbit · 连接中` / `Orbit · 未连接`）、启动单飞锁与跨进程命名信号量启动槽。
 - 跨 Agent MCP：`list_sessions` / `send_message` / `get_replies` 的工具 schema、MCP 协议握手与工具调用、调用方识别（Codex `_meta`、Claude 环境变量、进程祖先链）、长轮询、回复保留与过期、已读/取消重复投递、拒绝发给自身或不可达会话、拒绝 `steer` / `model` / `replaces`、daemon 不可用提示。
 - 临时配置目录下的真实可执行文件端到端：hook shim 调用、审批等待/返回、排队消息在 Stop hook 注入、面板安装/卸载 hooks、单实例复用、托盘优雅退出、PowerShell 编码命令包装 stdin 转发、网页桌面宽度验收。

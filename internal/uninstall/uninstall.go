@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"orbit/internal/autostart"
 	"orbit/internal/config"
 	"orbit/internal/hooks"
 	"orbit/internal/mcpconfig"
@@ -87,6 +88,9 @@ func Run(opts Options) Result {
 
 	res.AgentsFailed = removeAgents(opts.ExePath, log)
 	res.Failed += res.AgentsFailed
+	if err := removeAutostart(log); err != nil {
+		res.Failed++
+	}
 
 	switch {
 	case opts.KeepData:
@@ -253,6 +257,27 @@ func samePath(a, b string) bool {
 		cb = abs
 	}
 	return strings.EqualFold(filepath.Clean(ca), filepath.Clean(cb))
+}
+
+func removeAutostart(log func(string)) error {
+	st, err := autostart.Get()
+	if err != nil {
+		log("✗ 读取开机自动启动失败: " + err.Error())
+		return err
+	}
+	if !st.Supported {
+		return nil
+	}
+	if err := autostart.Disable(); err != nil {
+		log("✗ 移除开机自动启动失败: " + err.Error())
+		return err
+	}
+	if st.Enabled {
+		log("✓ 已移除开机自动启动")
+	} else {
+		log("· 未发现开机自动启动")
+	}
+	return nil
 }
 
 func removeAgents(exe string, log func(string)) int {

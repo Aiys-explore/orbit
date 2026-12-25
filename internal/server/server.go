@@ -80,12 +80,18 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	mux.HandleFunc("POST /api/acp/stop", s.auth(s.handleACPStop))
 	mux.HandleFunc("GET /api/settings", s.auth(s.handleGetSettings))
 	mux.HandleFunc("POST /api/settings", s.auth(s.handleSaveSettings))
+	mux.HandleFunc("GET /api/autostart", s.auth(s.handleGetAutostart))
+	mux.HandleFunc("POST /api/autostart", s.auth(s.handleSetAutostart))
 	s.mux = mux
 	return s
 }
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !allowLocalRequest(r.Host, r.Header.Get("Origin")) {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
