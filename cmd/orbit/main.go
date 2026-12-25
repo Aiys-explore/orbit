@@ -19,10 +19,12 @@ import (
 	"time"
 
 	"orbit/internal/acp"
+	"orbit/internal/autostart"
 	"orbit/internal/config"
 	"orbit/internal/hookcmd"
 	"orbit/internal/hooks"
 	"orbit/internal/hud"
+	"orbit/internal/instance"
 	"orbit/internal/mcp"
 	"orbit/internal/mcpconfig"
 	"orbit/internal/model"
@@ -59,6 +61,8 @@ func run(args []string) int {
 		return uninstallCommand(args[1:])
 	case "status":
 		return statusCommand()
+	case "autostart":
+		return autostartCommand(args[1:])
 	case "update":
 		return updateCommand(args[1:])
 	case "version", "--version", "-v":
@@ -83,12 +87,14 @@ func usage() {
   orbit mcp [--client=<agent>]
   orbit install [--agent <agent>]
   orbit uninstall [--agent <agent>] [--full] [--keep-data]
+  orbit autostart [status|enable|disable]
   orbit status
   orbit update [--check] [--prerelease] [--force] [--no-restart]
   orbit version
 
 uninstall --full 会停止运行中的 Orbit、移除全部 Agent 的 hooks 与 MCP 配置、
-删除数据目录，并在退出后删除 orbit.exe 自身（加 --keep-data 可保留数据目录）。`)
+删除数据目录，并在退出后删除 orbit.exe 自身（加 --keep-data 可保留数据目录）。
+autostart 管理当前用户登录后是否自动启动 Orbit（Windows HKCU Run）。`)
 }
 
 func mcpCommand(args []string) int {
@@ -250,6 +256,51 @@ func uninstallCommand(args []string) int {
 	return 0
 }
 
+func autostartCommand(args []string) int {
+	action := "status"
+	if len(args) > 0 {
+		action = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	switch action {
+	case "status", "":
+		st, err := autostart.Get()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "读取开机自动启动失败:", err)
+			return 1
+		}
+		data, err := json.MarshalIndent(st, "", "  ")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println(string(data))
+		return 0
+	case "enable", "on":
+		exe, err := executablePath()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "无法获取程序路径:", err)
+			return 1
+		}
+		if err := autostart.Enable(exe); err != nil {
+			fmt.Fprintln(os.Stderr, "启用开机自动启动失败:", err)
+			return 1
+		}
+		fmt.Println("已启用开机自动启动")
+		return 0
+	case "disable", "off":
+		if err := autostart.Disable(); err != nil {
+			fmt.Fprintln(os.Stderr, "关闭开机自动启动失败:", err)
+			return 1
+		}
+		fmt.Println("已关闭开机自动启动")
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "未知 autostart 操作: %s\n", action)
+		fmt.Fprintln(os.Stderr, "用法: orbit autostart [status|enable|disable]")
+		return 2
+	}
+}
+
 func statusCommand() int {
 	exe, _ := executablePath()
 	list := hooks.AllStatus(exe)
@@ -311,20 +362,21 @@ func serve(args []string) int {
 		fmt.Fprintln(os.Stderr, "无法创建数据目录:", err)
 		return 1
 	}
-	if existing := probeExistingDaemon(); existing != nil {
-		panelURL := existing.URL + "/?token=" + existing.Token
-		fmt.Printf("Orbit 已在运行: %s (PID %d)\n", existing.URL, existing.PID)
-		if !*noBrowser {
-			if err := requestPanelOpen(existing); err != nil {
-				// Older daemons have no panel endpoint; keep the previous
-				// external-window fallback so this short-lived process does
-				// not own the window.
-				if err := startPanel(panelURL); err != nil {
-					_ = startBrowser(panelURL)
-				}
-			}
+	lock, lockErr := instance.AcquireDaemon()
+	if errors.Is(lockErr, instance.ErrAlreadyRunning) {
+		if existing := waitForExistingDaemon(5 * time.Second); existing != nil {
+			return reuseExistingDaemon(existing, *noBrowser)
 		}
-		return 0
+		fmt.Fprintln(os.Stderr, "Orbit 已在运行，但本地服务尚未就绪")
+		return 1
+	}
+	if lockErr != nil {
+		fmt.Fprintln(os.Stderr, "无法获取单实例锁:", lockErr)
+		return 1
+	}
+	defer lock.Release()
+	if existing := probeExistingDaemon(); existing != nil {
+		return reuseExistingDaemon(existing, *noBrowser)
 	}
 	exe, err := executablePath()
 	if err != nil {
@@ -515,6 +567,35 @@ func serve(args []string) int {
 	}
 	config.RemoveDaemonInfo(actualPort)
 	return 0
+}
+
+func reuseExistingDaemon(existing *model.DaemonInfo, noBrowser bool) int {
+	panelURL := existing.URL + "/?token=" + existing.Token
+	fmt.Printf("Orbit 已在运行: %s (PID %d)\n", existing.URL, existing.PID)
+	if !noBrowser {
+		if err := requestPanelOpen(existing); err != nil {
+			// Older daemons have no panel endpoint; keep the previous
+			// external-window fallback so this short-lived process does
+			// not own the window.
+			if err := startPanel(panelURL); err != nil {
+				_ = startBrowser(panelURL)
+			}
+		}
+	}
+	return 0
+}
+
+func waitForExistingDaemon(timeout time.Duration) *model.DaemonInfo {
+	deadline := time.Now().Add(timeout)
+	for {
+		if existing := probeExistingDaemon(); existing != nil {
+			return existing
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 var panelHost *webview2.Host

@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"orbit/internal/model"
+	"orbit/internal/persist"
 )
 
 // Store is the in-memory state with JSON persistence and change notifications.
@@ -30,9 +30,11 @@ type Store struct {
 	timelineSeq    uint64
 	turnsRev       uint64
 	claimedUserMsg map[string]bool
+	persistOK      bool
 }
 
 type persisted struct {
+	SchemaVersion int                               `json:"schema_version"`
 	Sessions      map[string]*model.Session         `json:"sessions"`
 	Messages      []*model.Message                  `json:"messages"`
 	AgentMessages []*model.AgentMessage             `json:"agentMessages,omitempty"`
@@ -52,6 +54,7 @@ func New(path string) *Store {
 		subs:      map[chan struct{}]struct{}{},
 		path:      path,
 		now:       time.Now,
+		persistOK: path != "",
 	}
 	s.load()
 	return s
@@ -67,6 +70,9 @@ func (s *Store) load() {
 	}
 	var p persisted
 	if json.Unmarshal(data, &p) != nil {
+		if _, bakErr := persist.QuarantineCorrupt(s.path, s.now()); bakErr != nil {
+			s.persistOK = false
+		}
 		return
 	}
 	changed := false
@@ -140,31 +146,28 @@ func (s *Store) load() {
 	if s.loadTurns(p.Turns) {
 		changed = true
 	}
+	if p.SchemaVersion != persist.CurrentSchemaVersion {
+		changed = true
+	}
 	if changed {
 		s.saveLocked()
 	}
 }
 
 func (s *Store) saveLocked() {
-	if s.path == "" {
+	if s.path == "" || !s.persistOK {
 		return
 	}
-	p := persisted{Sessions: s.sessions, Messages: s.messages, AgentMessages: s.agentMsgs, Turns: s.turns, TurnsRev: s.turnsRev, Timeline: s.timeline}
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return
+	p := persisted{
+		SchemaVersion: persist.CurrentSchemaVersion,
+		Sessions:      s.sessions,
+		Messages:      s.messages,
+		AgentMessages: s.agentMsgs,
+		Turns:         s.turns,
+		TurnsRev:      s.turnsRev,
+		Timeline:      s.timeline,
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-	}
+	_ = persist.WriteJSON(s.path, p)
 }
 
 func (s *Store) notifyLocked() {

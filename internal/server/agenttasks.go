@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"orbit/internal/persist"
 	"orbit/internal/store"
 )
 
@@ -94,7 +95,8 @@ type agentTask struct {
 }
 
 type persistedTasks struct {
-	Tasks []*agentTask `json:"tasks"`
+	SchemaVersion int          `json:"schema_version"`
+	Tasks         []*agentTask `json:"tasks"`
 }
 
 type taskManager struct {
@@ -111,6 +113,7 @@ type taskManager struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	stopped         bool
+	persistOK       bool
 }
 
 func newTaskManager(path string, maxConcurrent int) *taskManager {
@@ -129,6 +132,7 @@ func newTaskManager(path string, maxConcurrent int) *taskManager {
 		sem:             make(chan struct{}, maxConcurrent),
 		ctx:             ctx,
 		cancel:          cancel,
+		persistOK:       path != "",
 	}
 	m.load()
 	return m
@@ -144,6 +148,9 @@ func (m *taskManager) load() {
 	}
 	var p persistedTasks
 	if json.Unmarshal(data, &p) != nil {
+		if _, bakErr := persist.QuarantineCorrupt(m.path, m.now()); bakErr != nil {
+			m.persistOK = false
+		}
 		return
 	}
 	now := m.now().UnixMilli()
@@ -170,36 +177,28 @@ func (m *taskManager) load() {
 	if m.pruneLocked() {
 		changed = true
 	}
+	if p.SchemaVersion != persist.CurrentSchemaVersion {
+		changed = true
+	}
 	if changed {
 		m.saveLocked()
 	}
 }
 
 func (m *taskManager) saveLocked() {
-	if m.path == "" {
+	if m.path == "" || !m.persistOK {
 		return
 	}
-	p := persistedTasks{Tasks: make([]*agentTask, 0, len(m.order))}
+	p := persistedTasks{
+		SchemaVersion: persist.CurrentSchemaVersion,
+		Tasks:         make([]*agentTask, 0, len(m.order)),
+	}
 	for _, id := range m.order {
 		if t := m.tasks[id]; t != nil {
 			p.Tasks = append(p.Tasks, t)
 		}
 	}
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return
-	}
-	dir := filepath.Dir(m.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	tmp := m.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
-	}
-	if err := os.Rename(tmp, m.path); err != nil {
-		_ = os.Remove(tmp)
-	}
+	_ = persist.WriteJSON(m.path, p)
 }
 
 // pruneLocked drops the oldest finished tasks once the retention limit is
