@@ -19,6 +19,7 @@ import (
 	"orbit/internal/model"
 	"orbit/internal/openapp"
 	"orbit/internal/store"
+	"orbit/internal/update"
 	"orbit/internal/web"
 )
 
@@ -33,6 +34,8 @@ type Server struct {
 	FocusApp        func(string) openapp.FocusResult
 	OpenPanel       func()
 	Shutdown        func()
+	RestartArgs     []string
+	UpdateClient    *update.Client
 	tasks           *taskManager
 	mux             *http.ServeMux
 	titles          externalTitleCache
@@ -71,6 +74,8 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	mux.HandleFunc("POST /api/sessions/open", s.auth(s.handleOpenSession))
 	mux.HandleFunc("POST /api/panel/open", s.auth(s.handlePanelOpen))
 	mux.HandleFunc("POST /api/shutdown", s.auth(s.handleShutdown))
+	mux.HandleFunc("GET /api/update", s.auth(s.handleUpdateCheck))
+	mux.HandleFunc("POST /api/update", s.auth(s.handleUpdateApply))
 	mux.HandleFunc("POST /api/agent-tools/{name}", s.auth(s.handleAgentTool))
 	mux.HandleFunc("GET /api/agent-tasks", s.auth(s.handleAgentTasksList))
 	mux.HandleFunc("POST /api/agent-tasks", s.auth(s.handleAgentTaskCreate))
