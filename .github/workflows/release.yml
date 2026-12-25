@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Test
+        run: go test ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build Windows binaries
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
+          mkdir -p dist
+          LDFLAGS="-s -w -X orbit/internal/version.Version=${VERSION}"
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/orbit.exe ./cmd/orbit
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/orbit-uninstall.exe ./cmd/orbit-uninstall
+          printf 'Orbit v%s · Windows 10 / 11 x64\r\n\r\n解压后双击 orbit.exe 运行。升级请在原目录执行 orbit.exe update，以保持 hooks 与 MCP 中的绝对路径不变。\r\n' "$VERSION" > dist/README.txt
+          if [ -f docs/media/orbit-intro.mp4 ]; then
+            cp docs/media/orbit-intro.mp4 dist/orbit-intro.mp4
+          fi
+          (cd dist && zip -q orbit-windows-amd64.zip orbit.exe orbit-uninstall.exe README.txt)
+          (cd dist && sha256sum orbit.exe orbit-uninstall.exe orbit-windows-amd64.zip > SHA256SUMS.txt)
+          if [ -f dist/orbit-intro.mp4 ]; then
+            (cd dist && sha256sum orbit-intro.mp4 >> SHA256SUMS.txt)
+          fi
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/orbit.exe
+            dist/orbit-uninstall.exe
+            dist/orbit-windows-amd64.zip
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
