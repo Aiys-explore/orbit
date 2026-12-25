@@ -90,7 +90,7 @@ func TestAgentListSessionsAndCallerResolution(t *testing.T) {
 		switch row["client"] {
 		case "codex":
 			sawCodex = true
-			if row["id"] != "c1" || row["self"] != true || row["state"] != "running" || row["reachable"] != true {
+			if row["id"] != "codex:c1" || row["sessionId"] != "c1" || row["self"] != true || row["state"] != "running" || row["reachable"] != true || row["live"] != true {
 				t.Fatalf("codex row = %+v", row)
 			}
 			if !strings.Contains(row["reason"].(string), "Stop hook") {
@@ -98,7 +98,7 @@ func TestAgentListSessionsAndCallerResolution(t *testing.T) {
 			}
 		case "zcode":
 			sawZCode = true
-			if row["id"] != "z1" || row["self"] != false || row["state"] != "running" || row["reachable"] != true {
+			if row["id"] != "zcode:z1" || row["sessionId"] != "z1" || row["self"] != false || row["state"] != "running" || row["reachable"] != true || row["live"] != true {
 				t.Fatalf("zcode row = %+v", row)
 			}
 		}
@@ -183,7 +183,7 @@ func TestACPMiniMaxHooksRecordChainForMCPCaller(t *testing.T) {
 	found := false
 	for _, r := range out["sessions"].([]any) {
 		row := r.(map[string]any)
-		if row["client"] == "minimax-code" && row["id"] == "acp-m1" {
+		if row["client"] == "minimax-code" && row["sessionId"] == "acp-m1" {
 			found = true
 			if row["self"] != true {
 				t.Fatalf("acp session should resolve self via process chain: %+v", row)
@@ -205,7 +205,7 @@ func agentSessionIsSelf(out map[string]any, client, id string) bool {
 	rows, _ := out["sessions"].([]any)
 	for _, r := range rows {
 		row, ok := r.(map[string]any)
-		if ok && row["client"] == client && row["id"] == id && row["self"] == true {
+		if ok && row["client"] == client && (row["id"] == id || row["sessionId"] == id || row["key"] == client+":"+id) && row["self"] == true {
 			return true
 		}
 	}
@@ -593,7 +593,7 @@ func TestSendMessageRefusesOfflineTarget(t *testing.T) {
 	found := false
 	for _, r := range out["sessions"].([]any) {
 		row := r.(map[string]any)
-		if row["client"] == "zcode" && row["id"] == "z-off" {
+		if row["client"] == "zcode" && row["sessionId"] == "z-off" {
 			found = true
 			if row["reachable"] != false || !strings.Contains(row["reason"].(string), "未安装 Orbit hooks") {
 				t.Fatalf("offline zcode row = %+v", row)
@@ -635,7 +635,7 @@ func TestGetRepliesFinalizeRefetchesWhenDeliveryStarts(t *testing.T) {
 		t.Fatal("RecordAgentReply failed")
 	}
 
-	rows, given, reason := e.srv.agentReplyRows("codex:c1", parent.ID, false, e.srv.nowMs())
+	rows, given, reason := e.srv.agentReplyRows("codex:c1", parent.ID, false, "", false, e.srv.nowMs())
 	if len(rows) != 1 || rows[0]["state"] != "replied" || len(given[parent.ID]) != 1 {
 		t.Fatalf("initial rows = %+v given=%+v reason=%q", rows, given, reason)
 	}
@@ -643,7 +643,7 @@ func TestGetRepliesFinalizeRefetchesWhenDeliveryStarts(t *testing.T) {
 	if !e.st.BeginDelivery("dm-race", "codex-queue") {
 		t.Fatal("BeginDelivery failed")
 	}
-	rows, reason = e.srv.finalizeReplyRows("codex:c1", parent.ID, false, rows, given, reason)
+	rows, reason = e.srv.finalizeReplyRows("codex:c1", parent.ID, false, "", false, rows, given, reason)
 	if len(rows) != 1 || rows[0]["state"] != "read" {
 		t.Fatalf("rows after concurrent delivery = %+v reason=%q", rows, reason)
 	}
@@ -660,11 +660,11 @@ func TestGetRepliesFinalizeRefetchesWhenDeliveryStarts(t *testing.T) {
 
 	// again:true must not return a reply whose auto-delivery is in flight as
 	// "replied" or cancel/mutate that in-flight delivery.
-	rowsAgain, givenAgain, reasonAgain := e.srv.agentReplyRows("codex:c1", parent.ID, true, e.srv.nowMs())
+	rowsAgain, givenAgain, reasonAgain := e.srv.agentReplyRows("codex:c1", parent.ID, true, "", false, e.srv.nowMs())
 	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "read" || len(givenAgain[parent.ID]) != 0 {
 		t.Fatalf("again rows = %+v given=%+v reason=%q", rowsAgain, givenAgain, reasonAgain)
 	}
-	rowsAgain, _ = e.srv.finalizeReplyRows("codex:c1", parent.ID, true, rowsAgain, givenAgain, reasonAgain)
+	rowsAgain, _ = e.srv.finalizeReplyRows("codex:c1", parent.ID, true, "", false, rowsAgain, givenAgain, reasonAgain)
 	if len(rowsAgain) != 1 || rowsAgain[0]["state"] != "read" {
 		t.Fatalf("again rows after finalize = %+v", rowsAgain)
 	}
@@ -695,14 +695,14 @@ func TestGetRepliesFinalizeRefetchesWhenDeliveryStarts(t *testing.T) {
 	if _, ok := e.st.RecordAgentReply(parent2.ID, reply2, replyMsg2, &dm2); !ok {
 		t.Fatal("RecordAgentReply second failed")
 	}
-	rows2, given2, reason2 := e.srv.agentReplyRows("codex:c1", parent2.ID, true, e.srv.nowMs())
+	rows2, given2, reason2 := e.srv.agentReplyRows("codex:c1", parent2.ID, true, "", false, e.srv.nowMs())
 	if len(rows2) != 1 || rows2[0]["state"] != "replied" {
 		t.Fatalf("again initial rows = %+v reason=%q", rows2, reason2)
 	}
 	if !e.st.BeginDelivery("dm-race-2", "codex-queue") {
 		t.Fatal("BeginDelivery dm-race-2 failed")
 	}
-	rows2, reason2 = e.srv.finalizeReplyRows("codex:c1", parent2.ID, true, rows2, given2, reason2)
+	rows2, reason2 = e.srv.finalizeReplyRows("codex:c1", parent2.ID, true, "", false, rows2, given2, reason2)
 	if len(rows2) != 1 || rows2[0]["state"] != "read" {
 		t.Fatalf("again raced rows = %+v reason=%q", rows2, reason2)
 	}

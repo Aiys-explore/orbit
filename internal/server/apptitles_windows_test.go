@@ -140,7 +140,10 @@ INSERT INTO local_runtime_sessions VALUES ('mvs_blank','   ');
 	rows, _ := res["sessions"].([]map[string]any)
 	for _, row := range rows {
 		client, _ := row["client"].(string)
-		id, _ := row["id"].(string)
+		id, _ := row["sessionId"].(string)
+		if id == "" {
+			id, _ = row["id"].(string)
+		}
 		title, _ := row["title"].(string)
 		listed[client+":"+id] = title
 	}

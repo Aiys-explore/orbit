@@ -136,6 +136,9 @@ func (s *Store) load() {
 		s.applyDeliveryLocked(m.ID, "failed", m.Error)
 		changed = true
 	}
+	if s.expireQueuedAgentMessagesLocked(s.now().UnixMilli()) > 0 {
+		changed = true
+	}
 	if s.loadTimeline(p.Timeline) {
 		changed = true
 	}

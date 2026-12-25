@@ -21,6 +21,11 @@ type AgentMessage struct {
 	Reason            string       `json:"reason,omitempty"`
 	DeliveryMessageID string       `json:"deliveryMessageId,omitempty"`
 	Replies           []AgentReply `json:"replies,omitempty"`
+	// Hop is the reply-chain depth of this message. A new send starts at 1;
+	// each reply increments the parent hop. Zero means a legacy record.
+	Hop int `json:"hop,omitempty"`
+	// IdempotencyKey is the optional caller-supplied retry key for send_message.
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 // AgentReply is one kept reply attached to the message it answers.

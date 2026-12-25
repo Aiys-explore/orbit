@@ -90,6 +90,7 @@ func (s *Store) AddMessage(m model.Message) model.Message {
 func (s *Store) ClaimMessage(agent, sessionKey string) (model.Message, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expireQueuedAgentMessagesLocked(s.now().UnixMilli())
 	for _, m := range s.messages {
 		if m.Status == "queued" && m.Agent == agent && m.SessionKey == sessionKey {
 			m.Status = "delivering"

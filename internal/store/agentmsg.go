@@ -1,6 +1,8 @@
 package store
 
 import (
+	"strings"
+
 	"orbit/internal/model"
 )
 
@@ -8,7 +10,17 @@ import (
 // after it arrived.
 const AgentReplyKeepMs int64 = 60 * 60 * 1000
 
+// AgentQueuedTTLMs is how long a queued cross-agent delivery may wait before
+// Orbit marks it expired instead of injecting a stale message.
+const AgentQueuedTTLMs int64 = 60 * 60 * 1000
+
+// AgentIdempotencyWindowMs is how long send_message remembers an
+// idempotency_key and returns the original result on retry.
+const AgentIdempotencyWindowMs int64 = 24 * 60 * 60 * 1000
+
 const maxAgentMessages = 1000
+
+const expiredQueuedAgentReason = "消息排队超过 1 小时未投递，已过期"
 
 func cloneAgentMessage(m *model.AgentMessage) model.AgentMessage {
 	cp := *m
@@ -190,6 +202,7 @@ func (s *Store) MarkAgentReplyPending(deliveryMsgID string) {
 func (s *Store) BeginDelivery(deliveryMsgID, delivery string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expireQueuedAgentMessagesLocked(s.now().UnixMilli())
 	for _, m := range s.messages {
 		if m.ID != deliveryMsgID || m.Status != "queued" {
 			continue
@@ -394,4 +407,90 @@ func (s *Store) AgentMessagesBySender(fromKey string) []model.AgentMessage {
 		}
 	}
 	return out
+}
+
+// AgentMessageByIdempotency returns the original send_message record for a
+// caller and idempotency key inside the deduplication window.
+func (s *Store) AgentMessageByIdempotency(fromKey, key string, now, windowMs int64) (model.AgentMessage, bool) {
+	fromKey = strings.TrimSpace(fromKey)
+	key = strings.TrimSpace(key)
+	if fromKey == "" || key == "" {
+		return model.AgentMessage{}, false
+	}
+	if windowMs <= 0 {
+		windowMs = AgentIdempotencyWindowMs
+	}
+	cutoff := now - windowMs
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.agentMsgs) - 1; i >= 0; i-- {
+		m := s.agentMsgs[i]
+		if m == nil || m.FromKey != fromKey || m.IdempotencyKey != key {
+			continue
+		}
+		if m.SentAtMs > 0 && m.SentAtMs < cutoff {
+			continue
+		}
+		return cloneAgentMessage(m), true
+	}
+	return model.AgentMessage{}, false
+}
+
+// CountRecentAgentPairMessages counts cross-agent messages exchanged between
+// two sessions since cutoff, in either direction.
+func (s *Store) CountRecentAgentPairMessages(aKey, bKey string, cutoff int64) int {
+	if aKey == "" || bKey == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, m := range s.agentMsgs {
+		if m == nil || m.SentAtMs < cutoff {
+			continue
+		}
+		if (m.FromKey == aKey && m.ToKey == bKey) || (m.FromKey == bKey && m.ToKey == aKey) {
+			n++
+		}
+	}
+	return n
+}
+
+// ExpireQueuedAgentMessages fails still-queued cross-agent deliveries that
+// have waited longer than AgentQueuedTTLMs. It returns the number expired.
+func (s *Store) ExpireQueuedAgentMessages(now int64) int {
+	if now <= 0 {
+		now = s.now().UnixMilli()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.expireQueuedAgentMessagesLocked(now)
+}
+
+func (s *Store) expireQueuedAgentMessagesLocked(now int64) int {
+	cutoff := now - AgentQueuedTTLMs
+	expired := 0
+	for _, m := range s.messages {
+		if m == nil || m.Status != "queued" || m.CreatedAt <= 0 || m.CreatedAt >= cutoff {
+			continue
+		}
+		if !isAgentDeliveryMessage(m) {
+			continue
+		}
+		m.Status = "failed"
+		m.Error = expiredQueuedAgentReason
+		s.applyDeliveryLocked(m.ID, "failed", m.Error)
+		expired++
+	}
+	if expired > 0 {
+		s.changedLocked()
+	}
+	return expired
+}
+
+func isAgentDeliveryMessage(m *model.Message) bool {
+	if m == nil {
+		return false
+	}
+	return strings.HasPrefix(m.From, "agent:") || strings.HasPrefix(m.Delivery, "agent:")
 }

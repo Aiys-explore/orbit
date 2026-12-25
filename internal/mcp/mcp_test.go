@@ -143,7 +143,7 @@ func TestMCPProtocolAndCodexMetaCaller(t *testing.T) {
 	for _, tool := range tools {
 		names[tool.(map[string]any)["name"].(string)] = true
 	}
-	for _, want := range []string{"list_sessions", "send_message", "get_replies", "run_task", "get_task"} {
+	for _, want := range []string{"list_sessions", "send_message", "get_replies", "run_task", "get_task", "cancel_task"} {
 		if !names[want] {
 			t.Fatalf("tool %s missing from %+v", want, names)
 		}
@@ -157,7 +157,7 @@ func TestMCPProtocolAndCodexMetaCaller(t *testing.T) {
 	}
 	selfFound := false
 	for _, row := range listOut.Sessions {
-		if row["client"] == "codex" && row["id"] == "c1" && row["self"] == true {
+		if row["client"] == "codex" && (row["id"] == "codex:c1" || row["sessionId"] == "c1") && row["self"] == true {
 			selfFound = true
 		}
 	}
@@ -208,7 +208,7 @@ func TestMCPClaudeEnvSession(t *testing.T) {
 	}
 	found := false
 	for _, row := range out.Sessions {
-		if row["client"] == "claude" && row["id"] == "claude-1" && row["self"] == true {
+		if row["client"] == "claude" && (row["id"] == "claude:claude-1" || row["sessionId"] == "claude-1") && row["self"] == true {
 			found = true
 		}
 	}
@@ -234,7 +234,7 @@ func TestMCPMiniMaxEnvSession(t *testing.T) {
 	}
 	found := false
 	for _, row := range out.Sessions {
-		if row["client"] == "minimax-code" && row["id"] == "acp-env-1" && row["self"] == true {
+		if row["client"] == "minimax-code" && (row["id"] == "minimax-code:acp-env-1" || row["sessionId"] == "acp-env-1") && row["self"] == true {
 			found = true
 		}
 	}

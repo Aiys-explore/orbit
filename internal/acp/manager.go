@@ -563,6 +563,24 @@ func (m *Manager) worker(p *process, s *acpSession) {
 	}
 }
 
+// HasSession reports whether sessionKey is attached to the current ACP process.
+func (m *Manager) HasSession(sessionKey string) bool {
+	if m == nil || sessionKey == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.proc == nil {
+		return false
+	}
+	for _, s := range m.sessions {
+		if s != nil && s.key == sessionKey {
+			return true
+		}
+	}
+	return false
+}
+
 // SendPrompt queues a user message for an ACP-managed session.
 func (m *Manager) SendPrompt(sessionKey, msgID, text string) error {
 	m.mu.Lock()
