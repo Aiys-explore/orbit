@@ -14,13 +14,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Aiys-explore/orbit/releases/latest/download/orbit-intro.mp4" title="点击下载观看 34 秒完整介绍片">
+  <a href="https://github.com/Aiys-explore/orbit/releases/download/v0.1.3/orbit-intro.mp4" title="点击下载观看 34 秒完整介绍片">
     <img src="docs/media/orbit-intro.gif" width="280" alt="Orbit 介绍片预览（点击观看 34 秒完整 MP4）">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Aiys-explore/orbit/releases/latest/download/orbit-intro.mp4">▶ 观看 34 秒完整介绍片（1080×1920 · MP4）</a>
+  <a href="https://github.com/Aiys-explore/orbit/releases/download/v0.1.3/orbit-intro.mp4">▶ 观看 34 秒完整介绍片（1080×1920 · MP4）</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/Aiys-explore/orbit/releases/latest">⬇ 下载发布版</a>
 </p>
