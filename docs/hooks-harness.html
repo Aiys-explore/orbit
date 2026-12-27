@@ -86,8 +86,7 @@ a{color:#175f9d;text-underline-offset:3px}
 <div class="notes">
 <section><h2>安装、接入和授权是三件事</h2><p><strong>安装</strong>让角色出现。Orbit 根据已知命令或配置判断，残留文件也可能造成误判。<strong>接入</strong>后才有实时事件。<strong>审批</strong>还需要程序支持等待你的决定。</p>
 <p>五种新接入默认只同步状态，另行配对 MCP 收件箱才可收发文字。已有接入按功能可能在本机处理提示词、工具参数和路径。开启前请检查权限。</p></section>
-<section><h2>还有 MCP、ACP 和鹊楼呢？</h2><p><strong>MCP</strong> 让助手按需调用工具，例如查询其他会话。<strong>ACP</strong> 让客户端与运行中的助手双向通信，例如发任务、收进度、答复权限请求。</p>
-<p><strong>鹊楼（magpie-hud）</strong> 是 Magpie 里的另一款状态面板。Orbit 参考它按安装情况展示的做法，也能独立运行。两者都属于观察端。</p></section>
+<section><h2>MCP 和 ACP 有什么区别？</h2><p><strong>MCP</strong> 让助手按需调用工具，例如查询其他会话。<strong>ACP</strong> 让客户端与运行中的助手双向通信，例如发任务、收进度、答复权限请求。</p></section>
 </div>
 <section><h2>怎样为一个会话配对？</h2>
 <p>① 先让状态事件出现在工作台。到「接入与设置」展开对应客户端，查看 MCP 配置示例。保留原配置，只合并 Orbit 的条目，确认路径和程序来源后重新加载客户端。</p>
@@ -95,7 +94,7 @@ a{color:#175f9d;text-underline-offset:3px}
 <p>③ 让助手用 <code>list_sessions</code> 查看地址。用 <code>send_message</code> 发信，接收方用 <code>read_inbox</code> 取件，回信时指定 <code>reply_to</code>。配对只开放收发和会话索引，不授予审批或启动任务的权限。</p>
 <p>④ 空闲时，客户端可调用 <code>read_inbox</code> 并指定 <code>wait: 20</code>。有信就返回，最多等 20 秒。金色信封表示有信待取，取件后才播放交接动画。关闭的客户端不会因此启动。</p>
 <p>配对最多 8 小时。收到会话结束事件、MCP 正常关闭或 Orbit 重启后需重新配对。异常断线时，可在工作台手动解除。消息保存在本机，解除配对不会删除消息。Magpie 只接收配对数量。</p></section>
-<footer>查阅原文（需联网）<a href="https://geminicli.com/docs/hooks/reference/">Gemini CLI 事件</a><a href="https://code.claude.com/docs/en/hooks">Claude Code 审批</a><a href="https://github.com/hongmaple0820/magpie-plugin-pack/tree/main/plugins/magpie-hud">鹊楼说明</a></footer>
+<footer>查阅原文（需联网）<a href="https://geminicli.com/docs/hooks/reference/">Gemini CLI 事件</a><a href="https://code.claude.com/docs/en/hooks">Claude Code 审批</a></footer>
 </main>
 <script>
 const keys=['example','runtime','trigger','hook','payload','send','outcome','caption','label','detail']

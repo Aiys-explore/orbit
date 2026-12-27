@@ -32,14 +32,13 @@ async function main(){
     phase='setup'
     await page.goto(base+'/?token='+info.token)
     await page.locator('button[data-view=setup]').click()
-    await page.locator('.agent-scope summary').click()
     await page.locator('#hooks-guide-open').click()
     const chart=page.frameLocator('#hooks-guide iframe')
+    for(const view of [page,chart]) assert.doesNotMatch(await view.locator('body').innerHTML(),/鹊楼|magpie-hud|对标|agent-scope/i)
     await chart.getByText('等待审批',{exact:true}).click()
     assert.equal(await chart.locator('#outcome').textContent(),'角色提醒你审批')
     await page.locator('#hooks-guide button').click()
     await page.locator('#hooks-guide iframe').waitFor({state:'detached'})
-    await page.locator('.agent-scope summary').click()
     await page.locator('#hud-toggle').click()
     phase='settings'
     await page.locator('[data-role=codex] [data-action=up]').click()

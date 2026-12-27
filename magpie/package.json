@@ -1,6 +1,6 @@
 {
   "name": "orbit-desktop-companion",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Orbit · Windows 上的多 Agent 桌面灵动岛，跟进会话、审批、消息和用量。",
   "author": "Aiys Explore",
   "license": "MIT",
@@ -11,8 +11,8 @@
   "main": "./index.mjs",
   "files": ["index.mjs", "lib", "page", "launch/index.html", "launch/boot.js", "launch/icon.svg", "bin/orbit.exe", "bin/sha256.txt", "LICENSE", "BRANDING.md", "NOTICE*"],
   "magpie": {
-    "name": "Orbit · 多 Agent 桌面灵动岛",
-    "icon": "https://raw.githubusercontent.com/Aiys-explore/orbit/main/docs/brand/orbit-icon.png",
+    "name": "Orbit",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiPgogIDxwYXRoIGQ9Ik0yMS41IDcuNSBINDIuNSBDNTEuOSA3LjUgNTkgMTQuNiA1OSAyNCBWMzAuNSBDNTkgMzkuOSA1MS45IDQ3IDQyLjUgNDcgSDI3IEwxNC41IDU2LjggUTEyLjUgNTguMiAxMi41IDU1LjggVjQzLjcgQzguMSA0MC40IDUgMzUuNiA1IDMwLjUgVjI0IEM1IDE0LjYgMTIuMSA3LjUgMjEuNSA3LjUgWiIgZmlsbD0iIzNhYTVmMiIgc3Ryb2tlPSIjMTYyOTRhIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHBhaW50LW9yZGVyPSJzdHJva2UiLz4KICA8cmVjdCB4PSIyMi40IiB5PSIyMi4yIiB3aWR0aD0iNS44IiBoZWlnaHQ9IjEwLjYiIHJ4PSIyLjkiIGZpbGw9IiMxNjI5NGEiLz4KICA8cmVjdCB4PSIzNS40IiB5PSIyMi4yIiB3aWR0aD0iNS44IiBoZWlnaHQ9IjEwLjYiIHJ4PSIyLjkiIGZpbGw9IiMxNjI5NGEiLz4KICA8Y2lyY2xlIGN4PSI1Ni4yIiBjeT0iMTAuNiIgcj0iNC42IiBmaWxsPSIjZmZkMzVjIiBzdHJva2U9IiMxNjI5NGEiIHN0cm9rZS13aWR0aD0iMy4yIiBwYWludC1vcmRlcj0ic3Ryb2tlIi8+Cjwvc3ZnPgo=",
     "summary": {"zh":"在 Windows 桌面看 Agent 表情、处理审批、跟进任务。支持透明悬浮、贴边隐藏、跨屏拖动和 Magpie 用量概览。", "en":"A Windows desktop companion for coding agents, approvals, conversations and Magpie usage."},
     "permissions": ["usage:summary"],
     "page": {"title":"Orbit", "icon":"launch/icon.svg", "file":"launch/index.html", "service":{"port":38471,"option":"port"}},

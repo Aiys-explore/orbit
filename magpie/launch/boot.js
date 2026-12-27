@@ -18,13 +18,15 @@
         const root = magpie.service || `http://127.0.0.1:${cfg.port}/`
         const url = new URL(root, location.href)
         if (!url.pathname.endsWith('/')) url.pathname += '/'
-        // The packaged page has connect-src 'none' in Magpie Web. The
-        // host-provided service route must perform its own readiness check.
-        if (magpie.service) {
+        // Current Magpie sandboxes both launchers with connect-src 'none'.
+        // Desktop reports an empty service string for direct loopback.
+        // The destination bridge checks /ready before its first control POST.
+        if (typeof magpie.service === 'string') {
           url.hash = cfg.ticket + '.' + cfg.instance
           location.replace(url.href)
           return
         }
+        // Legacy hosts without the service property allow a preflight here.
         const ready = await fetch(new URL('ready', url), {
           credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
           signal: AbortSignal.timeout(1000)

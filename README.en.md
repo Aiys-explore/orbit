@@ -1,6 +1,6 @@
 # Orbit
 
-[中文](README.md) · [Release notes](docs/release-0.2.0.md) · [Magpie recording](docs/media/magpie-0.2.0.mp4)
+[中文](README.md) · [Release notes](docs/release-0.2.1.md) · [Magpie recording](docs/media/magpie-0.2.0.mp4)
 
 Orbit gives each coding agent a small animated character on your Windows desktop. Hover to check progress, click a character to return to a session, or review a pending request in the native panel. Connect Claude Code, Codex, ZCode, MiniMax Code or DeepSeek Harness. The workbench also supports cross-agent messaging, MCP, ACP and one-off headless tasks.
 

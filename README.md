@@ -23,7 +23,7 @@
   <a href="magpie/README.md">Magpie 插件安装指南</a>
 </p>
 
-[English guide](README.en.md) · [安装与回退](docs/distribution.md) · [功能对照](docs/comparison.md) · [版本说明](docs/release-0.2.0.md)
+[English guide](README.en.md) · [安装与回退](docs/distribution.md) · [版本说明](docs/release-0.2.1.md)
 
 **让桌面上的几个小角色告诉你，谁在工作、谁在等你。** Orbit 把 Claude Code、Codex、ZCode、MiniMax Code 和 DeepSeek Harness 的会话放在一起。移近角色看进度，点角色回到会话，遇到审批可在原生面板处理。保留暗夜、日光和暖纸三套主题。
 
@@ -35,7 +35,7 @@
 | 状态 Hooks | Gemini CLI、Cursor、Qwen Code | 可在接入页按需配置，转发事件名和会话编号。Cursor 仅配置会话起止、工具完成和停止事件 |
 | 手动状态桥接 | OpenCode v2、GitHub Copilot CLI | 按[示例](examples/status-bridges/README.md)自行接入，移动或卸载 Orbit 前撤回自己的配置 |
 
-从「接入与设置 → 支持范围与鹊楼对标」打开[离线图解](docs/hooks-harness.html)。安装检测只检查已知命令或配置。单独的空 Hook 文件和默认 Copilot 配置不算可用的 CLI，自定义路径可能漏报。进程运行中检测使用启动时继承的 PATH，修改系统 PATH 后可重启 Orbit。识别客户端不会自动写入配置。批量 install 仍针对原五种。新增的三种配置器会先将已有配置备份到同目录的 `*.orbit-*.bak`，请妥善保管。五种新增接入默认只同步状态。需要互发消息时，在对应客户端卡片展开 MCP 配置示例，手动合并 Orbit 条目。请保留程序文件名 `orbit.exe`，移动程序或卸载时及时调整手动配置。已用合成事件和真实 Orbit 进程验证，仍需各客户端的实机会话验收。
+从「接入与设置 → 接入图解」打开[离线图解](docs/hooks-harness.html)。安装检测只检查已知命令或配置。单独的空 Hook 文件和默认 Copilot 配置不算可用的 CLI，自定义路径可能漏报。进程运行中检测使用启动时继承的 PATH，修改系统 PATH 后可重启 Orbit。识别客户端不会自动写入配置。批量 install 仍针对原五种。新增的三种配置器会先将已有配置备份到同目录的 `*.orbit-*.bak`，请妥善保管。五种新增接入默认只同步状态。需要互发消息时，在对应客户端卡片展开 MCP 配置示例，手动合并 Orbit 条目。请保留程序文件名 `orbit.exe`，移动程序或卸载时及时调整手动配置。已用合成事件和真实 Orbit 进程验证，仍需各客户端的实机会话验收。
 
 **MiniMax 桌面版**　从工作台新建 ACP 会话时，手动命令和环境配置优先。命令留空且 PATH 中没有 mcode 时，Windows 版可通过 Node.js 调用当前用户目录下已就绪的桌面版 ACP 运行程序。需要版本匹配的 Node.js。每个新会话独立绑定，现有对话不会被自动接管。
 
@@ -49,7 +49,7 @@
 
 右键胶囊选择「桌面形态」。想只看角色，选 **悬浮角色**。希望保留一点轮廓，选 **轻透胶囊**。需要安静工作时，可切到 **贴边隐藏**，或直接隐藏灵动岛。工作台「接入与设置」也可调整外观并恢复显示。
 
-**[安装 Magpie 第三方插件](magpie/README.md)** · 在侧栏查看会话摘要、调整外观、查看模型用量和套餐额度。插件与独立版共用一个本机实例。Windows x64 从本地发布包安装，无需切换现有 Agent 接入方式。
+**[安装 Magpie 第三方插件](magpie/README.md)** · 在侧栏查看会话摘要、调整外观、查看模型用量和套餐额度。插件与独立版共用一个本机实例。在 Magpie 的「插件 → 发现」搜索 `Orbit`，核对发布者 `aiys-explore` 与 [npm 包名](https://www.npmjs.com/package/orbit-desktop-companion) `orbit-desktop-companion`。Windows x64 也可从本地发布包安装，无需切换现有 Agent 接入方式。
 
 ### 两个常用设置
 
@@ -93,7 +93,7 @@
 
 ### 方式一：下载发布版（推荐，无需安装 Go）
 
-前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.0 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
+前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.1 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
 
 - 系统要求：Windows 10 / 11 x64。
 - `orbit.exe` 未做代码签名，首次运行若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
@@ -105,7 +105,7 @@
 需要 Go 1.24 或更高版本（详见下方「构建」）：
 
 ```powershell
-go build -ldflags "-X orbit/internal/version.Version=0.2.0" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
+go build -ldflags "-X orbit/internal/version.Version=0.2.1" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
 .\.orbit-build-c\local\orbit.exe
 ```
 
@@ -303,7 +303,7 @@ orbit version
 
 ```powershell
 go test ./... -count=1
-python -B scripts/package_release.py --tag v0.2.0
+python -B scripts/package_release.py --tag v0.2.1
 go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 ```
 
@@ -317,7 +317,7 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 
 ## 更新
 
-[升级与回退指南](docs/distribution.md#升级和回退) · [版本说明](docs/release-0.2.0.md)
+[升级与回退指南](docs/distribution.md#升级和回退) · [版本说明](docs/release-0.2.1.md)
 
 `orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（先改名为 `orbit.exe.old`，下次启动时清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
 

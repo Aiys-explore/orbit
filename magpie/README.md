@@ -2,9 +2,15 @@
 
 Windows 10 / 11 x64。Orbit 保留独立版的桌面胶囊、工作台和 Agent 接入。插件在 Magpie 侧栏提供总览、外观、用量三个页面，由用户自行决定是否安装各 Agent 的 hooks 和 MCP。
 
-总览和角色设置仅列出本机已检测到的客户端。原五种会话接入保留。Gemini CLI、Cursor、OpenCode、GitHub Copilot CLI 和 Qwen Code 默认同步状态。在本机工作台为会话配对 MCP 收件箱后，可由助手主动取件与回复。插件只展示配对数量，不接收配对码和通信正文。仅识别安装时不会自动配置接入。鹊楼（magpie-hud）是同类面板，列在支持范围的对照说明里。
+总览和角色设置仅列出本机已检测到的客户端。Gemini CLI、Cursor、OpenCode、GitHub Copilot CLI 和 Qwen Code 默认同步状态。在本机工作台为会话配对 MCP 收件箱后，可由助手主动取件与回复。插件只展示配对数量，不接收配对码和通信正文。仅识别安装时不会自动配置接入。
 
 两个 Windows ZIP 都附带 `docs/hooks-harness.html` 离线图解，以及 `examples/status-bridges` 下的 OpenCode v2 和 GitHub Copilot CLI 手动示例。插件安装不会启用这些示例。移动或卸载 Orbit 前请先撤回自己加的手动配置。
+
+## 从 Magpie 安装
+
+进入「插件 → 发现」搜索 `Orbit`，核对发布者 `aiys-explore` 和包名 `orbit-desktop-companion`。也可以在发现页底部直接填入包名，不加 `npm:`。插件包含 Windows 程序 `bin/orbit.exe`，核对来源后再确认安装。安装后打开左侧的 **Orbit**，看到「本机在线」即已连接。GitHub 分类和 npm 搜索的标题、图标可能不同。
+
+0.2.1 修复了 Windows 桌面版中反复提示「插件服务未就绪」的问题。更新后重新打开 Orbit 页面。已有独立版运行时，插件会复用它，侧栏显示已连接的桌面程序版本。要核对插件版本，请查看 Magpie 的「已安装」。
 
 ## 本地安装
 

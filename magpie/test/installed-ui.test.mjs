@@ -92,9 +92,9 @@ for (const plugin of [true,false]) {
   fixture(plugin,'omitted, empty, all ten and removal',async ({$,all,emit,roles,pin,writes})=>{
     emit(undefined)
     assert.deepEqual(roles(),ids.slice(0,5))
-    const scope = $('details.agent-scope')
-    assert(!scope.open)
-    for (const label of [...labels,'鹊楼','magpie-hud','Hooks','示例模板']) assert(scope.textContent.includes(label))
+    assert.equal($('details.agent-scope'),null)
+    assert.doesNotMatch($('body').textContent,/鹊楼|magpie-hud|对标/i)
+    if (!plugin) assert($('#hooks-guide-open'))
     emit([])
     assert.deepEqual(roles(),[])
     assert.equal(pin.options.length,1)

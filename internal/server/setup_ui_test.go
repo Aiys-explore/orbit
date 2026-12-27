@@ -94,10 +94,10 @@ func TestSetupPageUsesExpandableCards(t *testing.T) {
 				`class="client-body hidden"`,
 				`class="client-chevron"`,
 				"点击查看接入方式、配置状态与可用操作",
-				"支持范围与鹊楼对标",
-				"仅同步状态",
+				`id="hooks-guide-open"`,
+				`<dialog id="hooks-guide"`,
 			},
-			[]string{`id="agents-list" class="grid"`},
+			[]string{`id="agents-list" class="grid"`, "鹊楼", "magpie-hud", "对标", "agent-scope"},
 		},
 		{
 			"/app.js",

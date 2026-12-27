@@ -204,22 +204,12 @@
         <div class="section-head">
           <h2>Agent 接入</h2>
           <span class="count" id="count-agents">正在检测…</span>
+          <button class="btn sm" id="hooks-guide-open" type="button">接入图解</button>
           <button class="btn sm" id="detect-agents" type="button">重新检测</button>
           <span class="desc">点击查看接入方式、配置状态与可用操作</span>
         </div>
         <div id="agents-list" class="client-list"></div>
         <p id="no-agents" class="meta-line hidden">未检测到已安装的 Agent。安装并首次运行客户端后，请重新检测。</p>
-        <details class="agent-scope">
-          <summary>支持范围与鹊楼对标</summary>
-          <p>Orbit 支持检测以下 10 种 Agent。主列表只列出本机已检测到的项目。检测到安装后，还需配置相应的接入方式。</p>
-          <dl>
-            <dt>会话与操作</dt><dd>Claude Code、Codex、ZCode、MiniMax Code、DeepSeek Harness。能否回复、处理审批或使用 MCP 取决于客户端配置和具体会话。</dd>
-            <dt>状态与收件箱</dt><dd>Gemini CLI、Cursor、OpenCode、GitHub Copilot CLI、Qwen Code 默认仅同步状态。展开对应卡片，手动配置 MCP 并为会话配对后，可在工作台发送文字，由客户端调用 read_inbox 拉取。这五种客户端不支持审批、后台任务或跳转。OpenCode 和 GitHub Copilot CLI 按示例模板手动配置状态接入，其余三种可在本页安装状态 Hooks。</dd>
-            <dt>Hooks 是什么</dt><dd>Agent 在开始工作、结束等事件发生时调用本机程序，通知 Orbit 更新状态。MCP 用于提供工具，需单独核对接入状态。</dd>
-            <dt>鹊楼 magpie-hud</dt><dd>鹊楼是 Magpie 插件，供桌面状态、用量和额度展示对标。Orbit 也可独立运行，按 Agent 显示角色。鹊楼不计入 Agent 列表。</dd>
-          </dl>
-          <button type="button" class="btn" id="hooks-guide-open">看图了解 Harness 和 Hooks</button>
-        </details>
         <dialog id="hooks-guide" aria-label="接入图解">
           <form method="dialog"><button class="btn sm" autofocus>关闭图解</button></form>
         </dialog>
