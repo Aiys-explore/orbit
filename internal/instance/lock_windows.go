@@ -4,6 +4,7 @@ package instance
 
 import (
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -22,7 +23,30 @@ var (
 	procCloseHandle         = kernel32.NewProc("CloseHandle")
 )
 
+// A Windows mutex belongs to a thread, not a process. Keep its owner
+// alive on the same thread until Release, even when a different goroutine
+// releases it (HTTP handlers and daemon startup both use these locks).
 func acquire(name, _ string) (*Lock, error) {
+	ready := make(chan error, 1)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer close(done)
+		lock, err := acquireOnThread(name)
+		ready <- err
+		if err == nil {
+			<-stop
+			lock.release()
+		}
+	}()
+	if err := <-ready; err != nil {
+		return nil, err
+	}
+	return &Lock{release: func() { close(stop); <-done }}, nil
+}
+
+func acquireOnThread(name string) (*Lock, error) {
 	namePtr, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbit · 本机 Agent 助手</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="bridge.js" defer></script>
+  <script src="ui.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="icon.svg" width="40" height="40" alt=""><h1>Orbit</h1><small id="version"></small></div>
+    <div class="connection" id="connection" role="status">连接中</div>
+  </header>
+  <nav aria-label="页面">
+    <button data-view="overview" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>总览</button>
+    <button data-view="appearance" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></svg>外观</button>
+    <button data-view="usage" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M9 15v-5m5 5V4m5 11v-3"/></svg>用量</button>
+  </nav>
+  <div id="problem" class="notice" role="status" hidden></div>
+  <div id="error" class="notice" role="alert" hidden></div>
+  <main>
+    <section id="overview" aria-label="总览">
+      <div class="hero">
+        <div class="scene">
+          <h2 id="headline">正在连接本机…</h2>
+          <div class="crew" id="installedCrew" aria-hidden="true"><img src="icon.svg" alt=""></div>
+        </div>
+        <div class="metrics">
+          <div><strong id="sessions">—</strong>会话</div>
+          <div><strong id="working">—</strong>工作中</div>
+          <div><strong id="pending">—</strong>待审批</div>
+        </div>
+      </div>
+      <div class="entry">
+        <button class="primary" id="workbench" disabled>打开本机工作台</button>
+        <button class="link" id="setup" title="打开本机工作台后选择「接入与设置」" disabled>接入与设置 <span aria-hidden="true">↗</span></button>
+      </div>
+      <p class="hint" id="workbenchHint">在工作台查看接入方式。可用操作取决于 Agent 和会话权限。</p>
+      <p class="hint" id="hostHint" hidden>这次由 Magpie 启动，退出宿主可能中断任务。需要独立常驻时，请在打开 Magpie 前先运行 Orbit。</p>
+      <div class="columns">
+        <article>
+          <div class="heading"><h2>本机 Agent</h2><small id="sample"></small></div>
+          <ul id="agents"></ul>
+        </article>
+        <article>
+          <div class="heading"><h2>最近任务</h2><small>耗时</small></div>
+          <ul id="tasks"></ul>
+        </article>
+      </div>
+      <details class="agent-scope">
+        <summary>支持范围与鹊楼对标</summary>
+        <p>这里只列出 Orbit 支持检测的 10 种 Agent。总览和桌面角色只显示本机已检测到的项目。安装后还要完成接入，才会收到状态。</p>
+        <dl>
+          <dt>会话与操作</dt><dd>Claude Code、Codex、ZCode、MiniMax Code、DeepSeek Harness。审批、回复和 MCP 能力以工作台显示为准。</dd>
+          <dt>状态与收件箱</dt><dd>Gemini CLI、Cursor、OpenCode、GitHub Copilot CLI、Qwen Code 默认同步状态。在工作台配对 MCP 收件箱后可主动收取和回复消息，不能审批。OpenCode 和 GitHub Copilot CLI 按示例模板手动配置，其余三种可在工作台安装状态 Hooks。</dd>
+          <dt>Hooks 是什么</dt><dd>Agent 在开始工作、结束等事件发生时调用本机程序，通知 Orbit 更新状态。检测到安装不代表已配置 Hooks。</dd>
+          <dt>鹊楼 magpie-hud</dt><dd>鹊楼是 Magpie 插件，供桌面状态、用量和额度展示对标。Orbit 也可独立运行，按 Agent 显示角色。鹊楼不计入 Agent 列表。</dd>
+        </dl>
+      </details>
+    </section>
+    <section id="appearance" aria-label="外观" hidden>
+      <p class="notice" id="noDock">等待桌面悬浮窗状态…</p>
+      <fieldset id="dock" disabled hidden>
+        <article>
+          <div class="heading"><h2>悬浮窗预览</h2><button id="restore" class="link" type="button">恢复显示与交互</button></div>
+          <div id="preview" aria-hidden="true">
+            <div class="capsule"><img src="icon.svg" alt=""><span id="rolePreview"></span><b id="roleStatus">待机</b></div>
+          </div>
+          <div class="segments" id="modes" role="group" aria-label="悬浮窗样式">
+            <button data-mode="classic">经典</button><button data-mode="glass">轻透</button><button data-mode="float">悬浮</button><button data-mode="mini">迷你</button><button data-mode="edge">贴边</button>
+          </div>
+          <p class="hint" id="modeHint" role="status"></p>
+          <div class="setting"><label for="theme">悬浮窗主题</label><select id="theme" data-field="theme"><option value="system">跟随系统</option><option value="light">日光</option><option value="dark">暗夜</option><option value="warm">暖纸</option></select></div>
+          <h3>不透明度</h3>
+          <div id="alpha"></div>
+        </article>
+        <div class="columns">
+          <article>
+            <div class="heading"><h2>位置与大小</h2></div>
+            <div class="setting"><label for="monitor">显示器</label><select id="monitor" data-field="monitor"></select></div>
+            <p id="screenHint" class="hint"></p>
+            <div class="setting"><label for="edge">停靠边缘</label><select id="edge" data-field="edge"><option value="top">顶部</option><option value="bottom">底部</option><option value="left">左侧</option><option value="right">右侧</option></select></div>
+            <div id="geometry"></div>
+          </article>
+          <article>
+            <div class="heading"><h2>悬浮窗行为</h2><button id="restoreBehavior" class="link" type="button">恢复显示与交互</button></div>
+            <label class="setting">鼠标穿透<input type="checkbox" role="switch" data-field="through" aria-describedby="altHint"></label>
+            <p class="hint" id="altHint">按住 Alt 可暂时恢复交互。</p>
+            <label class="setting">全屏时自动隐藏<input type="checkbox" role="switch" data-field="hideFullscreen"></label>
+            <label class="setting">减少动态效果<input type="checkbox" role="switch" data-field="still"></label>
+            <label class="setting">空闲时暂停动画<input type="checkbox" role="switch" data-field="quietIdle"></label>
+            <label class="setting">隐藏悬浮窗<input type="checkbox" role="switch" data-field="hidden"></label>
+          </article>
+        </div>
+        <article>
+          <div class="heading"><h2>桌面角色</h2><button id="resetRoles" class="link" type="button" hidden>恢复默认</button></div>
+          <div class="setting"><label for="firstAgent">首位角色</label><select id="firstAgent" data-field="firstAgent"><option value="">按列表顺序</option></select></div>
+          <div id="roleSettings" hidden>
+            <div id="roleList"></div>
+            <p class="hint" id="roleHint" role="status"></p>
+          </div>
+        </article>
+      </fieldset>
+      <article><label class="setting">自动启动 Orbit<input id="autoStart" type="checkbox" role="switch" disabled></label></article>
+    </section>
+    <section id="usage" aria-label="用量" hidden>
+      <article>
+        <div class="heading"><h2>Magpie 用量</h2><small id="usageTime"></small><button class="link" id="refresh">刷新</button></div>
+        <label class="setting">桌面用量速览<input id="glance" type="checkbox" role="switch" aria-describedby="glanceHint" disabled></label>
+        <p class="hint" id="glanceHint" role="status">在悬浮窗和快捷盘底部查看今日用量及最高套餐使用率。</p>
+        <div class="segments" id="periods" role="group" aria-label="统计周期">
+          <button data-period="today" aria-pressed="true">今日</button><button data-period="7d" aria-pressed="false">近 7 天</button><button data-period="30d" aria-pressed="false">近 30 天</button>
+        </div>
+        <p class="empty" id="usageMessage" role="status"></p>
+        <div id="summary" hidden>
+          <div class="stats">
+            <div>估算费用 · USD<strong id="cost"></strong></div>
+            <div>调用次数<strong id="calls"></strong></div>
+            <div>错误次数<strong id="errors"></strong></div>
+            <div>输入 Token<strong id="input"></strong></div>
+            <div>输出 Token<strong id="output"></strong></div>
+            <div>缓存读取<strong id="cacheRead"></strong></div>
+          </div>
+          <div class="modelHeading">
+            <h3>模型明细</h3>
+            <select id="modelSort" aria-label="模型排序和占比指标">
+              <option value="calls">调用次数 ↓</option><option value="cost">估算费用 ↓</option>
+              <option value="input">输入 Token ↓</option><option value="output">输出 Token ↓</option>
+            </select>
+          </div>
+          <small id="modelHint"></small>
+          <div id="models"></div>
+          <p class="hint">费用由 Magpie 估算，— 表示未提供。</p>
+        </div>
+      </article>
+      <article id="historyCard">
+        <div class="heading">
+          <h2>本机用量历史</h2>
+          <label class="setting">记录<input id="historyEnabled" type="checkbox" role="switch" aria-label="记录本机用量历史" aria-describedby="historyHint" disabled></label>
+        </div>
+        <p class="hint" id="historyHint">默认关闭。开启后，插件页面可见时在本机保存每天最后一次读到的输入、输出 Token、估算费用和调用次数，含读取时间。最多保留近 30 天，不保存账号或模型名。关闭后停止记录。</p>
+        <p id="historyStatus" role="status" class="hint"></p>
+        <div id="historyPlot" hidden>
+          <div class="historyTools">
+            <select id="historyMetric" aria-label="历史指标">
+              <option value="input">输入 Token</option><option value="output">输出 Token</option>
+              <option value="cost">估算费用 · USD</option><option value="calls">调用次数</option>
+            </select>
+            <select id="historyRange" aria-label="历史范围"><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
+          </div>
+          <p class="hint" id="historyCaption"></p>
+          <ol id="historyRows" aria-label="按本地日期排列的每日读数"></ol>
+          <small>每日读数可能未覆盖全天。未记录表示当天没有读数，— 表示该项未提供。</small>
+        </div>
+        <button class="link" id="historyClear" hidden>清除本机历史</button>
+        <div id="historyConfirm" class="notice" hidden>
+          <p>清除本机全部用量历史并停止记录？清除后无法恢复，不影响 Magpie 和桌面速览。</p>
+          <div class="historyTools"><button id="historyCancel">取消</button><button id="historyErase">确认清除并关闭</button></div>
+        </div>
+      </article>
+      <article>
+        <div class="heading"><h2>套餐额度</h2><small>本机缓存 · 已用</small></div>
+        <div id="quotas"></div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

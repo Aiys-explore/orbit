@@ -24,8 +24,6 @@ func CleanupOld(exePath string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	_ = os.Remove(exePath + ".new")
-	_ = os.Remove(exePath + ".new.part")
 	return nil
 }
 

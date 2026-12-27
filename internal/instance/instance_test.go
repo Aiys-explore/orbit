@@ -53,6 +53,35 @@ func TestAcquireDaemonIndependentDataDirs(t *testing.T) {
 	lockB.Release()
 }
 
+func TestUpdateLockIndependentOfDaemonAndProfile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ORBIT_DATA_DIR", dir)
+	exe := filepath.Join(dir, "orbit.exe")
+	d, err := AcquireDaemon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	lock, err := AcquireUpdate(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+	if other, err := AcquireUpdate(exe); !errors.Is(err, ErrAlreadyRunning) {
+		other.Release()
+		t.Fatal("second update acquired lock")
+	}
+	done := make(chan struct{})
+	go func() { lock.Release(); close(done) }()
+	<-done
+	again, err := AcquireUpdate(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Release()
+}
+
 func TestLockNameStable(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "Orbit")
 	a := lockName(dir)

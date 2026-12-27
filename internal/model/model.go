@@ -25,18 +25,23 @@ type Session struct {
 	// AppTitle is the conversation title shown in the agent's own app. It is
 	// never derived from prompt text, so surfaces that must not reveal
 	// conversation content can show it instead of Title.
-	AppTitle     string `json:"appTitle,omitempty"`
-	CWD          string `json:"cwd,omitempty"`
-	Model        string `json:"model,omitempty"`
-	Status       Status `json:"status"`
-	CurrentTool  string `json:"currentTool,omitempty"`
-	LastMessage  string `json:"lastMessage,omitempty"`
-	LastEvent    string `json:"lastEvent,omitempty"`
-	LastEventAt  int64  `json:"lastEventAt"`
-	Source       string `json:"source,omitempty"`
-	ACPManaged   bool   `json:"acpManaged,omitempty"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	ExternalWait bool   `json:"externalWait,omitempty"`
+	AppTitle    string `json:"appTitle,omitempty"`
+	CWD         string `json:"cwd,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Status      Status `json:"status"`
+	CurrentTool string `json:"currentTool,omitempty"`
+	LastMessage string `json:"lastMessage,omitempty"`
+	LastEvent   string `json:"lastEvent,omitempty"`
+	LastEventAt int64  `json:"lastEventAt"`
+	Source      string `json:"source,omitempty"`
+	ACPManaged  bool   `json:"acpManaged,omitempty"`
+	// Counts come from the full queue, independent of the 100-message view.
+	InboxPending int `json:"inboxPending,omitempty"`
+	// Injected into authenticated workbench snapshots only.
+	Mailbox      bool  `json:"mailbox,omitempty"`
+	MailboxUntil int64 `json:"mailboxUntil,omitempty"`
+	UpdatedAt    int64 `json:"updatedAt"`
+	ExternalWait bool  `json:"externalWait,omitempty"`
 	// HookPIDs are the ancestor process ids of the process that last ran this
 	// session's hooks. They are kept in memory only and used to match MCP
 	// callers that do not name their session.
@@ -233,6 +238,7 @@ type ClientInfo struct {
 	DisplayName    string   `json:"displayName"`
 	Installed      bool     `json:"installed"`
 	HooksInstalled bool     `json:"hooksInstalled"`
+	OtherHookPath  bool     `json:"otherHookPath,omitempty"`
 	SupportsMCP    bool     `json:"supportsMcp,omitempty"`
 	MCPInstalled   bool     `json:"mcpInstalled,omitempty"`
 	MCPConfigPath  string   `json:"mcpConfigPath,omitempty"`

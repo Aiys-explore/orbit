@@ -76,14 +76,18 @@ func (s *Store) AddMessage(m model.Message) model.Message {
 		m.Status = "queued"
 	}
 	s.mu.Lock()
-	cp := m
-	s.messages = append(s.messages, &cp)
+	s.appendMessageLocked(m)
+	s.changedLocked()
+	s.mu.Unlock()
+	// A waiting reader may already be updating the stored copy. Return the original enqueue snapshot.
+	return m
+}
+
+func (s *Store) appendMessageLocked(m model.Message) {
+	s.messages = append(s.messages, &m)
 	if len(s.messages) > 500 {
 		s.messages = s.messages[len(s.messages)-500:]
 	}
-	s.changedLocked()
-	s.mu.Unlock()
-	return cp
 }
 
 // ClaimMessage picks the oldest queued message for a session and marks it delivering.
@@ -92,7 +96,7 @@ func (s *Store) ClaimMessage(agent, sessionKey string) (model.Message, bool) {
 	defer s.mu.Unlock()
 	s.expireQueuedAgentMessagesLocked(s.now().UnixMilli())
 	for _, m := range s.messages {
-		if m.Status == "queued" && m.Agent == agent && m.SessionKey == sessionKey {
+		if m != nil && m.Status == "queued" && m.Delivery != "mcp-inbox" && m.Agent == agent && m.SessionKey == sessionKey {
 			m.Status = "delivering"
 			s.applyDeliveryLocked(m.ID, "delivering", "")
 			cp := *m

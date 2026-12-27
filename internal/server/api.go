@@ -115,11 +115,20 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "找不到会话，请先选择会话")
 		return
 	}
+	delivery := ""
+	if hooks.IsExtended(sess.Agent) {
+		if can, why := s.agentReachability(sess); can != true {
+			writeError(w, http.StatusBadRequest, why)
+			return
+		}
+		delivery = "mcp-inbox"
+	}
 	msg := s.Store.AddMessage(model.Message{
 		Agent:      sess.Agent,
 		SessionKey: sess.Key,
 		SessionID:  sess.SessionID,
 		From:       "user",
+		Delivery:   delivery,
 		Text:       text,
 	})
 	s.Store.AddTurn(sess.Key, model.TurnRoleUser, text, "panel")
@@ -155,7 +164,7 @@ func (s *Server) deliverCodexQueue(msg model.Message) {
 }
 
 func (s *Server) deliverCodexQueueWithTimeout(msg model.Message, timeout time.Duration) {
-	path, err := exec.LookPath("codex")
+	path, err := resolveCodexTaskPath()
 	if err != nil {
 		s.Store.MarkMessage(msg.ID, "failed", "codex-queue", "未找到 codex 命令")
 		return

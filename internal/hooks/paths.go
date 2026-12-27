@@ -64,6 +64,16 @@ func DSHConfigPath() string {
 
 // ConfigPath returns the hook config path for an agent.
 func ConfigPath(agent string) string {
+	if spec, ok := extendedClients[agent]; ok && spec.config != "" {
+		home := userHome()
+		switch agent {
+		case "gemini":
+			home = configBase("GEMINI_CLI_HOME", home)
+		case "qwen":
+			return localFile(configBase("QWEN_HOME", localFile(home, ".qwen")), "settings.json")
+		}
+		return localFile(home, spec.config)
+	}
 	switch agent {
 	case "claude":
 		return ClaudeConfigPath()

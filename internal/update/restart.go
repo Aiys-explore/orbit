@@ -8,7 +8,8 @@ import (
 	"time"
 )
 
-// Restart starts exePath with args and returns immediately.
+// Detect launch failures that occur just after CreateProcess (for example,
+// failure to bind the service port). Never kill a slow but running child.
 func Restart(exePath string, args []string) error {
 	if exePath == "" {
 		return fmt.Errorf("重启路径为空")
@@ -22,7 +23,17 @@ func Restart(exePath string, args []string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("无法启动新版本: %w", err)
 	}
-	return nil
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("新版本启动后异常退出: %w", err)
+		}
+		return fmt.Errorf("新版本启动后立即退出")
+	case <-time.After(2 * time.Second):
+		return nil
+	}
 }
 
 // StartHelper copies the current executable to a temp helper and asks it to

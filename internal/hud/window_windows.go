@@ -48,15 +48,18 @@ var (
 const (
 	hudClassName = "OrbitIslandWindow"
 
-	wmDestroy       = 0x0002
-	wmClose         = 0x0010
-	wmSetCursor     = 0x0020
-	wmMouseActivate = 0x0021
-	wmTimer         = 0x0113
-	wmLButtonDown   = 0x0201
-	wmLButtonUp     = 0x0202
-	wmRButtonUp     = 0x0205
-	wmNull          = 0x0000
+	wmDestroy        = 0x0002
+	wmClose          = 0x0010
+	wmSetCursor      = 0x0020
+	wmMouseActivate  = 0x0021
+	wmTimer          = 0x0113
+	wmLButtonDown    = 0x0201
+	wmLButtonUp      = 0x0202
+	wmRButtonUp      = 0x0205
+	wmCaptureChanged = 0x0215
+	wmDisplayChange  = 0x007e
+	wmDpiChanged     = 0x02e0
+	wmNull           = 0x0000
 
 	wsPopup        = 0x80000000
 	wsExLayered    = 0x00080000
@@ -160,10 +163,19 @@ func Quit() {
 }
 
 type hudWindow struct {
-	opts  Options
-	start time.Time
-	work  Rect
-	dock  Dock
+	hotkeys                            hotkeyState
+	glance                             Glance
+	showQuota                          bool
+	inputs                             desktopInputs
+	opts                               Options
+	start                              time.Time
+	work                               Rect
+	dock                               Dock
+	edgeUntil                          time.Time
+	edgeOpen                           bool
+	displays                           []monitor
+	lastDisplay, lastFull              time.Time
+	fullscreen, transparent, invisible bool
 
 	cv                 *canvas
 	te                 *textEngine
@@ -190,6 +202,7 @@ type hudWindow struct {
 	dragging         bool
 	lmbDown          bool
 	lmbDownOnCapsule bool
+	beforeDrag       Dock
 	pressCapZone     hitArea
 	hasPressCapZone  bool
 	downX, downY     int32
@@ -218,7 +231,8 @@ type hudWindow struct {
 	demoStart time.Time
 	demoPhase int
 
-	pokeAt time.Time
+	pokeAt   time.Time
+	greeting greetingState
 
 	mouseX, mouseY int32
 	hoveredInside  bool
@@ -264,6 +278,10 @@ func queryWorkArea() Rect {
 // Run creates the floating island window and pumps its message loop until Quit
 // or the right-click menu exits.
 func Run(o Options) error {
+	return runWindow(o, systemInputs())
+}
+
+func runWindow(o Options, inputs desktopInputs) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -279,12 +297,11 @@ func Run(o Options) error {
 		destroyDIBSection(memDC, dib, dibOld)
 		return err
 	}
-	cv := newCanvas(CanvasW, CanvasH)
-	if bits != nil {
-		cv.pix = unsafe.Slice((*uint32)(bits), CanvasW*CanvasH)
-	}
+	// The DIB already owns the pixel buffer. Avoid allocating a second canvas.
+	cv := &canvas{w: CanvasW, h: CanvasH, pix: unsafe.Slice((*uint32)(bits), CanvasW*CanvasH)}
 	now := time.Now()
 	h := &hudWindow{
+		inputs:    inputs,
 		opts:      o,
 		start:     now,
 		work:      queryWorkArea(),
@@ -334,8 +351,13 @@ func Run(o Options) error {
 		cleanup()
 		return errors.New("SetTimer failed")
 	}
-	procShowWindow.Call(hwnd, swShowNoActivate)
+	h.initHotkeys(winHotkeys{}, time.Now())
+	defer h.hotkeys.release(hwnd, 0)
+	// Apply saved visibility and fullscreen policy before the first show.
 	h.tick(time.Now())
+	if !h.invisible {
+		procShowWindow.Call(hwnd, swShowNoActivate)
+	}
 
 	var msg msgStruct
 	for {
@@ -356,6 +378,11 @@ func Run(o Options) error {
 func hudWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	h := activeHud
 	switch msg {
+	case wmHotkey:
+		if h != nil && hwnd == h.hwnd && h.handleHotkey(wParam, lParam, time.Now()) {
+			h.tick(time.Now())
+		}
+		return 0
 	case wmMouseActivate:
 		return maNoActivate
 	case wmSetCursor:
@@ -372,12 +399,23 @@ func hudWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmLButtonDown:
 		if h != nil && hwnd == h.hwnd {
-			h.onLButtonDown()
+			h.onLButtonDown(h.buttonPoint(lParam))
 		}
 		return 0
 	case wmLButtonUp:
 		if h != nil && hwnd == h.hwnd {
-			h.onLButtonUp()
+			h.onLButtonUp(h.buttonPoint(lParam))
+		}
+		return 0
+	case wmCaptureChanged:
+		if h != nil && hwnd == h.hwnd && h.lmbDown {
+			h.cancelPress()
+		}
+		return 0
+	case wmDisplayChange, wmDpiChanged:
+		if h != nil && hwnd == h.hwnd {
+			h.lastDisplay, h.lastFull = time.Time{}, time.Time{}
+			h.renderDirty = true
 		}
 		return 0
 	case wmRButtonUp:
@@ -394,6 +432,9 @@ func hudWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		if h != nil && hwnd == h.hwnd {
+			h.hotkeys.release(hwnd, 0)
+		}
 		procKillTimer.Call(hwnd, hudTimerID)
 		procPostQuitMessage.Call(0)
 		return 0

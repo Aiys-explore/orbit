@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,34 @@ func TestHookEventLifecycle(t *testing.T) {
 	sess, _ = st.GetSession(key)
 	if sess.Status != model.StatusIdle {
 		t.Fatalf("after SessionEnd: %+v", sess)
+	}
+}
+
+func TestAddApprovalReturnsPendingSnapshot(t *testing.T) {
+	s := newTestStore(t)
+	for i := 0; i < 32; i++ {
+		id := NewID("race")
+		done := make(chan model.Approval, 1)
+		go func() { done <- s.AddApproval(model.Approval{ID: id, Resolvable: true}) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if _, ok := s.GetApproval(id); ok {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("approval not queued")
+			}
+			runtime.Gosched()
+		}
+		if _, err := s.ResolveApproval(id, "allow", ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-done; got.Status != "pending" || got.Decision != "" || got.ResolvedAt != 0 {
+			t.Fatal("returned a mutated approval")
+		}
+		if _, ok := s.WaitApproval(context.Background(), id, time.Second); !ok {
+			t.Fatal("resolution lost")
+		}
 	}
 }
 

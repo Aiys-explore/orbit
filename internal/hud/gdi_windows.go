@@ -5,6 +5,7 @@ package hud
 import (
 	"errors"
 	"math"
+	"strings"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
@@ -68,7 +69,10 @@ func createDIBSection(w, h int) (dc, bmp uintptr, bits unsafe.Pointer, old uintp
 		0,
 		0,
 	)
-	if bmp == 0 {
+	if bmp == 0 || bits == nil {
+		if bmp != 0 {
+			procDeleteObject.Call(bmp)
+		}
 		procDeleteDC.Call(dc)
 		return 0, 0, nil, 0, errors.New("CreateDIBSection failed: " + callErr.Error())
 	}
@@ -89,9 +93,11 @@ func destroyDIBSection(dc, bmp, old uintptr) {
 }
 
 const (
-	scratchTextW = 704
-	scratchTextH = 96
-	textCacheMax = 700
+	scratchTextW       = 704
+	scratchTextH       = 96
+	textCacheMax       = 700
+	textMaskBudget     = 1 << 20
+	maxCachedTextBytes = 1024
 )
 
 type textKey struct {
@@ -114,13 +120,14 @@ type measureKey struct {
 
 // textEngine rasterizes GDI text into coverage masks and caches them.
 type textEngine struct {
-	dc     uintptr
-	bmp    uintptr
-	old    uintptr
-	bits   unsafe.Pointer
-	fonts  map[int]uintptr
-	masks  map[textKey]textValue
-	widths map[measureKey]int
+	dc        uintptr
+	bmp       uintptr
+	old       uintptr
+	bits      unsafe.Pointer
+	fonts     map[int]uintptr
+	masks     map[textKey]textValue
+	maskBytes int
+	widths    map[measureKey]int
 }
 
 func newTextEngine() (*textEngine, error) {
@@ -207,7 +214,7 @@ func (te *textEngine) measure(text string, px, weight int) int {
 	if w, ok := te.widths[key]; ok {
 		return w
 	}
-	if len(te.widths) > textCacheMax {
+	if len(te.widths) >= textCacheMax {
 		te.widths = make(map[measureKey]int)
 	}
 	f := te.font(px, weight)
@@ -225,7 +232,10 @@ func (te *textEngine) measure(text string, px, weight int) int {
 	)
 	procSelectObject.Call(te.dc, old)
 	w := int(size.cx)
-	te.widths[key] = w
+	if len(text) <= maxCachedTextBytes {
+		key.text = strings.Clone(text)
+		te.widths[key] = w
+	}
 	return w
 }
 
@@ -245,9 +255,6 @@ func (te *textEngine) mask(text string, px, weight, maxW int) (*bitmapMask, int)
 	key := textKey{text: text, px: px, weight: weight, maxW: maxW}
 	if v, ok := te.masks[key]; ok {
 		return v.m, v.w
-	}
-	if len(te.masks) > textCacheMax {
-		te.masks = make(map[textKey]textValue)
 	}
 	natural := te.measure(text, px, weight)
 	w := natural + 2
@@ -308,7 +315,18 @@ func (te *textEngine) mask(text string, px, weight, maxW int) (*bitmapMask, int)
 			m.a[y*w+x] = cov
 		}
 	}
-	te.masks[key] = textValue{m: m, w: w}
+	if len(text) <= maxCachedTextBytes {
+		// Long sessions can produce many distinct titles and countdowns.
+		// Limit coverage bytes as well as entries. Clone keys so a short
+		// substring cannot pin an entire source message in the cache.
+		if len(te.masks) >= textCacheMax || te.maskBytes+len(m.a) > textMaskBudget {
+			clear(te.masks)
+			te.maskBytes = 0
+		}
+		key.text = strings.Clone(text)
+		te.masks[key] = textValue{m: m, w: w}
+		te.maskBytes += len(m.a)
+	}
 	return m, w
 }
 

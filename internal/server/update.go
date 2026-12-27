@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"orbit/internal/config"
+	"orbit/internal/instance"
 	"orbit/internal/model"
 	"orbit/internal/update"
 )
@@ -45,7 +47,11 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		Restart    *bool `json:"restart"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err := dec.Decode(&body); (err != nil && err != io.EOF) || dec.Decode(new(any)) != io.EOF {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
 	}
 	restart := true
 	if body.Restart != nil {
@@ -60,6 +66,16 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "无法确定 orbit.exe 路径")
 		return
 	}
+	if os.Getenv("ORBIT_LAUNCHER") == "magpie" {
+		writeError(w, http.StatusConflict, "请在 Magpie 中更新插件")
+		return
+	}
+	lock, err := instance.AcquireUpdate(s.Exe)
+	if err != nil {
+		writeError(w, http.StatusConflict, "无法获取更新锁，请稍后再试")
+		return
+	}
+	defer lock.Release()
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	prepared, err := update.Prepare(ctx, update.PrepareOptions{
@@ -83,11 +99,17 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if err := update.CheckSafe(s.updateActivity(), body.Force); err != nil {
+		update.CleanupPrepared(prepared)
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err := update.StartHelper(s.Exe, prepared.Staged, os.Getpid(), restart, s.RestartArgs); err != nil {
 		update.CleanupPrepared(prepared)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	_ = os.Remove(prepared.SumsPath)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"updateAvailable": true,

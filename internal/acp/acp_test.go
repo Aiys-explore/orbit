@@ -262,6 +262,7 @@ func helperMain() {
 		}
 		switch msg.Method {
 		case "initialize":
+			appendHelperLog(os.Getenv("ACP_TEST_INITIALIZE_LOG"), msg.Params)
 			helperSend(out, map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
@@ -409,6 +410,8 @@ func TestManagerStartAdvertisesOrbitMCPServer(t *testing.T) {
 	}
 	newLog := filepath.Join(t.TempDir(), "session-new.jsonl")
 	t.Setenv("ACP_TEST_SESSION_NEW_LOG", newLog)
+	initLog := filepath.Join(t.TempDir(), "initialize.jsonl")
+	t.Setenv("ACP_TEST_INITIALIZE_LOG", initLog)
 	fields := []string{exe, "-test.run=^TestACPHelperProcess$", "--", "--helper"}
 
 	st := store.New(filepath.Join(t.TempDir(), "state.json"))
@@ -416,37 +419,67 @@ func TestManagerStartAdvertisesOrbitMCPServer(t *testing.T) {
 	mgr.SetMCPExe(`C:\Program Files\Orbit\orbit.exe`)
 	defer mgr.Stop()
 
-	if _, err := mgr.Start(t.TempDir(), fields); err != nil {
+	mgr.SetVersion("test-rc9")
+	first, err := mgr.Start(t.TempDir(), fields)
+	if err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+	second, err := mgr.Start(t.TempDir(), fields)
+	if err != nil || first == second {
+		t.Fatalf("second Start: %v", err)
+	}
+	initData, err := os.ReadFile(initLog)
+	var init struct {
+		ClientInfo struct{ Name, Version string }
+	}
+	if err != nil || json.Unmarshal(initData, &init) != nil || init.ClientInfo.Name != "orbit" || init.ClientInfo.Version != "test-rc9" {
+		t.Fatal("initialize did not use the configured Orbit version")
 	}
 	data, err := os.ReadFile(newLog)
 	if err != nil {
 		t.Fatalf("read session/new log: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("session/new calls = %d: %s", len(lines), data)
+	if len(lines) != 2 {
+		t.Fatalf("session/new calls = %d", len(lines))
 	}
-	var params struct {
-		Cwd        string `json:"cwd"`
-		McpServers []struct {
-			Name    string   `json:"name"`
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
-			Env     []any    `json:"env"`
-		} `json:"mcpServers"`
+	var aliases []string
+	for i, key := range []string{first, second} {
+		var params struct {
+			Cwd        string `json:"cwd"`
+			McpServers []struct {
+				Name    string                         `json:"name"`
+				Command string                         `json:"command"`
+				Args    []string                       `json:"args"`
+				Env     []struct{ Name, Value string } `json:"env"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal([]byte(lines[i]), &params); err != nil {
+			t.Fatalf("decode session/new: %v", err)
+		}
+		if len(params.McpServers) != 1 {
+			t.Fatalf("mcpServers = %+v", params.McpServers)
+		}
+		server := params.McpServers[0]
+		if server.Name != "orbit" || server.Command != `C:\Program Files\Orbit\orbit.exe` ||
+			len(server.Args) != 2 || server.Args[0] != "mcp" || server.Args[1] != "--client=minimax-code" ||
+			len(server.Env) != 1 || server.Env[0].Name != "ORBIT_MCP_SESSION_ID" || !strings.HasPrefix(server.Env[0].Value, "orbit-acp:") {
+			t.Fatal("invalid ACP MCP declaration")
+		}
+		alias := server.Env[0].Value
+		if got, ok := mgr.ResolveAlias(alias); !ok || got != key {
+			t.Fatal("alias did not resolve to its own session")
+		}
+		aliases = append(aliases, alias)
 	}
-	if err := json.Unmarshal([]byte(lines[0]), &params); err != nil {
-		t.Fatalf("decode session/new params %q: %v", lines[0], err)
+	if _, ok := mgr.ResolveAlias("orbit-acp:unknown"); ok {
+		t.Fatal("unknown alias resolved")
 	}
-	if len(params.McpServers) != 1 {
-		t.Fatalf("mcpServers = %+v", params.McpServers)
-	}
-	server := params.McpServers[0]
-	if server.Name != "orbit" || server.Command != `C:\Program Files\Orbit\orbit.exe` ||
-		len(server.Args) != 2 || server.Args[0] != "mcp" || server.Args[1] != "--client=minimax-code" ||
-		server.Env == nil || len(server.Env) != 0 {
-		t.Fatalf("mcp server = %+v", server)
+	mgr.Stop()
+	for _, alias := range aliases {
+		if _, ok := mgr.ResolveAlias(alias); ok {
+			t.Fatal("stopped alias remained valid")
+		}
 	}
 }
 

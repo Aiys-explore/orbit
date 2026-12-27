@@ -150,6 +150,8 @@ func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			fl = th.redText
 		}
 		te.drawLine(c, sc.flash, int(x0+4), fy, 13, 400, fl, 1, int(innerW-8))
+	} else if sc.glance.Primary != "" {
+		drawGlance(c, te, sc, th, int(x0+4), fy, int(innerW-8))
 	} else {
 		hint := "点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键"
 		te.drawLine(c, hint, int(x0+4), fy, 12, 400, th.dim, 1, int(innerW-8))

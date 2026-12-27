@@ -2,6 +2,7 @@ package update
 
 import (
 	"fmt"
+	"orbit/internal/instance"
 	"os"
 	"time"
 )
@@ -26,6 +27,11 @@ func Finish(opts FinishOptions) error {
 	if opts.PID > 0 && !WaitForPID(opts.PID, wait) {
 		return fmt.Errorf("等待 Orbit 退出超时，未替换程序文件")
 	}
+	lock, err := instance.AcquireUpdate(opts.Target)
+	if err != nil {
+		return fmt.Errorf("无法获取更新锁: %w", err)
+	}
+	defer lock.Release()
 	if err := Swap(opts.Target, opts.Staged); err != nil {
 		return err
 	}
@@ -42,9 +48,5 @@ func Finish(opts FinishOptions) error {
 	// Best-effort: the previous sidecar is removed now if unlocked, otherwise
 	// the next startup cleans it up.
 	_ = os.Remove(OldPath(opts.Target))
-	helper, _ := os.Executable()
-	if helper != "" && helper != opts.Target {
-		_ = os.Remove(helper)
-	}
 	return nil
 }

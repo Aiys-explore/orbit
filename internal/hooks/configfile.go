@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf16"
 )
 
 // isOurs reports whether a hook handler launches Orbit's executable with the
@@ -69,12 +70,11 @@ func decodePowerShellText(s string) string {
 	if err != nil || len(raw)%2 != 0 {
 		return s
 	}
-	var b strings.Builder
-	b.Grow(len(raw) / 2)
+	units := make([]uint16, 0, len(raw)/2)
 	for j := 0; j+1 < len(raw); j += 2 {
-		b.WriteRune(rune(uint16(raw[j]) | uint16(raw[j+1])<<8))
+		units = append(units, uint16(raw[j])|uint16(raw[j+1])<<8)
 	}
-	return b.String()
+	return string(utf16.Decode(units))
 }
 
 func readJSONObject(path string) (map[string]any, error) {

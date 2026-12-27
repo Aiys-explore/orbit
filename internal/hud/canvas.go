@@ -66,6 +66,8 @@ func clampInt(v, lo, hi int) int {
 type canvas struct {
 	w, h int
 	pix  []uint32
+	// Reused only within one drawScene, never shared across windows.
+	iconBackdrop []uint32
 }
 
 func newCanvas(w, h int) *canvas {

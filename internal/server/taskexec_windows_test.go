@@ -249,9 +249,11 @@ func TestRunTaskTimeoutKillsProcessTree(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	// The deadline includes PowerShell startup, which can take over a second
+	// under load before the shim can start the child and record its PID.
 	start := time.Now()
 	code, out := callAgentTool(t, e, "run_task", nil, map[string]any{
-		"agent": "codex", "prompt": "sleep", "cwd": dir, "timeoutSec": 1, "wait": 20,
+		"agent": "codex", "prompt": "sleep", "cwd": dir, "timeoutSec": 2, "wait": 20,
 	})
 	if code != http.StatusOK {
 		t.Fatalf("run_task = %d %+v", code, out)
@@ -283,11 +285,8 @@ func TestRunTaskTimeoutKillsProcessTree(t *testing.T) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("child pid = %q err=%v", raw, err)
 	}
-	t.Cleanup(func() {
-		if p, err := os.FindProcess(pid); err == nil {
-			_ = p.Kill()
-		}
-	})
+	// The helper exits on its own if termination fails. Never kill by a PID
+	// that Windows may have reused after the job ended.
 	deadline = time.Now().Add(2 * time.Second)
 	for processStillAlive(uint32(pid)) && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)

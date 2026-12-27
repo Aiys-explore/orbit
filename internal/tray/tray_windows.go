@@ -19,9 +19,10 @@ import (
 
 // Options configures the tray icon.
 type Options struct {
-	Tooltip string
-	OnOpen  func()
-	OnExit  func()
+	Tooltip   string
+	OnOpen    func()
+	OnRestore func()
+	OnExit    func()
 }
 
 var (
@@ -48,7 +49,14 @@ var (
 	procGetCursorPos    = user32.NewProc("GetCursorPos")
 	procSetForeground   = user32.NewProc("SetForegroundWindow")
 	procShellNotifyIcon = shell32.NewProc("Shell_NotifyIconW")
+	procSetTimer        = user32.NewProc("SetTimer")
+	procKillTimer       = user32.NewProc("KillTimer")
 	procGetModuleHandle = kernel32.NewProc("GetModuleHandleW")
+	taskbarCreated      = func() uintptr {
+		name, _ := syscall.UTF16PtrFromString("TaskbarCreated")
+		id, _, _ := user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(name)))
+		return id
+	}()
 )
 
 const (
@@ -57,11 +65,14 @@ const (
 	wmNull          = 0x0000
 	wmApp           = 0x8000
 	wmTrayCallback  = wmApp + 1
+	wmTimer         = 0x0113
+	retryTimer      = 1
 	wmLButtonUp     = 0x0202
 	wmLButtonDblClk = 0x0203
 	wmRButtonUp     = 0x0205
 
 	nimAdd    = 0
+	nimModify = 1
 	nimDelete = 2
 
 	nifMessage = 0x00000001
@@ -74,8 +85,9 @@ const (
 	tpmRightButton = 0x0002
 	tpmReturnCmd   = 0x0100
 
-	cmdOpen = 1
-	cmdQuit = 2
+	cmdOpen    = 1
+	cmdQuit    = 2
+	cmdRestore = 3
 
 	imageIcon      = 1
 	lrLoadFromFile = 0x00000010
@@ -90,6 +102,11 @@ var (
 	stateNID  *notifyIconData
 
 	wndProcCallback = syscall.NewCallback(wndProc)
+	notifyIcon      = func(op uintptr, nid *notifyIconData) bool {
+		ok, _, _ := procShellNotifyIcon.Call(op, uintptr(unsafe.Pointer(nid)))
+		return ok != 0
+	}
+	chooseMenuCommand = trackMenu
 )
 
 type wndClassEx struct {
@@ -160,7 +177,29 @@ func putUTF16(dst []uint16, s string) {
 	dst[n] = 0
 }
 
+// Explorer may not yet accept icons at login or after TaskbarCreated.
+// Keep the callback window alive and retry only while registration is lost.
+func ensureIcon(hwnd uintptr) bool {
+	stateMu.Lock()
+	nid := stateNID
+	stateMu.Unlock()
+	if nid == nil || uintptr(nid.hWnd) != hwnd {
+		return false
+	}
+	// A duplicate broadcast can arrive while the icon still exists.
+	if notifyIcon(nimAdd, nid) || notifyIcon(nimModify, nid) {
+		procKillTimer.Call(hwnd, retryTimer)
+		return true
+	}
+	id, _, _ := procSetTimer.Call(hwnd, retryTimer, 3000, 0)
+	return id != 0
+}
+
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if (taskbarCreated != 0 && uintptr(msg) == taskbarCreated) || (msg == wmTimer && wParam == retryTimer) {
+		ensureIcon(hwnd)
+		return 0
+	}
 	switch msg {
 	case wmTrayCallback:
 		switch lParam & 0xFFFF {
@@ -174,6 +213,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		procKillTimer.Call(hwnd, retryTimer)
 		removeIcon()
 		procPostQuitMessage.Call(0)
 		return 0
@@ -198,7 +238,7 @@ func removeIcon() {
 	stateHWND = 0
 	stateMu.Unlock()
 	if nid != nil {
-		procShellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(nid)))
+		notifyIcon(nimDelete, nid)
 	}
 }
 
@@ -210,22 +250,37 @@ func showMenu(hwnd uintptr) {
 	openText, _ := syscall.UTF16PtrFromString("打开面板")
 	quitText, _ := syscall.UTF16PtrFromString("退出")
 	procAppendMenu.Call(menu, mfString, cmdOpen, uintptr(unsafe.Pointer(openText)))
+	stateMu.Lock()
+	restore := stateOpts.OnRestore
+	stateMu.Unlock()
+	if restore != nil {
+		label, _ := syscall.UTF16PtrFromString("显示灵动岛并关闭穿透")
+		procAppendMenu.Call(menu, mfString, cmdRestore, uintptr(unsafe.Pointer(label)))
+	}
 	procAppendMenu.Call(menu, mfSeparator, 0, 0)
 	procAppendMenu.Call(menu, mfString, cmdQuit, uintptr(unsafe.Pointer(quitText)))
-	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	procSetForeground.Call(hwnd)
-	cmd, _, _ := procTrackPopupMenu.Call(menu,
-		tpmReturnCmd|tpmRightButton,
-		uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
+	cmd := chooseMenuCommand(hwnd, menu)
 	procPostMessage.Call(hwnd, wmNull, 0, 0)
 	procDestroyMenu.Call(menu)
 	switch cmd {
 	case cmdOpen:
 		callOpen()
+	case cmdRestore:
+		if restore != nil {
+			go restore()
+		}
 	case cmdQuit:
 		procPostMessage.Call(hwnd, wmClose, 0, 0)
 	}
+}
+
+func trackMenu(hwnd, menu uintptr) uintptr {
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	procSetForeground.Call(hwnd)
+	cmd, _, _ := procTrackPopupMenu.Call(menu, tpmReturnCmd|tpmRightButton,
+		uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
+	return cmd
 }
 
 // loadTrayIcon extracts the embedded Orbit icon at the system small-icon
@@ -288,6 +343,7 @@ func Run(o Options) error {
 	if atom, _, callErr := procRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 {
 		return errors.New("RegisterClassExW failed: " + callErr.Error())
 	}
+	defer user32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(className)), hInstance)
 	title, _ := syscall.UTF16PtrFromString("Orbit")
 	hwnd, _, callErr := procCreateWindowEx.Call(
 		0,
@@ -308,15 +364,15 @@ func Run(o Options) error {
 		hIcon:            icon,
 	}
 	putUTF16(nid.szTip[:], o.Tooltip)
-	if ok, _, _ := procShellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(nid))); ok == 0 {
-		procDestroyWindow.Call(hwnd)
-		return errors.New("Shell_NotifyIconW add failed")
-	}
 	stateMu.Lock()
 	stateHWND = hwnd
 	stateNID = nid
 	onExit := stateOpts.OnExit
 	stateMu.Unlock()
+	if !ensureIcon(hwnd) {
+		procDestroyWindow.Call(hwnd)
+		return errors.New("tray icon registration and retry timer failed")
+	}
 
 	var msg msgStruct
 	for {

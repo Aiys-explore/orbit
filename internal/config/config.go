@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 
 	"orbit/internal/model"
@@ -69,7 +70,22 @@ func WriteDaemonInfo(info model.DaemonInfo) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, "daemon.json"))
+	// A reader may briefly hold the crashed instance's descriptor without
+	// FILE_SHARE_DELETE. Keep atomic replacement and the startup lock until
+	// publication succeeds. Never unlink the descriptor to work around it.
+	dest := filepath.Join(dir, "daemon.json")
+	for delay := 25 * time.Millisecond; ; delay *= 2 {
+		err := os.Rename(tmp, dest)
+		if err == nil {
+			return nil
+		}
+		if runtime.GOOS != "windows" || delay > 1600*time.Millisecond ||
+			(!errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.Errno(32))) {
+			_ = os.Remove(tmp)
+			return err
+		}
+		time.Sleep(delay)
+	}
 }
 
 // ReadDaemonInfo reads daemon.json written by a running daemon.

@@ -175,12 +175,14 @@ func computePanelSpec(approvals, sessions int) panelSpec {
 
 type hudView struct {
 	marks     []AgentMark
+	queued    map[string]bool
 	sum       Summary
 	approvals []model.Approval
 	sessions  []model.Session
 }
 
 type hudLayout struct {
+	marks      []AgentMark
 	dock       Dock
 	work       Rect
 	originX    float64
@@ -274,7 +276,9 @@ func clampRange(v, lo, hi float64) float64 {
 func alongOrigin(desired, canvas, start, extent float64) float64 {
 	origin := desired - canvas/2
 	if extent <= canvas {
-		return origin
+		// Keep both ends reachable on short work areas. The layout positions
+		// the anchor within the canvas after this origin is chosen.
+		return start + (extent-canvas)/2
 	}
 	lo := start
 	hi := start + extent - canvas
@@ -311,9 +315,23 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	}
 	lay := hudLayout{dock: dock, work: work, scale: s}
 	lay.horizontal = dock.Edge == "top" || dock.Edge == "bottom"
-	slots := len(view.marks)
+	lay.marks = dock.orderedMarks(view.marks, view.approvals)
+	slots := len(lay.marks)
 	if slots == 0 {
 		slots = 1
+	}
+	// Fit the full installed cast and all hit areas, including at 140%.
+	if !dock.compact() && slots > 5 {
+		if lay.horizontal {
+			extra := 0.0
+			if dock.showStatus() {
+				extra = 31 + float64(te.measure(capsuleTrailingText(view.sum), statusFontPx(s), 400))
+			}
+			s = math.Min(s, (CanvasW-16-extra)/(2*capsulePad+capsuleLogo+8+float64(slots)*botSlot))
+		} else {
+			s = math.Min(s, (CanvasH-16)/(11+capsuleLogo+8+float64(slots)*botSlot-2+11))
+		}
+		lay.scale = s
 	}
 	if lay.horizontal {
 		statusW := float64(te.measure(capsuleTrailingText(view.sum), statusFontPx(s), 400))
@@ -328,6 +346,11 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 			w: capsuleNarrow * s,
 			h: (11 + capsuleLogo + 8 + float64(slots)*botSlot - 2 + 11) * s,
 		}
+	}
+	if dock.compact() {
+		lay.capsuleSize = rectF{w: 46 * s, h: 46 * s}
+	} else if lay.horizontal && !dock.showStatus() {
+		lay.capsuleSize.w = (2*capsulePad + capsuleLogo + 8 + float64(slots)*botSlot) * s
 	}
 	lay.spec = computePanelSpec(len(view.approvals), len(view.sessions))
 	lay.panelW = panelWidth
@@ -351,7 +374,25 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 		cx := clampRange(work.X+dock.Offset*work.W-lay.originX, sw/2+8, CanvasW-sw/2-8)
 		lay.capsule = rectF{x: cx - sw/2, y: 8, w: sw, h: sh}
 	}
-	lay.capHits = buildCapsuleHits(&lay, slots, view.marks)
+	if dock.Mode == "edge" {
+		// Clip the bubble against the canvas, never onto the adjacent monitor.
+		peek := 18 * s
+		switch dock.Edge {
+		case "top":
+			lay.capsule.y = peek - sh
+		case "bottom":
+			lay.capsule.y = CanvasH - peek
+		case "left":
+			lay.capsule.x = peek - sw
+		case "right":
+			lay.capsule.x = CanvasW - peek
+		}
+	}
+	lay.capHits = buildCapsuleHits(&lay, slots, lay.marks)
+	if dock.compact() {
+		b := lay.capsule
+		lay.capHits = []hitArea{{kind: capHitLogo, id: "logo", x: b.x, y: b.y, w: b.w, h: b.h}}
+	}
 
 	pw, ph := lay.panelW, lay.panelH
 	var px, py float64
@@ -513,7 +554,11 @@ func buildCapsuleHits(lay *hudLayout, slots int, marks []AgentMark) []hitArea {
 			x += slot
 		}
 		if restW := cap.x + cap.w - x; restW > 0 {
-			hits = append(hits, hitArea{kind: capHitRest, id: "rest", x: x, y: cap.y, w: restW, h: cap.h})
+			if lay.dock.showStatus() {
+				hits = append(hits, hitArea{kind: capHitRest, id: "rest", x: x, y: cap.y, w: restW, h: cap.h})
+			} else {
+				hits[len(hits)-1].w += restW
+			}
 		}
 		return hits
 	}

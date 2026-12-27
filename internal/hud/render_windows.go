@@ -43,6 +43,10 @@ type sceneFlight struct {
 }
 
 type scene struct {
+	greeting     greetingAnimation
+	glance       Glance
+	showQuota    bool
+	quiet        bool
 	view         hudView
 	lay          *hudLayout
 	theme        string // resolved palette key: dark | light | warm
@@ -149,11 +153,19 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	cap := sc.lay.capsule
 	r := math.Min(cap.w, cap.h) / 2
 
-	// Flat offset shadow and solid fill keep the capsule as crisp comic ink
-	// instead of glass, glow or gradients.
-	c.fillRoundRect(cap.x+1.5*s, cap.y+3.2*s, cap.w, cap.h, r, th.shadow, th.shadowAlpha)
+	dock := sc.lay.dock
+	dock.Still = dock.Still || sc.quiet
 	body, _ := sampleStops(th.capsuleBody, 0.5)
-	c.fillRoundRect(cap.x, cap.y, cap.w, cap.h, r, body, 1)
+	fill, border := 1.0, 1.0
+	switch dock.Mode {
+	case "glass", "mini", "edge":
+		fill, border = float64(dock.Opacity)/100, float64(dock.Outline)/100
+	case "float":
+		fill, border = 0, 0
+	default:
+		c.fillRoundRect(cap.x+1.5*s, cap.y+3.2*s, cap.w, cap.h, r, th.shadow, th.shadowAlpha)
+	}
+	c.fillRoundRect(cap.x, cap.y, cap.w, cap.h, r, body, fill)
 
 	outline := th.outline
 	outlineA := th.outlineAlpha
@@ -170,27 +182,28 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	if thick < 1.5 {
 		thick = 1.5
 	}
-	c.strokeRoundRect(cap.x, cap.y, cap.w, cap.h, r, thick, outline, outlineA)
+	if dock.Mode != "classic" {
+		thick = math.Max(1, thick*0.48)
+	}
+	c.strokeRoundRect(cap.x, cap.y, cap.w, cap.h, r, thick, outline, outlineA*border)
+	finishIcons := iconLayer(c, cap, dock.Icons)
 
 	pad := capsulePad * s
 	logo := capsuleLogo * s
 	slot := botSlot * s
 	bsize := botSize * s
-	slots := len(sc.view.marks)
+	slots := len(sc.lay.marks)
 	if slots == 0 {
 		slots = 1
 	}
-	var lx, ly, slotStartX, slotStartY float64
+	var lx, ly float64
+	slotStartX, slotStartY := sc.lay.markCenter(0)
 	if sc.lay.horizontal {
 		lx = cap.x + pad
 		ly = cap.y + (cap.h-logo)/2
-		slotStartX = cap.x + pad + logo + 8*s + slot/2
-		slotStartY = cap.y + cap.h/2
 	} else {
 		lx = cap.x + (cap.w-logo)/2
 		ly = cap.y + 11*s
-		slotStartX = cap.x + cap.w/2
-		slotStartY = cap.y + 11*s + logo + 8*s + slot/2
 	}
 
 	// Hover feedback for the capsule's hot zones: Logo, each Agent icon and
@@ -199,6 +212,24 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	if sc.pointerValid && !sc.dragging {
 		if z, ok := sc.lay.capsuleHitAt(sc.pointerX, sc.pointerY); ok {
 			hoverKind, hoverID = z.kind, z.id
+		}
+	}
+	if dock.compact() {
+		lx, ly = cap.x+(cap.w-logo)/2, cap.y+(cap.h-logo)/2
+		if dock.Mode == "edge" {
+			// Position the eyes inside the exposed tab.
+			switch dock.Edge {
+			case "top":
+				ly = -6 * s
+			case "bottom":
+				ly = CanvasH - 23*s
+			case "left":
+				lx = -7 * s
+			case "right":
+				lx = CanvasW - 23*s
+			}
+		} else if !dock.Still {
+			ly += 1.15 * s * math.Sin(sc.elapsed()*2.3)
 		}
 	}
 	if hoverKind == capHitLogo {
@@ -213,7 +244,7 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		}
 	}
 	drawLogo(c, lx, ly, logo, th)
-	if !sc.lay.horizontal && sc.view.sum.Pending > 0 {
+	if (!sc.lay.horizontal || !dock.showStatus()) && sc.view.sum.Pending > 0 {
 		bx, by := lx+logo-4*s, ly+4*s
 		br := 8.5 * s
 		c.fillCircle(bx+1*s, by+1.5*s, br, th.shadow, th.shadowAlpha)
@@ -221,64 +252,98 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		c.strokeArc(bx, by, br, 1.4*s, -math.Pi, math.Pi, th.outline, th.outlineAlpha)
 		te.drawCentered(c, fmt.Sprintf("%d", sc.view.sum.Pending), bx, int(math.Round(by)),
 			scaledFontPx(11, s), 400, th.onYellow, 1)
+	} else if sc.view.sum.Pending == 0 && sc.glance.Level > 0 && dock.Mode != "float" && dock.Mode != "edge" {
+		col := th.yellow
+		if sc.glance.Level == 2 {
+			col = th.redText
+		}
+		c.fillCircle(lx+logo-3*s, ly+3*s, 5*s, th.ink, 1)
+		c.fillCircle(lx+logo-3*s, ly+3*s, 3.7*s, col, 1)
 	}
 
+	if dock.compact() {
+		finishIcons()
+		return
+	}
 	botTime := sc.elapsed()
 	reactPoke := sc.pokeElapsed()
-	present := make(map[string]bool, len(sc.view.marks))
-	for _, m := range sc.view.marks {
-		present[m.Agent] = true
+	if dock.Still {
+		botTime, reactPoke = 0, -1
 	}
-	// While a message is being handed off, the sender and receiver icons
-	// play the pull/landing reaction instead of talking bubbles.
-	sendP := make(map[string]float64)
-	recvP := make(map[string]float64)
-	for _, f := range sc.flights {
-		if f.from == f.to || !present[f.from] || !present[f.to] {
-			continue
-		}
-		if cur, ok := sendP[f.from]; !ok || f.p < cur {
-			sendP[f.from] = f.p
-		}
-		if cur, ok := recvP[f.to]; !ok || f.p < cur {
-			recvP[f.to] = f.p
-		}
+	// Keep the bubble behind all faces, badges and work indicators. Both
+	// participants track the exact point painted this frame.
+	f, src, dst := sc.visibleFlight()
+	moving := !dock.Still && !dock.QuietIdle
+	var bubble flightPose
+	if moving && f.from != "" {
+		bubble = sampleFlight(src, dst, f.p, sc.lay.horizontal, s)
+		drawCapsuleFlight(c, src, bubble, f.p, sc.lay.horizontal, flightPalette(f.from), th, s)
 	}
-	centers := make(map[string][2]float64, len(sc.view.marks))
-	if len(sc.view.marks) == 0 {
+	if len(sc.lay.marks) == 0 {
 		if hoverKind == capHitAgent && hoverID == "" {
 			c.fillCircle(slotStartX, slotStartY, slot*0.44, th.rowHover, th.rowHoverAlpha*1.8)
 		}
 		drawBot(c, "", model.StatusIdle, slotStartX, slotStartY, bsize, botTime, botAnim{
 			pokeOn:      reactPoke >= 0,
 			pokeElapsed: reactPoke,
+			still:       dock.Still, hovered: hoverKind == capHitAgent, sleeping: botTime > 60 && hoverKind == "",
 		})
 	} else {
-		for i, m := range sc.view.marks {
-			dx, dy := slotStartX+float64(i)*slot, slotStartY
-			if !sc.lay.horizontal {
-				dx, dy = slotStartX, slotStartY+float64(i)*slot
-			}
+		for i, m := range sc.lay.marks {
+			dx, dy := sc.lay.markCenter(i)
 			if hoverKind == capHitAgent && hoverID == m.Agent {
 				c.fillCircle(dx, dy, slot*0.44, th.rowHover, th.rowHoverAlpha*1.8)
 			}
-			centers[m.Agent] = [2]float64{dx, dy}
-			sP, sending := sendP[m.Agent]
-			rP, receiving := recvP[m.Agent]
+			sending, receiving := f.from != "" && f.from == m.Agent, f.to != "" && f.to == m.Agent
+			participant := sending || receiving
+			var gaze flightGaze
+			if moving && participant && !sc.dragging {
+				gaze = bubble.gaze(dx, dy, f.p)
+			}
+			lookX, lookY, idleBlend := 0.0, 0.0, 0.0
+			if sc.pointerValid && !sc.dragging {
+				lookX, lookY, idleBlend = pointerGaze((sc.pointerX-dx)/s, (sc.pointerY-dy)/s)
+			}
+			sleeping := false
+			if m.Status == model.StatusIdle && hoverKind == "" && !sc.talking[m.Agent] && !participant {
+				if session, ok := preferredSession(sc.view.sessions, m.Agent); ok {
+					sleeping = sc.now.UnixMilli()-sessionActivity(session) > 60000
+				}
+			}
+			action := dock.IdleActions.choice(m.Agent)
+			// Suppress decorative gestures even if a neighbouring active mark
+			// keeps the scene clock running, or approval status is still in flight.
+			if dock.QuietIdle || sc.view.sum.Pending > 0 || len(sc.view.approvals) > 0 {
+				action = actionCalm
+			}
 			drawBot(c, m.Agent, m.Status, dx, dy, bsize, botTime, botAnim{
-				talking:     sc.talking[m.Agent] && !sending && !receiving,
+				greeting:    sc.greeting.sample(m.Agent, sc.now, sc.lay.horizontal),
+				idleBlend:   idleBlend,
+				action:      action,
+				lookX:       lookX,
+				lookY:       lookY,
+				hovered:     hoverKind == capHitAgent && hoverID == m.Agent,
+				dragging:    sc.dragging,
+				sleeping:    sleeping,
+				still:       dock.Still || dock.QuietIdle && participant,
+				talking:     sc.talking[m.Agent] && !participant || !moving && participant,
 				pokeOn:      reactPoke >= 0,
 				pokeElapsed: reactPoke,
 				index:       i,
-				sendOn:      sending,
-				sendP:       sP,
-				recvOn:      receiving,
-				recvP:       rP,
+				flight:      gaze,
+				sendOn:      moving && sending,
+				sendP:       f.p,
+				recvOn:      moving && receiving,
+				recvP:       f.p,
 			})
+			if sc.view.queued[m.Agent] {
+				drawQueuedMail(c, dx, dy, s, botTime, sc.lay.horizontal, moving && !participant)
+			}
 		}
 	}
 
-	if sc.lay.horizontal {
+	finishIcons()
+	if sc.lay.horizontal && dock.showStatus() {
 		text := capsuleStatus(sc.view.sum)
 		placeholder := text == ""
 		if placeholder {
@@ -307,19 +372,8 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		if placeholder {
 			textCol = th.muted
 		}
-		te.drawLine(c, text, int(math.Round(textX)), int(math.Round(dotY)), fontPx, 400, textCol, 1,
+		te.drawLine(c, text, int(math.Round(textX)), int(math.Round(dotY)), fontPx, 400, textCol, float64(dock.Text)/100,
 			te.measure(text, fontPx, 400)+4)
-	}
-
-	// Cross-agent messages are pulled out of the sender icon, arc over to the
-	// receiver icon and drop in with a landing pulse.
-	for _, f := range sc.flights {
-		from, okFrom := centers[f.from]
-		to, okTo := centers[f.to]
-		if !okFrom || !okTo || f.from == f.to {
-			continue
-		}
-		drawCapsuleFlight(c, from, to, f.p, sc.lay.horizontal, charPaletteFor(f.from), th, s)
 	}
 }
 
@@ -332,101 +386,43 @@ func bubbleTail(x, y, bw, bh, tilt float64) (float64, float64) {
 	return x + lx*cos - ly*sin, y + lx*sin + ly*cos
 }
 
-// drawCapsuleFlight animates one cross-agent message in three stages: the
-// message bubble is pulled out of the sender icon with a short tether, arcs
-// over the capsule icons with fading trail dots, then shrinks into the
-// receiver icon. The receiver's landing pulse is drawn by drawBot.
-func drawCapsuleFlight(c *canvas, a, b [2]float64, p float64, horizontal bool, pal charPalette, th *hudPalette, s float64) {
-	if p < 0 || p > 1 {
+func drawCapsuleFlight(c *canvas, a [2]float64, pose flightPose, p float64, horizontal bool, pal charPalette, th *hudPalette, s float64) {
+	x, y, tilt, scale, alpha := pose.x, pose.y, pose.tilt, pose.scale, pose.alpha
+	if alpha <= 0 {
 		return
 	}
-	mx, my := (a[0]+b[0])/2, (a[1]+b[1])/2
-	var cx, cy float64
-	if horizontal {
-		// Quadratic peak reaches 18*s above the icon centres, staying just
-		// inside the capsule silhouette.
-		cx, cy = mx, my-36*s
-	} else {
-		// Quadratic peak reaches 16*s to the right of the icon centres.
-		cx, cy = mx+32*s, my
-	}
-	at := func(t float64) (float64, float64) {
-		q := 1 - t
-		return q*q*a[0] + 2*q*t*cx + t*t*b[0], q*q*a[1] + 2*q*t*cy + t*t*b[1]
-	}
-
-	stage := 0 // 0 pull-out, 1 flight, 2 delivery
-	var t, scale, alpha float64
-	switch {
-	case p < flightPullEnd:
-		stage = 0
-		q := p / flightPullEnd
-		ease := 1 - (1-q)*(1-q)
-		t = 0.16 * ease
-		scale = 0.25 + 0.75*ease + 0.10*math.Sin(math.Pi*q)
-		alpha = 1
-	case p < flightDeliverStart:
-		stage = 1
-		q := (p - flightPullEnd) / (flightDeliverStart - flightPullEnd)
-		ease := q * q * (3 - 2*q)
-		t = 0.16 + 0.72*ease
-		scale = 1 + 0.06*math.Sin(math.Pi*q)
-		alpha = 1
-	default:
-		stage = 2
-		q := (p - flightDeliverStart) / (1 - flightDeliverStart)
-		t = 0.88 + 0.12*q
-		scale = 1 - 0.78*clamp01(q*1.1)
-		alpha = 1 - clamp01((q-0.55)/0.45)
-	}
-	if alpha <= 0 || scale <= 0.01 {
-		return
-	}
-	x, y := at(t)
-
-	tilt := 0.0
-	if stage == 1 {
-		x2, y2 := at(math.Min(1, t+0.04))
-		x1, y1 := at(math.Max(0, t-0.04))
-		tilt = math.Atan2(y2-y1, x2-x1) * 0.18
-		if tilt > 0.28 {
-			tilt = 0.28
-		} else if tilt < -0.28 {
-			tilt = -0.28
-		}
-	}
-
 	bw, bh := 19*s*scale, 14*s*scale
-	ow := 2.0 * s
+	ow := 1.8 * s * scale
 	rad := bh * 0.42
 
-	// Fading trail dots mark the path during the flight stage.
-	if stage == 1 {
-		for i := 2; i >= 1; i-- {
-			tt := t - float64(i)*0.065
-			if tt <= 0.04 {
+	// Space the trail in pixels so it stays legible even one slot away.
+	if p >= flightPullEnd && p < flightDeliverStart {
+		for i := 1; i <= 2; i++ {
+			d := (7.5 + float64(i)*4.5) * s
+			if math.Hypot(x-a[0], y-a[1]) < d {
 				continue
 			}
-			tx, ty := at(tt)
-			tr := 2.5 * s * scale * (1 - 0.22*float64(i))
-			c.fillCircle(tx+0.7*s, ty+1.1*s, tr, th.shadow, th.shadowAlpha*alpha*0.5)
-			c.fillCircle(tx, ty, tr, pal.main, alpha*(0.46-0.17*float64(i)))
+			tx, ty := x-pose.vx*d, y-pose.vy*d
+			c.fillCircle(tx, ty, (2.45-0.45*float64(i))*s, pal.main, pose.trail*(1-0.31*float64(i)))
 		}
 	}
 
 	// Pull-out tether: a slightly curved string still linking the bubble to
 	// the sender icon while it is being dragged out.
 	tailX, tailY := bubbleTail(x, y, bw, bh, tilt)
-	if stage == 0 {
+	if p < flightPullEnd {
 		q := p / flightPullEnd
 		// Start on the sender icon's rim so the string reads as attached to
 		// the icon rather than crossing its face.
-		startX, startY := a[0], a[1]
-		if dx, dy := tailX-a[0], tailY-a[1]; math.Hypot(dx, dy) > 13*s {
-			dist := math.Hypot(dx, dy)
-			startX, startY = a[0]+dx/dist*13*s, a[1]+dy/dist*13*s
+		dx, dy := tailX-a[0], tailY-a[1]
+		rim := 12 * s / math.Max(1, math.Hypot(dx, dy))
+		startX, startY := a[0]+dx*rim, a[1]+dy*rim
+		midx, midy := (startX+tailX)/2, (startY+tailY)/2
+		if horizontal {
+			midx -= 3 * s
+		} else {
+			midy += 3 * s
 		}
-		midx, midy := (startX+tailX)/2+(cx-mx)*0.25, (startY+tailY)/2+(cy-my)*0.25
 		const steps = 7
 		prevX, prevY := startX, startY
 		for i := 1; i <= steps; i++ {
@@ -434,7 +430,7 @@ func drawCapsuleFlight(c *canvas, a, b [2]float64, p float64, horizontal bool, p
 			u := 1 - f
 			px := u*u*startX + 2*u*f*midx + f*f*tailX
 			py := u*u*startY + 2*u*f*midy + f*f*tailY
-			c.strokeSegment(prevX, prevY, px, py, 2.0*s, pal.main, (1-q)*0.9)
+			c.strokeSegment(prevX, prevY, px, py, 2.0*s, pal.main, (1-q)*0.9*alpha)
 			prevX, prevY = px, py
 		}
 	}

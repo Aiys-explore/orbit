@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"time"
+
+	"orbit/internal/model"
 )
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -21,8 +24,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	updates, cancel := s.Store.Subscribe()
 	defer cancel()
 
-	send := func() bool {
-		data, err := json.Marshal(s.snapshot())
+	var last []model.ClientInfo
+	send := func(changesOnly bool) bool {
+		clients := s.hudClients(time.Now())
+		if changesOnly && reflect.DeepEqual(last, clients) {
+			return true
+		}
+		last = clients
+		data, err := json.Marshal(s.snapshotWithClients(clients))
 		if err != nil {
 			return false
 		}
@@ -32,17 +41,25 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 		return true
 	}
-	if !send() {
+	if !send(false) {
 		return
 	}
+	// Detect installs/removals even when no session produces an event.
+	discovery := time.NewTicker(2 * time.Second)
+	defer discovery.Stop()
 	heartbeat := time.NewTicker(20 * time.Second)
 	defer heartbeat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-discovery.C:
+			s.expireMailboxes()
+			if !send(true) {
+				return
+			}
 		case <-updates:
-			if !send() {
+			if !send(false) {
 				return
 			}
 		case <-heartbeat.C:

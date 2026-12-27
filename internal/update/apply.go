@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // PrepareOptions controls download and verification. The running executable
@@ -55,7 +56,6 @@ func Prepare(ctx context.Context, opts PrepareOptions) (*Prepared, error) {
 		return nil, err
 	}
 
-	staged := opts.ExePath + ".new"
 	sumsFile, err := os.CreateTemp("", "orbit-SHA256SUMS-*.txt")
 	if err != nil {
 		return nil, err
@@ -71,7 +71,17 @@ func Prepare(ctx context.Context, opts PrepareOptions) (*Prepared, error) {
 		_ = os.Remove(sumsPath)
 		return nil, err
 	}
+	// A helper may still be waiting for the old daemon to exit. Never reuse
+	// a different update's verified pathname during that handoff.
+	tmp, err := os.CreateTemp(filepath.Dir(opts.ExePath), filepath.Base(opts.ExePath)+".*.new")
+	if err != nil {
+		_ = os.Remove(sumsPath)
+		return nil, err
+	}
+	staged := tmp.Name()
+	_ = tmp.Close()
 	if err := client.DownloadAsset(ctx, exeAsset, staged); err != nil {
+		_ = os.Remove(staged)
 		_ = os.Remove(sumsPath)
 		return nil, err
 	}

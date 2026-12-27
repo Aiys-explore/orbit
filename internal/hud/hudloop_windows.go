@@ -20,13 +20,25 @@ func (h *hudWindow) rebuildLayout() {
 	if h.te == nil {
 		return
 	}
-	h.lay = computeLayout(h.te, h.view, h.dock, h.work)
+	d := h.dock
+	if d.Mode == "edge" && h.edgeOpen {
+		d.Mode = "glass"
+	}
+	next := computeLayout(h.te, h.view, d, h.work)
+	// Moving the island underneath a stationary pointer is not an approach.
+	if h.haveLayout && (h.lay.originX != next.originX || h.lay.originY != next.originY || h.lay.capsule != next.capsule || h.lay.horizontal != next.horizontal) {
+		h.greeting.cancel()
+	}
+	h.lay = next
+	if h.glance.Detail != "" {
+		h.lay.addGlanceHits()
+	}
 	h.haveLayout = true
 }
 
 func viewFromSnapshot(snap model.Snapshot) hudView {
 	return hudView{
-		marks:     AggregateAgents(snap.Sessions),
+		marks:     DesktopAgents(snap),
 		sum:       Summarize(snap),
 		approvals: snap.Approvals,
 		sessions:  snap.Sessions,
@@ -37,6 +49,29 @@ func viewFromSnapshot(snap model.Snapshot) hudView {
 type hudFlight struct {
 	from, to string
 	at       time.Time
+}
+
+// Give each landing its full beat before a return trip. Bound visual lag
+// to two pending hops, preserving the current hop and its immediate reply.
+// Only animation cues are coalesced. The message feed is never modified.
+func (h *hudWindow) scheduleFlight(now time.Time, hop talkFlight) {
+	h.pruneFlights(now)
+	at := now
+	if n := len(h.flights); n > 0 {
+		last := h.flights[n-1]
+		if last.from == hop.from && last.to == hop.to && now.Sub(last.at) < time.Duration(float64(flightDur)*flightPullEnd) {
+			return
+		}
+		if n >= 3 {
+			if h.flights[1].from == hop.from && h.flights[1].to == hop.to {
+				return
+			}
+			h.flights = h.flights[:2]
+			last = h.flights[1]
+		}
+		at = last.at.Add(flightDur)
+	}
+	h.flights = append(h.flights, hudFlight{from: hop.from, to: hop.to, at: at})
 }
 
 func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
@@ -51,16 +86,13 @@ func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
 		// icons, so skip the generic talking bubble that would cover it.
 		flightAgents[f.from] = true
 		flightAgents[f.to] = true
-		h.flights = append(h.flights, hudFlight{from: f.from, to: f.to, at: now})
+		h.scheduleFlight(now, f)
 	}
 	for _, agent := range cue.agents {
 		if flightAgents[agent] {
 			continue
 		}
 		h.talkUntil[agent] = now.Add(1700 * time.Millisecond)
-	}
-	if len(h.flights) > 12 {
-		h.flights = h.flights[len(h.flights)-12:]
 	}
 	if len(cue.agents) > 0 || len(cue.flights) > 0 {
 		h.renderDirty = true
@@ -69,6 +101,7 @@ func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
 		return
 	}
 	nv := viewFromSnapshot(snap)
+	nv.queued = cue.queued
 	if !reflect.DeepEqual(h.view, nv) {
 		h.view = nv
 		h.clampQuickIndex()
@@ -80,6 +113,20 @@ func (h *hudWindow) applySnapshot(now time.Time, snap model.Snapshot) {
 }
 
 func (h *hudWindow) pollSnapshot(now time.Time) {
+	if h.opts.Usage != nil {
+		g := h.opts.Usage(now)
+		if g != h.glance {
+			changed := (g.Detail == "") != (h.glance.Detail == "")
+			h.glance = g
+			if g.Detail == "" {
+				h.showQuota = false
+			}
+			h.renderDirty = true
+			if changed {
+				h.rebuildLayout()
+			}
+		}
+	}
 	if h.opts.Snapshot != nil {
 		snap := h.opts.Snapshot()
 		h.applySnapshot(now, snap)
@@ -152,6 +199,7 @@ func (h *hudWindow) setDemoMode(on bool, now time.Time) {
 // startReaction plays the capsule click wave (red outline, happy eyes, hop).
 // It never replaces the capsule status text or shows a canned reply.
 func (h *hudWindow) startReaction(now time.Time) {
+	h.greeting.cancel()
 	h.pokeAt = now
 	h.renderDirty = true
 }
@@ -164,7 +212,7 @@ func (h *hudWindow) pruneFlights(now time.Time) {
 	kept := h.flights[:0]
 	for _, f := range h.flights {
 		d := now.Sub(f.at)
-		if d < 0 || d >= flightDur {
+		if d >= flightDur {
 			continue
 		}
 		kept = append(kept, f)
@@ -189,8 +237,12 @@ func (h *hudWindow) activeFlights(now time.Time) []sceneFlight {
 }
 
 func (h *hudWindow) refreshWork() {
-	w := queryWorkArea()
+	w := selectMonitor(h.displays, h.dock.Monitor).work
+	if w.W <= 0 {
+		w = queryWorkArea()
+	}
 	if w != h.work {
+		h.lastFull = time.Time{}
 		h.work = w
 		h.rebuildLayout()
 	}
@@ -210,10 +262,14 @@ func (h *hudWindow) talkingNow(now time.Time) map[string]bool {
 }
 
 func (h *hudWindow) tick(now time.Time) {
+	if h.desktopTick(now) {
+		h.greeting.cancel()
+		return
+	}
 	if !h.haveLayout {
 		h.rebuildLayout()
 	}
-	if h.lastSnapTick.IsZero() || now.Sub(h.lastSnapTick) >= snapEvery {
+	if h.lastSnapTick.IsZero() || now.Sub(h.lastSnapTick) >= h.snapshotInterval() {
 		h.lastSnapTick = now
 		h.refreshWork()
 		h.pollSnapshot(now)
@@ -222,32 +278,23 @@ func (h *hudWindow) tick(now time.Time) {
 	h.pruneFlights(now)
 
 	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	h.mouseX, h.mouseY = pt.X, pt.Y
-
-	px := float64(pt.X) - h.lay.originX
-	py := float64(pt.Y) - h.lay.originY
-	overCap := h.lay.capsule.contains(px, py)
+	ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if ok != 0 {
+		h.mouseX, h.mouseY = pt.X, pt.Y
+		h.updateDrag(pt)
+	} else {
+		// A locked or inactive desktop has no readable cursor.
+		pt = point{-1 << 30, -1 << 30}
+	}
+	px, py := h.pointer(pt)
+	h.updateEdge(now, h.capsuleHover(px, py))
+	// Revealing the edge tab can move both the capsule and its canvas.
+	px, py = h.pointer(pt)
+	overCap := h.capsuleHover(px, py)
 	overPanel := h.open > 0.15 && h.lay.panel.contains(px, py)
 	overQuick := h.quickOn && h.lay.quick.contains(px, py)
-
-	if h.lmbDown && h.lmbDownOnCapsule {
-		if !h.dragging {
-			dx := float64(pt.X - h.downX)
-			dy := float64(pt.Y - h.downY)
-			if dx*dx+dy*dy > 16 {
-				h.dragging = true
-				h.hoverKey = ""
-			}
-		}
-		if h.dragging {
-			h.dock = h.dock.repositioned(DockFromPoint(float64(pt.X), float64(pt.Y), h.work))
-			h.rebuildLayout()
-			px = float64(pt.X) - h.lay.originX
-			py = float64(pt.Y) - h.lay.originY
-			overCap = h.lay.capsule.contains(px, py)
-			overPanel = false
-		}
+	if h.dragging {
+		overPanel = false
 	}
 	h.overCapsule, h.overPanel = overCap, overPanel
 	h.setWheelCapture(overCap && !h.dragging && !h.inMenu, now)
@@ -325,6 +372,7 @@ func (h *hudWindow) tick(now time.Time) {
 			h.pressKey = hit.key()
 		}
 	}
+	h.updateGreeting(now, px, py, ok != 0)
 	h.refreshTheme(now)
 	key := h.sceneKey(now)
 	if key != h.lastKey || h.renderDirty {
@@ -359,8 +407,8 @@ func (h *hudWindow) pokeActive(now time.Time) bool {
 }
 
 // Animation frame pacing: idle icons float and blink at a low frame rate,
-// active states (working, waiting, talking, open panel, cross-agent hop)
-// step faster, and the staggered click wave runs fastest for its short life.
+// working, waiting, talking and open panels step faster. The click wave,
+// greetings and visible message flights share the shortest step.
 const (
 	idleAnimStep   = 150 * time.Millisecond
 	activeAnimStep = 100 * time.Millisecond
@@ -372,14 +420,25 @@ func (h *hudWindow) pokeWaveActive(now time.Time) bool {
 		return false
 	}
 	d := now.Sub(h.pokeAt).Seconds()
-	return d >= 0 && d < pokeWaveDur(len(AgentOrder))
+	return d >= 0 && d < pokeWaveDur(max(len(AgentOrder), len(h.lay.marks)))
+}
+
+// Keep response to input independent of background store polling.
+func (h *hudWindow) snapshotInterval() time.Duration {
+	if h.open > 0 || h.quickOn || h.overCapsule || h.view.sum.Pending > 0 || h.view.sum.Working > 0 {
+		return snapEvery
+	}
+	return 300 * time.Millisecond
 }
 
 func (h *hudWindow) animStep(now time.Time) time.Duration {
-	if h.pokeWaveActive(now) {
+	if h.pokeWaveActive(now) || h.dragging || h.greeting.active(now) {
 		return pokeAnimStep
 	}
-	if h.open > 0.01 || h.quickVis > 0.01 || h.demoMode || len(h.flights) > 0 {
+	if len(h.flights) > 0 && !h.dock.Still && !h.dock.QuietIdle && !h.lay.dock.compact() {
+		return pokeAnimStep
+	}
+	if h.open > 0.01 || h.quickVis > 0.01 || h.demoMode {
 		return activeAnimStep
 	}
 	for _, until := range h.talkUntil {
@@ -395,13 +454,32 @@ func (h *hudWindow) animStep(now time.Time) time.Duration {
 	if len(h.view.approvals) > 0 {
 		return activeAnimStep
 	}
+	if h.overCapsule {
+		return activeAnimStep
+	}
+	if !h.transparent && h.haveLayout && !h.dock.QuietIdle {
+		c := h.lay.capsule
+		x, y := float64(h.mouseX)-h.lay.originX, float64(h.mouseY)-h.lay.originY
+		if math.Hypot(x-clampRange(x, c.x, c.x+c.w), y-clampRange(y, c.y, c.y+c.h)) < 170*h.lay.scaleFactor() {
+			return activeAnimStep
+		}
+	}
+	if !h.start.IsZero() && now.Sub(h.start) > time.Minute {
+		return 350 * time.Millisecond
+	}
 	return idleAnimStep
 }
 
 // animKey quantizes the animation clock to the current frame pacing so every
 // frame boundary marks the scene dirty while idle time stays smooth.
 func (h *hudWindow) animKey(now time.Time) string {
+	if h.dock.Still || h.lay.dock.Mode == "edge" {
+		return "still"
+	}
 	step := h.animStep(now)
+	if h.dock.QuietIdle && step >= idleAnimStep {
+		return "quiet"
+	}
 	frame := int64(0)
 	if !h.start.IsZero() {
 		if e := now.Sub(h.start); e > 0 {
@@ -480,6 +558,9 @@ func (h *hudWindow) setThemeChoice(key string, now time.Time) {
 
 func (h *hudWindow) render(now time.Time, px, py float64) {
 	sc := scene{
+		greeting: h.greeting.animation,
+		glance:   h.glance, showQuota: h.showQuota,
+		quiet:        h.dock.QuietIdle && h.animStep(now) >= idleAnimStep,
 		view:         h.view,
 		lay:          &h.lay,
 		theme:        h.themeKey,
@@ -529,12 +610,6 @@ func (h *hudWindow) present() {
 	)
 }
 
-func (h *hudWindow) canvasPoint() (float64, float64, point) {
-	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	return float64(pt.X) - h.lay.originX, float64(pt.Y) - h.lay.originY, pt
-}
-
 func (h *hudWindow) onRButtonUp() {
 	if h.inMenu {
 		return
@@ -552,7 +627,7 @@ func (h *hudWindow) onRButtonUp() {
 	resetText, _ := syscall.UTF16PtrFromString("重置位置")
 	resetScaleText, _ := syscall.UTF16PtrFromString(fmt.Sprintf("重置大小（当前 %d%%）",
 		int(math.Round(h.dock.Scale*100))))
-	quitText, _ := syscall.UTF16PtrFromString("退出 HUD")
+	quitText, _ := syscall.UTF16PtrFromString("退出 Orbit")
 	procAppendMenuW.Call(menu, 0x0000, cmdOpen, uintptr(unsafe.Pointer(openText)))
 	procAppendMenuW.Call(menu, 0x0000, cmdReset, uintptr(unsafe.Pointer(resetText)))
 	procAppendMenuW.Call(menu, 0x0000, cmdResetScale, uintptr(unsafe.Pointer(resetScaleText)))
@@ -570,6 +645,9 @@ func (h *hudWindow) onRButtonUp() {
 		}
 		procAppendMenuW.Call(menu, mfPopup, sub, uintptr(unsafe.Pointer(appearanceText)))
 	}
+	h.appearanceMenu(menu)
+	choices := h.displays
+	h.desktopMenu(menu)
 	demoText, _ := syscall.UTF16PtrFromString("演示模式")
 	demoFlags := uintptr(0)
 	if h.demoMode {
@@ -608,6 +686,9 @@ func (h *hudWindow) onRButtonUp() {
 	case cmdDemo:
 		h.setDemoMode(!h.demoMode, now)
 	default:
+		if h.desktopCommand(cmd, choices) || h.appearanceCommand(cmd, now) {
+			return
+		}
 		if key, ok := themeKeyForCommand(cmd); ok {
 			h.setThemeChoice(key, now)
 		}

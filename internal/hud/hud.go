@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"orbit/internal/model"
 )
@@ -26,6 +27,8 @@ const (
 
 // Options configures the floating HUD.
 type Options struct {
+	Usage       func(time.Time) Glance
+	Control     *Controller
 	Snapshot    func() model.Snapshot
 	Resolve     func(id, decision string) error
 	OpenPanel   func()
@@ -44,16 +47,18 @@ type Rect struct {
 // Dock stores where the floating island rests on screen, how large its
 // capsule is and which appearance it uses.
 type Dock struct {
-	Edge   string  `json:"edge"`
-	Offset float64 `json:"offset"`
-	Scale  float64 `json:"scale,omitempty"`
-	Theme  string  `json:"theme,omitempty"`
+	Appearance
+	Monitor string  `json:"monitor,omitempty"`
+	Edge    string  `json:"edge"`
+	Offset  float64 `json:"offset"`
+	Scale   float64 `json:"scale,omitempty"`
+	Theme   string  `json:"theme,omitempty"`
 }
 
 // DefaultDock places the island at the top center of the work area and
 // follows the Windows light/dark setting.
 func DefaultDock() Dock {
-	return Dock{Edge: "top", Offset: 0.5, Scale: DefaultScale, Theme: DefaultTheme}
+	return Dock{Appearance: defaultAppearance(), Edge: "top", Offset: 0.5, Scale: DefaultScale, Theme: DefaultTheme}
 }
 
 func normalizeScale(s float64) float64 {
@@ -81,6 +86,7 @@ func normalizeDock(d Dock) Dock {
 	if d.Offset > 0.95 {
 		d.Offset = 0.95
 	}
+	d.Appearance = d.Appearance.normalized()
 	d.Scale = normalizeScale(d.Scale)
 	d.Theme = normalizeTheme(d.Theme)
 	return d
@@ -89,9 +95,8 @@ func normalizeDock(d Dock) Dock {
 // repositioned applies a new edge/offset anchor while keeping the current
 // capsule size and appearance.
 func (d Dock) repositioned(p Dock) Dock {
-	p.Scale = normalizeScale(d.Scale)
-	p.Theme = normalizeTheme(d.Theme)
-	return normalizeDock(p)
+	d.Edge, d.Offset = p.Edge, p.Offset
+	return normalizeDock(d)
 }
 
 // scaleAfterWheel returns the capsule scale after one mouse wheel event.
@@ -116,7 +121,7 @@ func LoadDock(path string) Dock {
 	if err != nil {
 		return d
 	}
-	var loaded Dock
+	loaded := d
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return d
 	}
@@ -190,6 +195,11 @@ var agentNames = map[string]string{
 	"zcode":        "ZCode",
 	"minimax-code": "MiniMax Code",
 	"deepseek":     "DeepSeek Harness",
+	"gemini":       "Gemini CLI",
+	"cursor":       "Cursor",
+	"opencode":     "OpenCode",
+	"copilot":      "GitHub Copilot CLI",
+	"qwen":         "Qwen Code",
 }
 
 // AgentName returns the display name for an agent id.
@@ -235,8 +245,8 @@ func AggregateAgents(sessions []model.Session) []AgentMark {
 			statuses[s.Agent] = s.Status
 		}
 	}
-	marks := make([]AgentMark, 0, len(AgentOrder))
-	for _, agent := range AgentOrder {
+	marks := make([]AgentMark, 0, len(catalogOrder))
+	for _, agent := range catalogOrder {
 		if counts[agent] > 0 {
 			marks = append(marks, AgentMark{Agent: agent, Status: statuses[agent], Count: counts[agent]})
 		}

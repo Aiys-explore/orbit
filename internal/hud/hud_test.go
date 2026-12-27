@@ -291,11 +291,10 @@ func TestTalkTracker(t *testing.T) {
 	}
 
 	// A new cross-agent root makes both Agents talk and records one hop
-	// from sender to receiver. Replies that arrive with the new root do not
-	// add a reverse hop on the same poll.
+	// from sender to receiver. A stored but unconfirmed reply stays silent.
 	next4 := next3
 	next4.AgentMessages = []model.AgentMessage{
-		{ID: "am2", FromAgent: "codex", ToAgent: "minimax-code", Replies: []model.AgentReply{
+		{ID: "am2", State: "delivered", FromAgent: "codex", ToAgent: "minimax-code", Replies: []model.AgentReply{
 			{ID: "ar1", FromAgent: "minimax-code"},
 		}},
 		{ID: "am1", FromAgent: "codex", ToAgent: "zcode"},
@@ -311,9 +310,9 @@ func TestTalkTracker(t *testing.T) {
 	// A new reply on an existing root hops back to the root's sender.
 	next5 := next4
 	next5.AgentMessages = []model.AgentMessage{
-		{ID: "am2", FromAgent: "codex", ToAgent: "minimax-code", Replies: []model.AgentReply{
+		{ID: "am2", State: "delivered", FromAgent: "codex", ToAgent: "minimax-code", Replies: []model.AgentReply{
 			{ID: "ar1", FromAgent: "minimax-code"},
-			{ID: "ar2", FromAgent: "minimax-code"},
+			{ID: "ar2", FromAgent: "minimax-code", AutoDelivered: true},
 		}},
 		{ID: "am1", FromAgent: "codex", ToAgent: "zcode"},
 	}

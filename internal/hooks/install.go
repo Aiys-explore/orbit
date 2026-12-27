@@ -6,20 +6,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"unicode/utf16"
 
 	"orbit/internal/model"
 )
 
-// SupportedAgents lists the integrations shown in the UI.
+// SupportedAgents is the historical bulk install/uninstall set.
 var SupportedAgents = []string{"claude", "codex", "zcode", "minimax-code", "deepseek"}
 
 // InstallHint returns the reminder shown after installing an agent, covering
 // hook trust/restart steps and any related plugin or MCP requirements.
 func InstallHint(agent string) string {
 	switch agent {
+	case "gemini", "qwen", "cursor":
+		return "重启 " + DisplayName(agent) + " 并检查 Hook 信任设置。仅上报状态，不接管审批或消息。"
+	case "opencode", "copilot":
+		return "请单独配置状态桥接器。"
 	case "claude":
 		return "重启 Claude Code 后生效；本机尚未真机实测。"
 	case "codex":
@@ -38,6 +41,10 @@ func InstallHint(agent string) string {
 // UninstallHint returns the reminder shown after uninstalling an agent.
 func UninstallHint(agent string) string {
 	switch agent {
+	case "gemini", "qwen", "cursor":
+		return "重启 " + DisplayName(agent) + " 以停止上报状态。"
+	case "opencode", "copilot":
+		return "请在客户端单独移除状态桥接器。"
 	case "claude":
 		return "重启 Claude Code 后卸载生效。"
 	case "codex":
@@ -55,6 +62,9 @@ func UninstallHint(agent string) string {
 
 // DisplayName maps an agent id to its UI label.
 func DisplayName(agent string) string {
+	if spec, ok := extendedClients[agent]; ok {
+		return spec.name
+	}
 	switch agent {
 	case "claude":
 		return "Claude Code"
@@ -127,6 +137,9 @@ var minimaxEvents = []eventSpec{
 
 // EventNames returns the events hooked for an agent.
 func EventNames(agent string) []string {
+	if spec, ok := extendedClients[agent]; ok {
+		return append([]string(nil), spec.events...)
+	}
 	var specs []eventSpec
 	switch agent {
 	case "claude":
@@ -175,6 +188,9 @@ func Install(agent, exe string) (string, error) {
 	if exe == "" {
 		return "", errors.New("executable path is empty")
 	}
+	if IsExtended(agent) {
+		return editStatusHooks(agent, exe, true)
+	}
 	switch agent {
 	case "claude":
 		return installClaude(exe)
@@ -193,6 +209,9 @@ func Install(agent, exe string) (string, error) {
 
 // Uninstall removes only Orbit handlers from the agent's hook config.
 func Uninstall(agent string) (string, error) {
+	if IsExtended(agent) {
+		return editStatusHooks(agent, "", false)
+	}
 	switch agent {
 	case "claude", "codex", "zcode", "minimax-code":
 		path := ConfigPath(agent)
@@ -314,6 +333,15 @@ func installMiniMax(exe string) (string, error) {
 
 // Status reports installation state for one agent.
 func Status(agent, exe string) model.ClientInfo {
+	row := []model.ClientInfo{statusFromConfig(agent, exe)}
+	detectCommands(row)
+	return row[0]
+}
+
+func statusFromConfig(agent, exe string) model.ClientInfo {
+	if IsExtended(agent) {
+		return extendedStatus(agent, exe)
+	}
 	if agent == "deepseek" {
 		return deepSeekStatus(exe)
 	}
@@ -349,6 +377,7 @@ func Status(agent, exe string) model.ClientInfo {
 	root, err := readJSONObject(info.ConfigPath)
 	if err == nil {
 		info.HooksInstalled = hooksInstalledFor(root, agent, exe)
+		info.OtherHookPath = !info.HooksInstalled && hooksInstalledFor(root, agent, "")
 	}
 	info.Events = EventNames(agent)
 	return info
@@ -356,21 +385,12 @@ func Status(agent, exe string) model.ClientInfo {
 
 // AllStatus returns status rows in display order.
 func AllStatus(exe string) []model.ClientInfo {
-	out := make([]model.ClientInfo, 0, len(SupportedAgents))
-	for _, a := range SupportedAgents {
-		out = append(out, Status(a, exe))
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return indexOf(SupportedAgents, out[i].Agent) < indexOf(SupportedAgents, out[j].Agent)
-	})
-	return out
-}
-
-func indexOf(list []string, s string) int {
-	for i, v := range list {
-		if v == s {
-			return i
+	out := make([]model.ClientInfo, 0, len(SupportedAgents)+len(ExtendedAgents))
+	for _, agents := range [][]string{SupportedAgents, ExtendedAgents} {
+		for _, a := range agents {
+			out = append(out, statusFromConfig(a, exe))
 		}
 	}
-	return len(list)
+	detectCommands(out)
+	return out
 }

@@ -5,7 +5,7 @@ func Tools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_sessions",
-			"description": "列出 Orbit 看到的本机其他 Agent 会话（最近 24 小时活跃的主会话，以及你自己的会话），用于跨 Agent 发消息前选收件人。每行包含：id（限定标识 <agent>:<sessionId>，发送时优先用作 to）、key（与 id 相同）、sessionId（裸会话 id，旧调用仍可用）、client（codex、zcode、minimax-code、claude、deepseek）、title、project（工作目录）、state（idle / running / waitingForApproval）、model、live（会话进程或 ACP 连接是否仍在）、reachable（现在是否可投递：true 可投递，false 不可投递并附 reason，null 表示要等下一回合结束并附 reason）、steerable（当前是否支持插入进行中的回合，Orbit 暂不支持，恒为 false）、self（是否就是你自己）。无入参。",
+			"description": "列出 Orbit 看到的本机其他 Agent 会话（最近 24 小时活跃的主会话，以及你自己的会话），用于跨 Agent 发消息前选收件人。每行包含：address、id 和 key（均为 <agent>:<sessionId>，发送时优先用作 to）、sessionId（裸会话 id，旧调用仍可用）、client（codex、zcode、minimax-code、claude、deepseek）、title、project（工作目录）、state（idle / running / waitingForApproval）、model、live（会话进程或 ACP 连接是否仍在）、reachable（现在是否可投递：true 可投递，false 不可投递并附 reason，null 表示要等下一回合结束并附 reason）、steerable（当前是否支持插入进行中的回合，Orbit 暂不支持，恒为 false）、self（是否就是你自己）。无入参。",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
@@ -15,13 +15,13 @@ func Tools() []map[string]any {
 		},
 		{
 			"name":        "send_message",
-			"description": "给本机另一个 Agent 会话发送消息（收件人优先使用 list_sessions 返回的限定 id，形如 <agent>:<sessionId>；裸 sessionId 仍兼容）。返回 JSON：id（本次消息 id）、to、delivered（是否已交给投递队列）、state、expectReply、reason。可选 idempotency_key：相同调用方用同一键重试时返回原来的结果，不会重复发送。回复链跳数超过上限或双方短时间互发过多时会拒绝，以免循环。排队超过 1 小时仍未投递的消息会过期。消息以带发送方标识的正文投递：首行 [Orbit · 来自 <客户端> · <消息 id> · 会话 <会话 id>]，末行请对方完成后用 Orbit 的 send_message 并带上 reply_to: <消息 id> 回复（不带 reply_to 发出的新消息默认要求回复）。对方的回复会自动记录到这条消息下，并尽量投递回你的会话（Codex 在当前回合结束时或空闲时以新回合收到，ACP 会话立即收到，其他 hooks 会话在回合结束时收到）；同时你始终可以用 get_replies(id=<消息 id>, wait=最多 20 秒) 读取。回复你收到的一条消息时传 reply_to=<收到的消息 id>，可省略 to（默认回到原发送方）；回复默认不再要求对方回覆，除非 require_reply=true。不要发给自己；不要给同一个收件人重复发送同一条消息。Orbit 暂不支持 steer、按消息切换模型（model）或撤回未投递消息（replaces）。",
+			"description": "给本机另一个 Agent 会话发送消息（收件人优先使用 list_sessions 返回的 address 或限定 id（<agent>:<sessionId>），裸 sessionId 仅在唯一时可用）。返回 JSON：id（本次消息 id）、to、delivered（是否已交给投递队列）、state、expectReply、reason。可选 idempotency_key：相同调用方用同一键重试时返回原来的结果，不会重复发送。回复链跳数超过上限或双方短时间互发过多时会拒绝，以免循环。排队超过 1 小时仍未投递的消息会过期。消息以带发送方标识的正文投递：首行 [Orbit · 来自 <客户端> · <消息 id> · 会话 <会话 id>]，末行请对方完成后用 Orbit 的 send_message 并带上 reply_to: <消息 id> 回复（不带 reply_to 发出的新消息默认要求回复）。对方的回复会自动记录到这条消息下，并尽量投递回你的会话（Codex 在当前回合结束时或空闲时以新回合收到，ACP 会话立即收到，其他 hooks 会话在回合结束时收到）；同时你始终可以用 get_replies(id=<消息 id>, wait=最多 20 秒) 读取。回复你收到的一条消息时传 reply_to=<收到的消息 id>，可省略 to（默认回到原发送方）；回复默认不再要求对方回覆，除非 require_reply=true。不要发给自己；不要给同一个收件人重复发送同一条消息。Orbit 暂不支持 steer、按消息切换模型（model）或撤回未投递消息（replaces）。",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"to": map[string]any{
 						"type":        "string",
-						"description": "收件人会话的 id（来自 list_sessions）；带 reply_to 时可省略，默认回复给原发送方。",
+						"description": "优先使用 list_sessions 返回的 address 或限定 id（<agent>:<sessionId>），避免同 id 歧义；带 reply_to 时可省略，默认回复给原发送方。",
 					},
 					"text": map[string]any{
 						"type":        "string",

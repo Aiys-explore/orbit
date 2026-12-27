@@ -3,6 +3,7 @@ package server
 import (
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,14 +16,33 @@ const maxHookBody = 8 << 20
 
 func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	agent := r.PathValue("agent")
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxHookBody))
-	if err != nil {
+	if !slices.Contains(hooks.SupportedAgents, agent) && !hooks.IsExtended(agent) {
+		writeError(w, http.StatusBadRequest, "unsupported agent")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHookBody+1))
+	if err != nil || len(body) > maxHookBody {
 		writeError(w, http.StatusBadRequest, "cannot read hook body")
 		return
 	}
 	ev, err := hooks.ParseInput(agent, body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if hooks.IsExtended(agent) {
+		// This channel never resolves permissions, injects messages or accepts
+		// content. Keep the status-only contract even if a parser changes.
+		switch ev.Name {
+		case "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd":
+			if ev.SessionID != "" {
+				s.Store.ApplyHookEvent(model.HookEvent{Agent: agent, Name: ev.Name, SessionID: ev.SessionID})
+				if ev.Name == "SessionEnd" {
+					s.closeMailboxes(agent+":"+ev.SessionID, agentCallerPayload{})
+				}
+			}
+		}
+		writeRawJSON(w, hooks.EmptyResponse())
 		return
 	}
 	ev.ProcessChain = parsePIDList(r.Header.Get("X-Orbit-Process-Chain"))

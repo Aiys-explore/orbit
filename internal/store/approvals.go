@@ -55,7 +55,8 @@ func (s *Store) AddApproval(a model.Approval) model.Approval {
 	})
 	s.changedLocked()
 	s.mu.Unlock()
-	return cp
+	// ResolveApproval may already be mutating cp after the unlock.
+	return a
 }
 
 // ResolveApproval records a decision and wakes any waiting hook or ACP caller.
@@ -72,7 +73,7 @@ func (s *Store) ResolveApproval(id, decision, message string) (model.Approval, e
 	if a.Status != "pending" {
 		cp := *a
 		s.mu.Unlock()
-		return cp, fmt.Errorf("approval already %s", a.Status)
+		return cp, fmt.Errorf("approval already %s", cp.Status)
 	}
 	if !a.Resolvable {
 		s.mu.Unlock()

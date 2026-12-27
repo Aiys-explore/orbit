@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -36,6 +37,13 @@ var (
 // directory. A second concurrent caller receives ErrAlreadyRunning.
 func AcquireDaemon() (*Lock, error) {
 	return acquireTracked(lockName(config.DataDir()), lockFile(config.DataDir()))
+}
+
+// AcquireUpdate serializes changes to one executable, even when different
+// data directories or the CLI and HTTP interface share the installation.
+func AcquireUpdate(exe string) (*Lock, error) {
+	key := lockName(exe) + ".update"
+	return acquireTracked(key, filepath.Join(os.TempDir(), key+".lock"))
 }
 
 func acquireTracked(name, path string) (*Lock, error) {

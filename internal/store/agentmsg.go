@@ -77,6 +77,20 @@ func (s *Store) EnsureAgentSession(agent, sid string) model.Session {
 
 // AddAgentMessage records a cross-agent message.
 func (s *Store) AddAgentMessage(m model.AgentMessage) model.AgentMessage {
+	return s.addAgentMessage(m, nil)
+}
+
+// QueueAgentMessage publishes the thread and carrier together. A waiter or
+// a restarted store must never see just one half of an accepted send.
+func (s *Store) QueueAgentMessage(m model.AgentMessage, dm model.Message) model.AgentMessage {
+	if dm.ID == "" {
+		dm.ID = NewID("msg")
+	}
+	m.DeliveryMessageID = dm.ID
+	return s.addAgentMessage(m, &dm)
+}
+
+func (s *Store) addAgentMessage(m model.AgentMessage, dm *model.Message) model.AgentMessage {
 	if m.ID == "" {
 		m.ID = NewID("am")
 	}
@@ -87,15 +101,28 @@ func (s *Store) AddAgentMessage(m model.AgentMessage) model.AgentMessage {
 		m.State = "queued"
 	}
 	s.mu.Lock()
-	cp := m
+	s.appendAgentMessageLocked(m, dm)
+	s.changedLocked()
+	s.mu.Unlock()
+	return m
+}
+
+func (s *Store) appendAgentMessageLocked(m model.AgentMessage, dm *model.Message) {
+	cp := cloneAgentMessage(&m)
 	s.agentMsgs = append(s.agentMsgs, &cp)
 	if len(s.agentMsgs) > maxAgentMessages {
 		s.agentMsgs = s.agentMsgs[len(s.agentMsgs)-maxAgentMessages:]
 	}
-	s.changedLocked()
-	out := cloneAgentMessage(&cp)
-	s.mu.Unlock()
-	return out
+	if dm != nil && dm.ID != "" {
+		carrier := *dm
+		if carrier.Status == "" {
+			carrier.Status = "queued"
+		}
+		if carrier.CreatedAt == 0 {
+			carrier.CreatedAt = s.now().UnixMilli()
+		}
+		s.appendMessageLocked(carrier)
+	}
 }
 
 // GetAgentMessage returns a copy of one cross-agent message.
@@ -146,24 +173,7 @@ func (s *Store) RecordAgentReply(parentID string, reply model.AgentReply, replyM
 	}
 	parent.Replies = append(parent.Replies, reply)
 	parent.Replied = true
-	cpMsg := replyMsg
-	s.agentMsgs = append(s.agentMsgs, &cpMsg)
-	if len(s.agentMsgs) > maxAgentMessages {
-		s.agentMsgs = s.agentMsgs[len(s.agentMsgs)-maxAgentMessages:]
-	}
-	if dm != nil && dm.ID != "" {
-		if dm.Status == "" {
-			dm.Status = "queued"
-		}
-		if dm.CreatedAt == 0 {
-			dm.CreatedAt = now
-		}
-		cpDM := *dm
-		s.messages = append(s.messages, &cpDM)
-		if len(s.messages) > 500 {
-			s.messages = s.messages[len(s.messages)-500:]
-		}
-	}
+	s.appendAgentMessageLocked(replyMsg, dm)
 	s.changedLocked()
 	return cloneAgentMessage(parent), true
 }
@@ -204,7 +214,7 @@ func (s *Store) BeginDelivery(deliveryMsgID, delivery string) bool {
 	defer s.mu.Unlock()
 	s.expireQueuedAgentMessagesLocked(s.now().UnixMilli())
 	for _, m := range s.messages {
-		if m.ID != deliveryMsgID || m.Status != "queued" {
+		if m == nil || m.ID != deliveryMsgID || m.Status != "queued" || m.Delivery == "mcp-inbox" {
 			continue
 		}
 		m.Status = "delivering"
@@ -315,29 +325,44 @@ func (s *Store) CancelAgentDelivery(deliveryMsgID string) bool {
 	return false
 }
 
-// MarkAgentRepliesRead marks the given replies of a message as read and
-// cancels any still-queued delivery of them. Replies whose delivery is already
-// in flight or completed are left untouched and reported via blocked, so the
-// caller can refetch the rows instead of handing the same reply out twice.
+// MarkAgentRepliesRead retains the single-thread API for callers which
+// explicitly allow an already read reply.
 func (s *Store) MarkAgentRepliesRead(parentID string, replyIDs []string) (marked, blocked bool) {
-	if len(replyIDs) == 0 {
-		return false, false
-	}
-	want := make(map[string]bool, len(replyIDs))
-	for _, id := range replyIDs {
-		want[id] = true
-	}
+	return s.ClaimAgentReplies(map[string][]string{parentID: replyIDs}, true)
+}
+
+// ClaimAgentReplies validates a complete get_replies response before changing
+// any rows. If another reader or delivery won, the caller can safely rebuild
+// the whole response without losing the uncontested replies in that batch.
+func (s *Store) ClaimAgentReplies(given map[string][]string, replay bool) (marked, blocked bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := false
+	type claim struct {
+		reply *model.AgentReply
+		dm    *model.Message
+	}
+	var claims []claim
+	remaining := 0
+	for _, ids := range given {
+		remaining += len(ids)
+	}
 	for _, m := range s.agentMsgs {
-		if m == nil || m.ID != parentID {
+		if m == nil || len(given[m.ID]) == 0 {
 			continue
+		}
+		want := make(map[string]bool, len(given[m.ID]))
+		for _, id := range given[m.ID] {
+			want[id] = true
 		}
 		for i := range m.Replies {
 			r := &m.Replies[i]
-			if !want[r.ID] || r.Read {
+			if !want[r.ID] {
 				continue
+			}
+			delete(want, r.ID)
+			remaining--
+			if r.AutoDelivered || r.AutoPending || (r.Read && !replay) {
+				return false, true
 			}
 			var dm *model.Message
 			if r.DeliveryMessageID != "" {
@@ -348,26 +373,30 @@ func (s *Store) MarkAgentRepliesRead(parentID string, replyIDs []string) (marked
 					}
 				}
 			}
-			if r.AutoDelivered || r.AutoPending ||
-				(dm != nil && (dm.Status == "delivering" || dm.Status == "delivered")) {
-				blocked = true
-				continue
+			if dm != nil && (dm.Status == "delivering" || dm.Status == "delivered") {
+				return false, true
 			}
-			r.Read = true
-			marked = true
-			changed = true
-			if dm != nil && dm.Status == "queued" {
-				dm.Status = "cancelled"
-				dm.Delivery = "get_replies"
-				dm.Error = "已在 get_replies 中读取"
-				s.applyDeliveryLocked(dm.ID, "cancelled", dm.Error)
+			if !r.Read {
+				claims = append(claims, claim{r, dm})
 			}
 		}
 	}
-	if changed {
+	if remaining != 0 {
+		return false, true // pruned while building the response
+	}
+	for _, c := range claims {
+		c.reply.Read = true
+		if dm := c.dm; dm != nil && dm.Status == "queued" {
+			dm.Status = "cancelled"
+			dm.Delivery = "get_replies"
+			dm.Error = "已在 get_replies 中读取"
+			s.applyDeliveryLocked(dm.ID, "cancelled", dm.Error)
+		}
+	}
+	if len(claims) > 0 {
 		s.changedLocked()
 	}
-	return marked, blocked
+	return len(claims) > 0, false
 }
 
 // PruneAgentReplies drops kept replies older than the keep window.
@@ -398,15 +427,42 @@ func (s *Store) PruneAgentReplies(now int64) bool {
 
 // AgentMessagesBySender returns copies of the messages sent from fromKey.
 func (s *Store) AgentMessagesBySender(fromKey string) []model.AgentMessage {
+	msgs, _ := s.AgentReplyFeed(fromKey, false)
+	return msgs
+}
+
+// AgentReplyFeed snapshots a sender's threads and, for cursor reads, the
+// append positions of incoming replies. Random IDs cannot order two replies
+// written in the same millisecond, including replies on different parents.
+func (s *Store) AgentReplyFeed(fromKey string, cursorMode bool) ([]model.AgentMessage, map[string]int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]model.AgentMessage, 0)
+	var positions map[string]int
+	if cursorMode {
+		positions = make(map[string]int)
+	}
 	for _, m := range s.agentMsgs {
-		if m != nil && m.FromKey == fromKey {
-			out = append(out, cloneAgentMessage(m))
+		if m == nil || m.FromKey != fromKey {
+			continue
+		}
+		out = append(out, cloneAgentMessage(m))
+		if cursorMode {
+			// Legacy records may have embedded replies only.
+			for _, r := range m.Replies {
+				positions[r.ID] = len(positions) + 1
+			}
 		}
 	}
-	return out
+	if cursorMode {
+		base := len(positions)
+		for i, m := range s.agentMsgs {
+			if m != nil && m.ReplyTo != "" && positions[m.ID] != 0 {
+				positions[m.ID] = base + i + 1
+			}
+		}
+	}
+	return out, positions
 }
 
 // AgentMessageByIdempotency returns the original send_message record for a
@@ -468,6 +524,15 @@ func (s *Store) ExpireQueuedAgentMessages(now int64) int {
 }
 
 func (s *Store) expireQueuedAgentMessagesLocked(now int64) int {
+	expired := s.failExpiredAgentMessagesLocked(now)
+	if expired > 0 {
+		s.changedLocked()
+	}
+	return expired
+}
+
+// During startup, defer persistence until turns and timeline are loaded too.
+func (s *Store) failExpiredAgentMessagesLocked(now int64) int {
 	cutoff := now - AgentQueuedTTLMs
 	expired := 0
 	for _, m := range s.messages {
@@ -481,9 +546,6 @@ func (s *Store) expireQueuedAgentMessagesLocked(now int64) int {
 		m.Error = expiredQueuedAgentReason
 		s.applyDeliveryLocked(m.ID, "failed", m.Error)
 		expired++
-	}
-	if expired > 0 {
-		s.changedLocked()
 	}
 	return expired
 }

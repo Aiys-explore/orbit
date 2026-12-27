@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,8 @@ import (
 
 type callerPayload struct {
 	Client        string `json:"client,omitempty"`
+	Connection    string `json:"connection,omitempty"`
+	HostSessionID string `json:"hostSessionId,omitempty"`
 	MetaClient    string `json:"metaClient,omitempty"`
 	MetaSessionID string `json:"metaSessionId,omitempty"`
 	TurnID        string `json:"turnId,omitempty"`
@@ -114,7 +117,7 @@ func newHTTPClient() *http.Client {
 
 // callDaemon forwards a tool call to the Orbit daemon. It returns the response
 // body, HTTP status code and any transport error.
-func callDaemon(client *http.Client, tool string, args map[string]any, caller callerPayload) ([]byte, int, error) {
+func callDaemon(ctx context.Context, client *http.Client, tool string, args map[string]any, caller callerPayload) ([]byte, int, error) {
 	info, err := config.ReadDaemonInfo()
 	if err != nil || info.URL == "" {
 		return nil, 0, fmt.Errorf("Orbit 后台未运行（读不到 daemon.json）")
@@ -124,7 +127,7 @@ func callDaemon(client *http.Client, tool string, args map[string]any, caller ca
 		return nil, 0, err
 	}
 	endpoint := info.URL + "/api/agent-tools/" + url.PathEscape(tool)
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -143,6 +146,20 @@ func callDaemon(client *http.Client, tool string, args map[string]any, caller ca
 }
 
 func errorMessageFromBody(body []byte) string {
+	if message := daemonError(body); message != "" {
+		return message
+	}
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		return "Orbit 后台返回了空响应"
+	}
+	if len(text) > 400 {
+		text = text[:400]
+	}
+	return text
+}
+
+func daemonError(body []byte) string {
 	var payload struct {
 		Error  string `json:"error"`
 		Reason string `json:"reason"`
@@ -155,12 +172,5 @@ func errorMessageFromBody(body []byte) string {
 			return payload.Reason
 		}
 	}
-	text := strings.TrimSpace(string(body))
-	if text == "" {
-		return "Orbit 后台返回了空响应"
-	}
-	if len(text) > 400 {
-		text = text[:400]
-	}
-	return text
+	return ""
 }

@@ -288,7 +288,7 @@ func startPanel(rawURL string) error {
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return err
 	}
-	if err := exec.Command(exe, edgeAppArgs(rawURL, profileDir)...).Start(); err != nil {
+	if err := startDetached(exec.Command(exe, edgeAppArgs(rawURL, profileDir)...)); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(panelLaunchT)

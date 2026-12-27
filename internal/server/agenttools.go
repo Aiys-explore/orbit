@@ -26,6 +26,9 @@ const (
 )
 
 type agentCallerPayload struct {
+	HostSessionID string `json:"hostSessionId,omitempty"`
+	Connection    string `json:"connection,omitempty"`
+	inbox         string
 	Client        string `json:"client"`
 	MetaClient    string `json:"metaClient"`
 	MetaSessionID string `json:"metaSessionId"`
@@ -44,6 +47,9 @@ func (s *Server) handleAgentTool(w http.ResponseWriter, r *http.Request) {
 	var req agentToolRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if s.mailboxTool(w, r.Context(), name, &req) {
 		return
 	}
 	var (
@@ -90,6 +96,24 @@ func normalizeClient(c string) string {
 
 func (s *Server) resolveCaller(c agentCallerPayload) (model.Session, bool) {
 	client := normalizeClient(c.Client)
+	if hooks.IsExtended(client) {
+		return s.mailboxCaller(c)
+	}
+	if client == "minimax-code" && strings.HasPrefix(c.EnvSessionID, "orbit-acp:") {
+		if s.ACP == nil {
+			return model.Session{}, false
+		}
+		key, ok := s.ACP.ResolveAlias(c.EnvSessionID)
+		wrongSession := c.MetaSessionID != "" && key != client+":"+strings.TrimPrefix(c.MetaSessionID, client+":")
+		wrongClient := c.MetaClient != "" && normalizeClient(c.MetaClient) != client
+		if !ok || wrongSession || wrongClient {
+			return model.Session{}, false
+		}
+		return s.Store.GetSession(key)
+	}
+	if hooks.IsExtended(normalizeClient(c.MetaClient)) {
+		return model.Session{}, false
+	}
 	if id := strings.TrimSpace(c.MetaSessionID); id != "" {
 		agent := normalizeClient(c.MetaClient)
 		if agent == "" {
@@ -208,7 +232,9 @@ func nullableString(s string) any {
 func (s *Server) agentListSessions(c agentCallerPayload) map[string]any {
 	caller, known := s.resolveCaller(c)
 	sessions := s.Store.Sessions()
-	s.ApplyTitles(sessions)
+	if !hooks.IsExtended(c.Client) {
+		s.ApplyTitles(sessions)
+	}
 	// Agents that are no longer installed on this machine are not reachable
 	// recipients; keep their old sessions out of list_sessions just like the
 	// HUD and panel snapshots do.
@@ -233,14 +259,21 @@ func (s *Server) agentListSessions(c agentCallerPayload) map[string]any {
 			continue
 		}
 		live, liveReason := s.sessionLive(sess)
-		reachable, reason := s.agentReachability(sess)
-		if !live && liveReason != "" && (reason == "" || reachable == false) {
-			reason = liveReason
+		var reachable any = false
+		reason := liveReason
+		if live {
+			reachable, reason = s.liveAgentReachability(sess)
+		}
+		// A paired monitor needs addressing information, not other clients'
+		// prompt-derived titles, model names or local project directories.
+		if hooks.IsExtended(c.Client) {
+			sess.Title, sess.CWD, sess.Model = "", "", ""
 		}
 		rows = append(rows, map[string]any{
 			"id":          sess.Key,
 			"key":         sess.Key,
 			"sessionId":   sess.SessionID,
+			"address":     sess.Key,
 			"client":      sess.Agent,
 			"title":       nullableString(sess.Title),
 			"project":     nullableString(sess.CWD),
@@ -369,10 +402,14 @@ func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (ma
 	if idemErr != "" {
 		return nil, idemErr
 	}
+	// The pair limit and admission must be serialized for unkeyed sends too.
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
 	if idemKey != "" {
-		s.sendMu.Lock()
-		defer s.sendMu.Unlock()
 		if existing, ok := s.Store.AgentMessageByIdempotency(caller.Key, idemKey, s.nowMs(), store.AgentIdempotencyWindowMs); ok {
+			if hooks.IsExtended(c.Client) {
+				existing.ToTitle = ""
+			}
 			return sendMessageResultFromRecord(existing), ""
 		}
 	}
@@ -491,6 +528,9 @@ func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (ma
 		Delivery:   "agent:" + caller.Agent,
 		CreatedAt:  now,
 	}
+	if hooks.IsExtended(target.Agent) {
+		dm.Delivery = "mcp-inbox"
+	}
 	if replyTo != "" {
 		reply := model.AgentReply{
 			ID:                id,
@@ -507,12 +547,14 @@ func (s *Server) agentSendMessage(c agentCallerPayload, args map[string]any) (ma
 			return refusal("reply_to " + replyTo + " 对应的消息已不存在。"), ""
 		}
 	} else {
-		s.Store.AddAgentMessage(msg)
-		s.Store.AddMessage(dm)
+		s.Store.QueueAgentMessage(msg, dm)
 	}
 	state, reason := s.deliverSessionMessage(target, dm)
 	if reason == "" {
 		reason = reachReason
+	}
+	if hooks.IsExtended(c.Client) {
+		target.Title = ""
 	}
 	resp := map[string]any{
 		"id":          id,

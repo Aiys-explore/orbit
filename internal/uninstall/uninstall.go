@@ -23,9 +23,11 @@ import (
 
 var errShutdownUnsupported = errors.New("运行中的 Orbit 不支持远程退出")
 
-// scheduleSelfDelete is replaced in tests so Run does not spawn a helper
-// process.
-var scheduleSelfDelete = scheduleSelfDeleteImpl
+// Unit tests replace process enumeration and deferred deletion.
+var (
+	scheduleSelfDelete = scheduleSelfDeleteImpl
+	terminateLeftovers = terminatePathProcesses
+)
 
 // Options controls Run.
 type Options struct {
@@ -83,12 +85,12 @@ func Run(opts Options) Result {
 	}
 
 	if !stopFailed && opts.DeleteExe && opts.ExePath != "" {
-		terminatePathProcesses(opts.ExePath, log)
+		terminateLeftovers(opts.ExePath, log)
 	}
 
 	res.AgentsFailed = removeAgents(opts.ExePath, log)
 	res.Failed += res.AgentsFailed
-	if err := removeAutostart(log); err != nil {
+	if err := removeAutostart(opts.ExePath, autostart.RemoveFor, log); err != nil {
 		res.Failed++
 	}
 
@@ -259,30 +261,52 @@ func samePath(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(ca), filepath.Clean(cb))
 }
 
-func removeAutostart(log func(string)) error {
-	st, err := autostart.Get()
+// Never substitute the uninstaller's executable for a missing target.
+// The removal operation checks ownership on the same path it reports.
+func removeAutostart(exe string, remove func(string) (autostart.Status, error), log func(string)) error {
+	if strings.TrimSpace(exe) == "" {
+		log("· 未指定 Orbit 程序路径，保留开机启动设置")
+		return nil
+	}
+	if os.Getenv("ORBIT_DATA_DIR") != "" {
+		log("· 使用独立数据目录，跳过系统开机启动设置")
+		return nil
+	}
+	st, err := remove(exe)
 	if err != nil {
-		log("✗ 读取开机自动启动失败: " + err.Error())
+		if errors.Is(err, autostart.ErrOtherRegistration) {
+			log("· 已保留无法确认归属的 Run 启动项")
+			return nil
+		}
+		log("✗ 清理本版本的 Run 启动项失败: " + err.Error())
 		return err
 	}
 	if !st.Supported {
 		return nil
 	}
-	if err := autostart.Disable(); err != nil {
-		log("✗ 移除开机自动启动失败: " + err.Error())
-		return err
+	switch {
+	case st.Owned:
+		log("✓ 已移除本版本的 Run 启动项")
+	case st.Command != "":
+		log("· 已保留其他版本或自定义的 Run 启动项")
+	case !st.Shortcut:
+		log("· 未发现开机启动项")
 	}
-	if st.Enabled {
-		log("✓ 已移除开机自动启动")
-	} else {
-		log("· 未发现开机自动启动")
+	if st.Shortcut {
+		log("· 已保留启动文件夹中的 Orbit.lnk，请自行核对快捷方式目标")
 	}
 	return nil
 }
 
 func removeAgents(exe string, log func(string)) int {
 	failed := 0
-	for _, agent := range hooks.SupportedAgents {
+	agents := append([]string(nil), hooks.SupportedAgents...)
+	for _, id := range hooks.ExtendedAgents {
+		if hooks.ConfigPath(id) != "" {
+			agents = append(agents, id)
+		}
+	}
+	for _, agent := range agents {
 		name := hooks.DisplayName(agent)
 		agentOK := true
 		path, err := hooks.Uninstall(agent)

@@ -6,8 +6,21 @@
     'codex': 'Codex',
     'zcode': 'ZCode',
     'minimax-code': 'MiniMax Code',
-    'deepseek': 'DeepSeek Harness'
+    'deepseek': 'DeepSeek Harness',
+    'gemini': 'Gemini CLI',
+    'cursor': 'Cursor',
+    'opencode': 'OpenCode',
+    'copilot': 'GitHub Copilot CLI',
+    'qwen': 'Qwen Code'
   };
+  const agentIDs = Object.keys(AGENT_LABEL);
+  const legacyIDs = agentIDs.slice(0, 5);
+  const mailboxIDs = new Set(agentIDs.slice(5));
+  const manualIDs = new Set(['opencode', 'copilot']);
+  let mailboxTimer;
+  let inventory = null;
+  let repaintRoles = () => {};
+  let stateRevision = 0;
   const STATUS = {
     idle: { label: '空闲', cls: 'idle' },
     working: { label: '工作中', cls: 'working' },
@@ -52,7 +65,7 @@
     waiting: '等回复', done: '刚结束', agents: '有往来'
   };
   const WB_FILTER_EMPTY = {
-    latest: '还没有对话记录。接入 Agent 后发起对话，或在「接入与设置」里启动 ACP 托管会话。',
+    latest: '暂无对话记录。可在「接入与设置」查看本机 Agent 的接入方式。',
     need: '当前没有待审批请求。',
     working: '当前没有工作中的会话。',
     waiting: '当前没有等待回复的 Agent 往来。',
@@ -79,8 +92,8 @@
   const THEMES = { system: '跟随系统', dark: '暗夜', light: '日光', warm: '暖纸' };
   const EMPTY_TEXT = {
     approvals: '当前没有待审批请求',
-    tasks: '暂无任务。点击上方「+ 新建任务」启动 Codex 或 ZCode 的 headless 任务，或让 Agent 通过 Orbit MCP 调用 run_task。',
-    sessions: '还没有会话。接入 Agent 后发起对话，或在「接入与设置」里启动 ACP 托管会话。'
+    tasks: '暂无任务。选择「新建任务」后可在后台运行一次任务。',
+    sessions: '暂无会话。请在「接入与设置」查看支持会话的本机 Agent。'
   };
   const MD_CLIP_LINES = 40;
   const TRANSCRIPT_PAGE = 24;
@@ -213,13 +226,19 @@
       showGate(true);
       throw new Error('访问令牌无效，请重新输入');
     }
-    if (!resp.ok) throw new Error(data.error || ('请求失败 (' + resp.status + ')'));
+    if (!resp.ok) {
+      const err = new Error(data.error || ('请求失败 (' + resp.status + ')'));
+      err.status = resp.status;
+      throw err;
+    }
     return data;
   }
 
   async function refresh() {
+    const revision = stateRevision;
     try {
       const data = await api('/api/state');
+      if (revision !== stateRevision) return;
       applyState(data);
       setConn('ok', '已连接');
     } catch (err) {
@@ -293,6 +312,7 @@
     input.value = '';
     try { history.replaceState(null, '', location.pathname); } catch (err) { /* ignore */ }
     connect();
+    refreshHUD();
   }
 
   /* ---------- themes ---------- */
@@ -473,9 +493,9 @@
     return { key: 'delivered', label: '已送达', tone: 'ok', glyph: FLOW_GLYPH.delivered, cls: 'done' };
   }
 
-  function taskSessionFor(sid) {
+  function taskSessionFor(agent, sid) {
     if (!sid || !state) return null;
-    return (state.sessions || []).find(s => s.sessionId === sid) || null;
+    return (state.sessions || []).find(s => s.agent === agent && s.sessionId === sid) || null;
   }
 
   function userFlowStatus(status) {
@@ -576,12 +596,99 @@
     }
   }
 
+  function installedIDs() {
+    return inventory ? Array.from(inventory.keys()) : legacyIDs;
+  }
+
+  function hasMailbox(s) {
+    return mailboxIDs.has(s.agent) && s.mailbox === true &&
+      (s.mailboxUntil == null || (Number.isFinite(s.mailboxUntil) && s.mailboxUntil > Date.now()));
+  }
+
+  function canReply(session) {
+    if (!session) return false;
+    if (!legacyIDs.includes(session.agent)) return hasMailbox(session) && !!inventory?.has(session.agent);
+    if (!inventory) return true;
+    const client = inventory.get(session.agent);
+    // Existing Codex sessions can also use the daemon's codex queue fallback.
+    return !!client && (!!session.acpManaged || session.agent === 'codex' ||
+      client.hooksInstalled === true && client.supportsHook);
+  }
+
+  // 状态会话保留在各自的接入卡片中，只有配对后才进入会话列表。
+  function visibleState(next) {
+    if (!Object.hasOwn(next, 'clients')) {
+      inventory = null;
+      const keys = new Set((next.sessions || []).filter(s => mailboxIDs.has(s.agent)).map(s => s.key));
+      return {...next, sessions:(next.sessions || []).filter(s => !keys.has(s.key)),
+        approvals:(next.approvals || []).filter(a => !mailboxIDs.has(a.agent) && !keys.has(a.sessionKey))};
+    }
+    inventory = new Map();
+    const clients = Array.isArray(next.clients) ? next.clients : [];
+    for (const id of agentIDs) {
+      const client = clients.find(c => c?.agent === id && c.installed === true);
+      if (!client) continue;
+      const limited = !legacyIDs.includes(id);
+      const supportsHook = !manualIDs.has(id) && client.supportsHook === true;
+      const supportsMcp = !limited && client.supportsMcp === true;
+      inventory.set(id, {...client, limited, supportsHook, supportsMcp,
+        supportsBlock: !limited && client.supportsBlock === true,
+        mcpInstalled: supportsMcp && client.mcpInstalled === true,
+        statusSessions:[], pairedCount:0, pendingMail:0, count:0, activity:'idle'});
+    }
+    const priority = ['idle','done','working','error','waiting_approval'];
+    const sessions = [];
+    const byKey = new Map();
+    for (const s of next.sessions || []) {
+      const client = inventory.get(s.agent);
+      if (!client) continue;
+      client.count++;
+      if (priority.indexOf(s.status) > priority.indexOf(client.activity)) client.activity = s.status;
+      if (client.limited) {
+        if (!s.key || !s.sessionId || s.sessionId === 'unknown') continue;
+        client.statusSessions.push(s);
+        if (hasMailbox(s)) {
+          client.pairedCount++;
+          client.pendingMail += s.inboxPending || 0;
+          sessions.push(s);
+        }
+        continue;
+      }
+      sessions.push(s);
+      // 审批只按原有五个客户端的会话查找。
+      byKey.set(s.key, s);
+    }
+    const approvals = [];
+    for (const approval of next.approvals || []) {
+      const session = byKey.get(approval.sessionKey);
+      if (!session || (approval.agent && approval.agent !== session.agent)) continue;
+      const client = inventory.get(session.agent);
+      const allowed = session.acpManaged || client.supportsBlock && client.supportsHook && client.hooksInstalled;
+      approvals.push({...approval, agent:session.agent, resolvable:!!(allowed && approval.resolvable)});
+    }
+    for (const id of wbAgents) if (!inventory.has(id)) wbAgents.delete(id);
+    return {...next, clients:Array.from(inventory.values()), sessions, approvals};
+  }
+
   function applyState(next) {
+    stateRevision++;
+    clearTimeout(mailboxTimer);
+    const snapshot = next;
+    next = visibleState(next);
+    // 即使没有新的状态事件，到期也立即收回发送入口。
+    let expires = Infinity;
+    for (const s of next.sessions || []) {
+      if (mailboxIDs.has(s.agent) && Number.isFinite(s.mailboxUntil)) expires = Math.min(expires, s.mailboxUntil);
+    }
+    if (expires < Infinity) {
+      const delay = Math.min(8 * 3600000, Math.max(0, expires - Date.now()));
+      mailboxTimer = setTimeout(() => applyState(snapshot), delay);
+    }
     const prev = state;
     if (prev) {
-      const prevMsg = new Set((prev.messages || []).map(m => m.id));
+      const prevMsg = new Map((prev.messages || []).map(m => [m.id, m.status]));
       for (const m of (next.messages || [])) {
-        if (!prevMsg.has(m.id)) triggerTalk(m.agent);
+        if ((!m.status && !prevMsg.has(m.id)) || (m.status === 'delivered' && prevMsg.get(m.id) !== 'delivered')) triggerTalk(m.agent);
       }
       const prevSess = new Map((prev.sessions || []).map(s => [s.key, s]));
       for (const s of (next.sessions || [])) {
@@ -593,6 +700,8 @@
       }
     }
     state = next;
+    repaintRoles();
+    updateTaskAgents();
     ensureReadSeeded(next.sessions || []);
     if (selectedKey && !sessionByKey(selectedKey)) selectedKey = '';
     render();
@@ -1009,7 +1118,7 @@
 
   function updateTaskLinkFromTasks() {
     let running = 0, attention = 0;
-    for (const t of agentTasks) {
+    for (const t of visibleTasks()) {
       if (t.state === 'queued' || t.state === 'running') running++;
       else if (t.state === 'failed' || t.state === 'timeout') attention++;
     }
@@ -1584,6 +1693,7 @@
       if (showAgent) {
         r.meta.append(el('span', { class: 'srow-agent', text: agentName(e.agent), title: agentName(e.agent) }));
       }
+      if (mailboxIDs.has(e.agent)) r.meta.append(el('span', { class: 'flag x', text: '收件箱已配对' }));
       if (e.projectName) {
         const proj = el('span', { class: 'srow-proj', title: '项目：' + (e.projectPath || e.projectName) });
         proj.append(el('span', { class: 'srow-proj-glyph', 'aria-hidden': 'true', text: '▸' }),
@@ -1842,7 +1952,11 @@
     const approvals = state.approvals || [];
     const clients = state.clients || [];
 
-    setCount('count-agents', clients.filter(c => c.hooksInstalled).length + ' 个已接入');
+    const connected = clients.filter(c => isConnected(c) || c.pairedCount).length;
+    setCount('count-agents', '已检测 ' + clients.length + ' · 已接入 ' + connected);
+    setHidden($('no-agents'), clients.length > 0);
+    setHidden($('acp'), !clients.some(c => c.agent === 'minimax-code'));
+    renderLocalAgents(clients);
 
     const badge = $('nav-approvals');
     if (badge) {
@@ -2152,7 +2266,7 @@
     }
 
     const sid = t.sessionId || '';
-    const matched = taskSessionFor(sid);
+    const matched = taskSessionFor(t.agent, sid);
     r.matchedKey = matched ? matched.key : '';
     const hint = OPEN_HINT[t.agent];
     let openLabel = '';
@@ -2192,22 +2306,42 @@
     setText(r.detailsSub, detailBits.join(' · '));
   }
 
+  function visibleTasks() {
+    const ids = installedIDs();
+    return agentTasks.filter(t => ids.includes(t.agent) && legacyIDs.includes(t.agent));
+  }
+
+  function updateTaskAgents() {
+    const ids = installedIDs().filter(id => id === 'codex' || id === 'zcode');
+    const select = $('task-agent');
+    if (select.dataset.list === ids.join(',')) return;
+    const current = select.value;
+    select.dataset.list = ids.join(',');
+    select.replaceChildren(...ids.map(value => el('option', {value, text:AGENT_LABEL[value]})));
+    if (ids.includes(current)) select.value = current;
+    else if (taskFormOpen) toggleTaskForm(false);
+    $('task-new-toggle').disabled = !ids.length;
+    taskAgentChanged();
+  }
+
   function renderTasks() {
     const list = ensureTaskGroups();
     if (!list) return;
-    setCount('count-tasks', agentTasks.length + ' 个');
+    const tasks = visibleTasks();
+    setCount('count-tasks', tasks.length + ' 个');
     const emptyEl = list.querySelector(':scope > .task-empty');
-    if (agentTasks.length === 0) {
+    if (tasks.length === 0) {
+      const message = $('task-new-toggle').disabled ? '未检测到支持后台任务的 Agent。' : EMPTY_TEXT.tasks;
       if (!emptyEl) {
         list.prepend(el('div', { class: 'empty-state task-empty' },
           el('span', { class: 'empty-orb' }),
-          el('span', { class: 'empty-text', text: EMPTY_TEXT.tasks })));
-      }
+          el('span', { class: 'empty-text', text: message })));
+      } else setText(emptyEl.querySelector('.empty-text'), message);
     } else if (emptyEl) {
       emptyEl.remove();
     }
     const buckets = { active: [], attention: [], done: [] };
-    for (const t of agentTasks) {
+    for (const t of tasks) {
       const gid = taskGroupId(t.state);
       if (!buckets[gid]) buckets[gid] = [];
       buckets[gid].push(t);
@@ -2239,6 +2373,7 @@
   }
 
   async function openTaskSessionInApp(t) {
+    if (!legacyIDs.includes(t.agent)) return;
     const key = 'taskopen:' + t.id;
     if (busy.has(key)) return;
     busy.add(key);
@@ -2303,7 +2438,8 @@
     const timeoutEl = $('task-timeout');
     if (!promptEl || !agentEl || !cwdEl || !modeEl || !modelEl || !timeoutEl) return;
     const prompt = (promptEl.value || '').trim();
-    const agent = agentEl.value === 'zcode' ? 'zcode' : 'codex';
+    const agent = agentEl.value;
+    if (!['codex','zcode'].includes(agent) || !installedIDs().includes(agent)) return;
     const cwd = (cwdEl.value || '').trim();
     if (!prompt) { toast('请填写任务意图 / 提示词', true); promptEl.focus(); return; }
     if (!cwd) { toast('请填写已存在的工作目录', true); cwdEl.focus(); return; }
@@ -2489,6 +2625,7 @@
   }
 
   async function resolveApproval(id, decision) {
+    if (!state?.approvals?.some(a => a.id === id && a.resolvable)) return;
     const key = 'apr:' + id;
     if (busy.has(key)) return;
     busy.add(key);
@@ -2517,7 +2654,7 @@
       return;
     }
     if (listEl.querySelector('.xempty')) listEl.replaceChildren();
-    reconcile(listEl, apprs, a => 'apr:' + a.id, createApproval, updateApproval);
+    reconcile(listEl, apprs, a => 'apr:' + a.id + ':' + !!a.resolvable, createApproval, updateApproval);
   }
 
   /* ---------- sessions / detail ---------- */
@@ -2712,6 +2849,7 @@
     const emptyBox = $('detail-empty');
     if (!s) {
       if (selectedKey) selectedKey = '';
+      d.sendBtn.disabled = d.input.disabled = true;
       if (workspace) workspace.classList.remove('has-selection');
       if (viewEl) viewEl.classList.remove('has-selection');
       setHidden(d.body, true);
@@ -2761,7 +2899,9 @@
     }
     const sd = statusDisplay(s.status);
     d.sub.append(el('span', { class: 'pill ' + sd.cls, text: sd.label }));
-    if (s.acpManaged) d.sub.append(el('span', { class: 'pill violet', text: 'ACP 托管' }));
+    const mailbox = mailboxIDs.has(s.agent);
+    if (mailbox) d.sub.append(el('span', { class: 'pill mailbox-delivery ' + (s.inboxPending ? 'working' : 'done'), text: s.inboxPending ? s.inboxPending + ' 条待取' : '收件箱已配对', title: mailboxStatus(s) }));
+    else if (s.acpManaged) d.sub.append(el('span', { class: 'pill violet', text: 'ACP 托管' }));
     if (entry && entry.turnCount > 0) d.sub.append(el('span', { class: 'pill accent', text: '轮次 ' + entry.turnCount }));
     if (s.currentTool && s.status === 'working') d.sub.append(el('span', { class: 'pill working', text: '正在执行 ' + s.currentTool }));
 
@@ -2792,12 +2932,13 @@
     setText(d.infoVals.model, s.model || '未上报');
     setText(d.infoVals.sid, sid || '未上报');
     setText(d.infoVals.activity, (relTime(ts) || '—') + (ts ? ' · ' + exactTime(ts) : ''));
-    setText(d.infoVals.source, s.acpManaged
+    setText(d.infoVals.source, mailbox ? 'MCP 收件箱 · ' + mailboxStatus(s) : s.acpManaged
       ? 'ACP 托管'
       : (s.source === 'mcp' ? 'Agent 通过 Orbit MCP 创建' : '本地 Agent 会话（hooks 旁听）'));
     applyDetailInfoOpen();
 
-    const tab = DETAIL_TABS.includes(detailTab) ? detailTab : 'talk';
+    setHidden(d.tabBtns.approvals, mailbox);
+    const tab = DETAIL_TABS.includes(detailTab) && !(mailbox && detailTab === 'approvals') ? detailTab : 'talk';
     detailTab = tab;
     for (const name of DETAIL_TABS) {
       const btn = d.tabBtns[name];
@@ -2816,7 +2957,7 @@
     const pinShow = tab === 'talk' && apprs.length > 0;
     setHidden(d.pin, !pinShow);
     if (pinShow) {
-      reconcile(d.pinList, apprs.slice(0, 2), a => 'apr:' + a.id, createApproval, updateApproval);
+      reconcile(d.pinList, apprs.slice(0, 2), a => 'apr:' + a.id + ':' + !!a.resolvable, createApproval, updateApproval);
       const rest = apprs.length - 2;
       setHidden(d.pinMore, rest <= 0);
       if (rest > 0) setText(d.pinMore, '还有 ' + rest + ' 条，查看全部审批');
@@ -2845,7 +2986,13 @@
       d.input.value = drafts.get(s.key) || '';
     }
     const sending = busy.has('msg:' + s.key);
-    d.sendBtn.disabled = sending;
+    const writable = canReply(s);
+    d.sendBtn.disabled = sending || !writable;
+    d.input.disabled = !writable;
+    d.input.placeholder = !writable ? '当前未接入消息发送，历史会话只读' :
+      mailbox ? '写入收件箱，等待客户端调用 read_inbox 拉取…' :
+      s.agent === 'codex' && inventory && !inventory.get('codex')?.hooksInstalled ?
+        '通过 codex queue 回复…' : '给这个会话回复…';
     setText(d.sendBtn, sending ? '发送中…' : '发送');
 
     ensureTurnsLoaded(s.key);
@@ -2878,7 +3025,7 @@
   function updateTranscriptButton(d, s, tab) {
     const btn = d.transcriptBtn;
     if (!btn) return;
-    const onTalk = tab === 'talk';
+    const onTalk = tab === 'talk' && !mailboxIDs.has(s.agent);
     setHidden(btn, !onTalk);
     if (!onTalk) return;
     const open = transcriptOpen.has(s.key);
@@ -2905,6 +3052,7 @@
   }
 
   function toggleTranscript(key) {
+    if (mailboxIDs.has(sessionByKey(key)?.agent)) return;
     if (!key) return;
     const d = detail;
     if (transcriptOpen.has(key)) {
@@ -3200,7 +3348,8 @@
     if (!entries.length) {
       container.append(el('div', { class: 'th-empty' },
         el('span', { class: 'empty-orb', 'aria-hidden': 'true' }),
-        el('span', { text: '这个会话还没有对话记录。在下方回复，或进入 ' + agentName(s.agent) + ' 开始对话。' })));
+        el('span', { text: mailboxIDs.has(s.agent) ? '可在下方发送文字。客户端调用 read_inbox 后才会收到消息。' :
+          '这个会话还没有对话记录。可进入 ' + agentName(s.agent) + ' 开始对话。' })));
       return;
     }
     const now = Date.now();
@@ -3426,6 +3575,7 @@
   }
 
   async function openSession(key) {
+    if (!DETAIL_OPEN[sessionByKey(key)?.agent]) return;
     const busyKey = 'open:' + key;
     if (busy.has(busyKey)) return;
     busy.add(busyKey);
@@ -3448,6 +3598,8 @@
   }
 
   async function sendMessage(key) {
+    const target = sessionByKey(key);
+    if (!canReply(target)) return;
     const text = (drafts.get(key) || '').trim();
     if (!text) { toast('消息不能为空', true); return; }
     const busyKey = 'msg:' + key;
@@ -3462,7 +3614,7 @@
       }
       const sess = sessionByKey(key);
       if (sess) triggerTalk(sess.agent);
-      toast('消息已加入发送队列');
+      toast(mailboxIDs.has(target.agent) ? '文字已写入收件箱，等待客户端调用 read_inbox 拉取' : '消息已加入发送队列');
       await refresh();
     } catch (err) {
       toast(err.message, true);
@@ -3987,6 +4139,158 @@
 
   /* ---------- agent clients ---------- */
 
+  function clientStatus(c) {
+    if (!c.count) return c.hooksInstalled || c.mcpInstalled ? '待机' : '未接入';
+    return c.activity === 'idle' ? '待机' : STATUS[c.activity].label;
+  }
+
+  function renderLocalAgents(clients) {
+    const group = $('local-agents');
+    setHidden(group, !clients.length);
+    const signature = clients.map(c => [c.agent, c.count, c.pairedCount, c.pendingMail, clientStatus(c)]).join('|');
+    if (group.dataset.list === signature) return;
+    group.dataset.list = signature;
+    setText($('local-summary'), '本机 Agent · ' + clients.length + ' 个已检测');
+    $('local-list').replaceChildren(...clients.map(c =>
+      el('div', {class:'local-agent', dataset:{agent:c.agent}},
+        HudBot.create(c.agent, c.activity),
+        el('span', {text:AGENT_LABEL[c.agent]}),
+        el('small', {text:(c.limited ? mailboxSummary(c) + ' · ' : '') + clientStatus(c)}))));
+  }
+
+  function mailboxSummary(c) {
+    if (c.pendingMail) return c.pendingMail + ' 条待取';
+    return c.pairedCount ? c.pairedCount + ' 个已配对' : '仅状态';
+  }
+
+  function mailboxStatus(s) {
+    if (!hasMailbox(s)) return '未配对';
+    return '已配对' + (s.inboxPending ? ' · ' + s.inboxPending + ' 条待取' : '') + (s.mailboxUntil ? ' · ' + exactTime(s.mailboxUntil) + ' 到期' : '');
+  }
+
+  function mailboxExample(agent) {
+    const location = el('div', { class: 'meta-line' });
+    const snippet = el('pre', { class: 'mono', tabindex: '0' });
+    const example = el('details', { class: 'mailbox-config' },
+      el('summary', { text: '查看 MCP 配置示例（手动编辑）' }),
+      el('div', { class: 'meta-line', text: '在编辑器中合并以下配置，保留已有条目。Orbit 不会自动写入。' }),
+      location, snippet);
+    example.addEventListener('toggle', async () => {
+      if (!example.open || snippet.textContent || example.hasAttribute('aria-busy')) return;
+      example.setAttribute('aria-busy', 'true');
+      setText(location, '正在读取示例…');
+      try {
+        const data = await api('/api/mailbox/config/' + encodeURIComponent(agent));
+        if (typeof data.location !== 'string' || typeof data.snippet !== 'string' || !data.snippet) throw new Error();
+        setText(location, '配置位置：' + data.location);
+        setText(snippet, data.snippet);
+      } catch {
+        setText(location, '读取示例失败，请收起后重新展开。');
+      } finally {
+        example.removeAttribute('aria-busy');
+      }
+    });
+    return example;
+  }
+
+  function createMailbox(agent) {
+    const select = el('select', { class: 'mailbox-session', 'aria-label': '选择 ' + AGENT_LABEL[agent] + ' 状态会话' });
+    const code = el('input', { class: 'mailbox-code', type: 'password', autocomplete: 'off',
+      placeholder: '8 位配对码', 'aria-label': '8 位配对码', spellcheck: 'false' });
+    const pair = el('button', { class: 'btn primary mailbox-pair', type: 'button', text: '配对' });
+    const revoke = el('button', { class: 'btn danger mailbox-revoke', type: 'button', text: '解除配对' });
+    const view = el('button', { class: 'btn mailbox-view', type: 'button', text: '在工作台查看' });
+    const status = el('div', { class: 'meta-line mailbox-status', role: 'status' });
+    const node = el('section', { class: 'mailbox' },
+      el('strong', { text: 'MCP 收件箱' }), mailboxExample(agent),
+      el('div', { class: 'meta-line', text: '选择状态会话，在对应客户端调用 request_pairing 获取 8 位码，2 分钟内完成配对。' }),
+      select, status, el('div', { class: 'actions' }, code, pair, view, revoke),
+      el('div', { class: 'meta-line', text: '客户端可调用 read_inbox 立即取件，或传入 wait: 20 等信最多 20 秒。来信即返回，不会启动已关闭的客户端。每个连接可有多个收件箱，每个会话只能配对一个。配对最长 8 小时，退出后需重新配对。' }));
+
+    let optionsKey = '';
+    let pending = false;
+    const sessions = () => inventory?.get(agent)?.statusSessions || [];
+    const selected = () => sessions().find(s => s.key === select.value);
+    const ended = s => s.lastEvent === 'SessionEnd' || s.lastEventAt === 0;
+    function update() {
+      const list = sessions();
+      const signature = JSON.stringify(list.map(s => [s.key, s.sessionId, hasMailbox(s), ended(s)]));
+      if (optionsKey !== signature) {
+        optionsKey = signature;
+        const previous = select.value;
+        select.replaceChildren(el('option', { value: '', text: list.length ? '选择状态会话' : '尚未检测到状态会话' }),
+          ...list.map(s => el('option', { value: s.key,
+            text: (hasMailbox(s) ? '已配对 · ' : ended(s) ? '需更新状态 · ' : '') + s.sessionId })));
+        if (list.some(s => s.key === previous)) select.value = previous;
+      }
+      const s = selected();
+      const paired = s && hasMailbox(s);
+      const inactive = s && !paired && ended(s);
+      if (!s || paired || inactive) code.value = '';
+      select.disabled = pending || !list.length;
+      code.disabled = pair.disabled = pending || !s || paired || inactive;
+      revoke.disabled = view.disabled = pending || !paired;
+      setHidden(code, paired);
+      setHidden(pair, paired);
+      setHidden(revoke, !paired);
+      setHidden(view, !paired);
+      setHidden(status, !s);
+      setText(status, inactive ? '请先在客户端产生新的会话事件，再申请配对码。' : s ? mailboxStatus(s) : '');
+    }
+
+    async function changePairing(remove) {
+      const s = selected();
+      if (pending || !node.isConnected || !s || hasMailbox(s) !== remove) return;
+      if (!remove && ended(s)) return;
+      const body = { sessionKey: s.key };
+      if (!remove) {
+        if (!/^[A-Za-z0-9]{8}$/.test(code.value.trim())) {
+          toast('请输入 8 位配对码', true);
+          code.focus();
+          return;
+        }
+        body.code = code.value.trim();
+        code.value = '';
+      }
+      pending = true;
+      update();
+      try {
+        const result = await api(remove ? '/api/mailbox/revoke' : '/api/mailbox/pair', { method: 'POST', body });
+        if (result?.ok !== true) throw new Error();
+        toast(remove ? '已解除收件箱配对' : '收件箱已配对，可在工作台发送文字');
+        await refresh();
+      } catch {
+        // 配对请求的错误响应可能回显输入，不展示原文。
+        toast(remove ? '解除配对失败，请刷新状态后重试' : '配对失败，请核对会话并重新获取配对码', true);
+      } finally {
+        pending = false;
+        update();
+      }
+    }
+    select.addEventListener('change', () => { code.value = ''; update(); });
+    pair.addEventListener('click', () => changePairing(false));
+    revoke.addEventListener('click', () => changePairing(true));
+    code.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); changePairing(false); }
+    });
+    view.addEventListener('click', () => {
+      const s = selected();
+      if (!node.isConnected || !s || !hasMailbox(s)) return;
+      selectSession(s.key);
+      setView('workbench', true);
+    });
+    return { node, update, code };
+  }
+
+  function configuration(c) {
+    return [c.supportsHook && 'Hooks', c.supportsMcp && 'MCP'].filter(Boolean).join(' + ');
+  }
+
+  function isConnected(c) {
+    return !!(c.hooksInstalled || c.mcpInstalled) && (!c.supportsHook || c.hooksInstalled) &&
+      (!c.supportsMcp || c.mcpInstalled);
+  }
+
   function applyClientOpen(card) {
     const r = card._refs;
     const open = !!card._open;
@@ -3998,34 +4302,36 @@
   function createClient(c) {
     const card = el('article', { class: 'card client-card' });
     const botHost = el('span', { class: 'bot-slot' });
-    const bot = HudBot.create(c.agent, c.hooksInstalled ? 'done' : 'idle');
+    const bot = HudBot.create(c.agent, c.activity);
     botHost.append(bot);
     const title = el('strong', { class: 'title' });
     const sub = el('span', { class: 'client-sub' });
     const titleBox = el('span', { class: 'client-title' }, title, sub);
     const statePill = el('span', { class: 'pill' });
-    const missingPill = el('span', { class: 'pill', text: '未检测到客户端' });
     const chevron = el('span', { class: 'client-chevron', text: '›', 'aria-hidden': 'true' });
     const head = el('button', {
       class: 'client-head', type: 'button', 'aria-expanded': 'false'
-    }, botHost, titleBox, statePill, missingPill, chevron);
+    }, botHost, titleBox, statePill, chevron);
+    const capabilities = el('div', {class:'client-capabilities'});
     const path = el('div', { class: 'meta mono config-path' });
     const chips = el('div', { class: 'chips' });
     const note = el('div', { class: 'meta-line note' });
     const installBtn = el('button', { class: 'btn primary', on: { click: () => clientAction(c, 'install') } });
     const uninstallBtn = el('button', { class: 'btn danger', text: '卸载', on: { click: () => clientAction(c, 'uninstall') } });
-    const unsupported = el('button', { class: 'btn', text: '后续版本支持', disabled: true });
-    const actions = el('div', { class: 'actions' }, installBtn, uninstallBtn, unsupported);
-    const body = el('div', { class: 'client-body hidden' }, path, chips, note, actions);
+    const actions = el('div', { class: 'actions' }, installBtn, uninstallBtn);
+    const body = el('div', { class: 'client-body hidden' }, capabilities, path, chips, note, actions);
+    const mailbox = c.limited ? createMailbox(c.agent) : null;
+    if (mailbox) body.append(mailbox.node);
     const bodyId = 'client-body-' + String(c.agent || '').replace(/[^a-zA-Z0-9_-]/g, '_');
     body.id = bodyId;
     head.setAttribute('aria-controls', bodyId);
     card.append(head, body);
-    card._refs = { bot, title, sub, statePill, missingPill, path, chips, note, installBtn, uninstallBtn, unsupported, head, body };
+    card._refs = { bot, title, sub, statePill, capabilities, path, chips, note, installBtn, uninstallBtn, actions, head, body, mailbox };
     card._chipsKey = '';
     card._open = false;
     head.addEventListener('click', () => {
       card._open = !card._open;
+      if (!card._open && mailbox) mailbox.code.value = '';
       applyClientOpen(card);
     });
     return card;
@@ -4033,26 +4339,28 @@
 
   function updateClient(card, c) {
     const r = card._refs;
-    setText(r.title, c.displayName || c.agent);
-    const mcpReady = !c.supportsMcp || !!c.mcpInstalled;
-    const connected = !!c.hooksInstalled && mcpReady;
+    setText(r.title, AGENT_LABEL[c.agent]);
+    const manual = manualIDs.has(c.agent);
+    const config = configuration(c);
+    const connected = isConnected(c);
     const partial = !connected && (!!c.hooksInstalled || !!c.mcpInstalled);
-    setText(r.statePill, connected ? '已接入' : (partial ? '部分接入' : '未接入'));
-    r.statePill.className = 'pill ' + (connected ? 'done' : 'idle');
-    setHidden(r.missingPill, !!c.installed);
-    HudBot.setState(r.bot, connected ? 'done' : 'idle');
-    const hookCount = (c.events || []).length;
-    let subText = '';
-    if (c.hooksInstalled || c.mcpInstalled) {
-      const parts = [];
-      if (c.supportsHook) parts.push(c.hooksInstalled ? (hookCount ? (hookCount + ' 个 hooks') : 'hooks 已安装') : 'hooks 未安装');
+    setText(r.statePill, c.pairedCount ? '已配对' : connected ? '已接入' : partial ? '部分接入' : manual && c.count ? '已收到状态' : '未接入');
+    r.statePill.className = 'pill ' + (connected || c.pairedCount ? 'done' : 'idle');
+    HudBot.setState(r.bot, c.activity);
+    const activity = c.count ? clientStatus(c) + ' · ' + c.count + ' 个会话' :
+      (connected || partial ? '待机 · 暂无会话' : '暂无会话');
+    setText(r.sub, [activity, c.limited && mailboxSummary(c), manual ? '手动模板' : config].filter(Boolean).join(' · '));
+    const parts = [];
+    if (manual) parts.push('按示例模板手动配置，Orbit 不自动写入');
+    else if (c.supportsHook) parts.push(c.hooksInstalled ? 'Hooks 已安装' : c.otherHookPath ? 'Hooks 指向其他 Orbit 路径，仍可显示收到的状态' : 'Hooks 未安装');
+    if (c.limited) {
+      parts.push('未配对时仅同步状态。配对后也不支持审批、后台任务或跳转到客户端。');
+      r.mailbox.update();
+    } else {
       if (c.supportsMcp) parts.push(c.mcpInstalled ? 'MCP 已配置' : 'MCP 未配置');
-      subText = parts.join(' · ');
-    } else if (c.supportsHook) {
-      subText = c.supportsMcp ? '支持 hooks 与 MCP 接入' : '支持 hooks 接入';
+      parts.push(c.supportsHook && c.supportsBlock ? '可处理支持的审批请求' : 'Hooks 不提供面板审批');
     }
-    setText(r.sub, subText);
-    setHidden(r.sub, !subText);
+    setText(r.capabilities, parts.join(' · '));
     const configPaths = [];
     if (c.configPath) configPaths.push(c.configPath);
     if (c.supportsMcp && c.mcpConfigPath) configPaths.push('MCP: ' + c.mcpConfigPath);
@@ -4065,37 +4373,37 @@
       for (const ev of (c.events || [])) r.chips.append(el('span', { class: 'chip', text: ev }));
     }
     setHidden(r.chips, !(c.events && c.events.length));
-    setText(r.note, c.note || '');
-    setHidden(r.note, !c.note);
+    const note = (c.note || '').replace('本机未安装 Claude Code，尚未真机实测；', '')
+      .replace('仅上报状态，不支持审批、续写或 MCP。', '')
+      .replace('Hook 只上报状态，可另行配对 MCP 收件箱。不处理审批或自动续写。', '');
+    setText(r.note, note);
+    setHidden(r.note, !note);
     const installKey = 'client:' + c.agent + ':install';
     const uninstallKey = 'client:' + c.agent + ':uninstall';
     const blocked = busy.has(installKey) || busy.has(uninstallKey);
-    const supports = !!c.supportsHook || !!c.supportsMcp;
-    setHidden(r.installBtn, !supports);
-    setHidden(r.uninstallBtn, !supports || !(c.hooksInstalled || c.mcpInstalled));
-    setHidden(r.unsupported, supports);
+    setHidden(r.actions, !config);
+    setHidden(r.installBtn, !config);
+    setHidden(r.uninstallBtn, !config || !(c.hooksInstalled || c.mcpInstalled));
     r.installBtn.className = 'btn ' + (connected ? '' : 'primary');
-    r.installBtn.disabled = blocked;
-    const installLabel = connected ? '重新安装' : (c.supportsMcp ? '安装 hooks + MCP' : '安装 hooks');
+    r.installBtn.disabled = blocked || !config;
+    const installLabel = (connected ? '重新安装 ' : '安装 ') + config;
     setText(r.installBtn, busy.has(installKey) ? '处理中…' : installLabel);
-    r.uninstallBtn.disabled = blocked;
-    const uninstallLabel = c.supportsMcp ? '卸载 hooks + MCP' : '卸载';
+    r.uninstallBtn.disabled = blocked || r.uninstallBtn.hidden;
+    const uninstallLabel = '移除 ' + config;
     setText(r.uninstallBtn, busy.has(uninstallKey) ? '处理中…' : uninstallLabel);
     applyClientOpen(card);
   }
 
   async function clientAction(c, action) {
+    c = inventory?.get(c.agent);
+    if (!c || !configuration(c) || (action === 'uninstall' && !c.hooksInstalled && !c.mcpInstalled)) return;
     const key = 'client:' + c.agent + ':' + action;
     if (busy.has(key)) return;
     busy.add(key);
     render();
     try {
       await api('/api/clients/' + encodeURIComponent(c.agent) + '/' + action, { method: 'POST', body: {} });
-      const name = c.displayName || c.agent;
-      const withMcp = !!c.supportsMcp;
-      toast(action === 'install'
-        ? ('已接入 ' + name + (withMcp ? '（hooks 与 MCP）' : '（hooks）'))
-        : ('已从 ' + name + ' 移除 hooks' + (withMcp ? ' 与 MCP 配置' : '')));
+      toast(AGENT_LABEL[c.agent] + ' · 已' + (action === 'install' ? '写入 ' : '移除 ') + configuration(c) + ' 配置');
       await refresh();
     } catch (err) {
       toast(err.message, true);
@@ -4142,6 +4450,7 @@
   }
 
   async function startACP() {
+    if (!inventory?.has('minimax-code')) return;
     if (busy.has('acp:start')) return;
     busy.add('acp:start');
     render();
@@ -4186,6 +4495,236 @@
   function toggleACP() {
     acpOpen = !acpOpen;
     applyACPOpen();
+  }
+
+  /* ---------- desktop HUD ---------- */
+
+  let refreshHUD;
+
+  function initHUD() {
+    const card = $('hud-card');
+    const controls = $('hud-controls');
+    const monitor = $('hud-monitor');
+    const status = $('hud-status');
+    const ranges = [
+      ['scale', '缩放', 70, 140], ['offset', '沿边位置', 5, 95],
+      ['icons', '角色不透明度', 35, 100], ['text', '文字不透明度', 0, 100],
+      ['opacity', '底板不透明度', 0, 100], ['outline', '描边不透明度', 0, 100]
+    ];
+    for (const [value, text] of Object.entries(THEMES)) $('hud-theme').append(el('option', { value, text }));
+    for (const [name, label, min, max] of ranges) {
+      const id = 'hud-' + name;
+      $('hud-ranges').append(el('div', { class: 'hud-range' },
+        el('label', { class: 'field-label', for: id, text: label }),
+        el('output', { id: id + '-value', for: id }),
+        el('input', { id, name, type: 'range', min, max })
+      ));
+    }
+    const fields = controls.querySelectorAll('select, input');
+    let desktop = null;
+    let screenKey = '';
+    let pending = {};
+    let sending = null;
+    let timer = null;
+
+    function percentField(name) { return name === 'scale' || name === 'offset'; }
+
+    function showStatus(text, tone) {
+      setText(status, text);
+      status.className = 'pill ' + tone;
+    }
+
+    let roleSignature = '';
+    let roleHidden = new Set();
+    function pinRole(id) {
+      if (id && !installedIDs().includes(id)) return;
+      const patch = {firstAgent: id};
+      if (roleHidden.has(id)) patch.hiddenAgents = agentIDs.filter(key => key !== id && roleHidden.has(key)).join(',');
+      change(patch);
+    }
+    $('resetRoles').onclick = () => change({firstAgent: '', agentOrder: '',
+      hiddenAgents: agentIDs.filter(id => roleHidden.has(id) && !installedIDs().includes(id)).join(',')});
+
+    function paintRoles(dock) {
+      const enabled = typeof dock.agentOrder === 'string' && typeof dock.hiddenAgents === 'string';
+      $('roleSettings').hidden = !enabled || !state;
+      const installed = installedIDs();
+      const presence = installed.map(id => inventory ? clientStatus(inventory.get(id)) : '');
+      const signature = JSON.stringify([dock.agentOrder, dock.hiddenAgents, dock.firstAgent, installed, presence, !!state]);
+      if (signature === roleSignature) return;
+      roleSignature = signature;
+      const catalog = inventory ? agentIDs : legacyIDs;
+      const pin = installed.includes(dock.firstAgent) ? dock.firstAgent : '';
+      const full = [...new Set([pin, ...(dock.agentOrder || '').split(','), ...catalog])].filter(id => catalog.includes(id));
+      const ids = full.filter(id => installed.includes(id));
+      $('hud-firstAgent').replaceChildren(el('option',{value:'', text:'按列表顺序'}),
+        ...installed.map(value => el('option',{value, text:AGENT_LABEL[value]})));
+      setHidden($('hud-firstAgent').parentElement, !ids.length || !state);
+      roleHidden = new Set((dock.hiddenAgents || '').split(',').filter(Boolean));
+      if (!enabled) return;
+      const list = $('roleList');
+      const focused = document.activeElement;
+      const focusID = focused?.closest('.role-row')?.dataset.role;
+      const focusAction = focused?.dataset.action;
+      list.replaceChildren();
+      ids.forEach((id, i) => {
+        const name = AGENT_LABEL[id];
+        const visible = !roleHidden.has(id);
+        const row = document.createElement('div');
+        row.dataset.role = id;
+        row.className = 'role-row' + (visible ? '' : ' is-hidden');
+        const client = inventory?.get(id);
+        const label = el('span', {class: 'role-name', text: name});
+        if (client) label.append(el('small', {class:'role-presence', text:clientStatus(client)}));
+        row.append(HudBot.create(id, client?.activity || 'idle'), label);
+        function button(action, title, text, run, disabled = false) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn sm';
+          b.dataset.action = action;
+          b.textContent = text;
+          b.title = title + name;
+          b.setAttribute('aria-label', b.title);
+          b.disabled = disabled;
+          b.onclick = run;
+          row.append(b);
+          return b;
+        }
+        const toggle = button('toggle', '显示', visible ? '显示' : '隐藏', () => {
+          const hidden = agentIDs.filter(key => key === id ? visible : roleHidden.has(key));
+          change({hiddenAgents: hidden.join(',')});
+        });
+        toggle.setAttribute('aria-pressed', String(visible));
+        toggle.title = (visible ? '隐藏' : '显示') + name;
+        function move(to) {
+          const next = ids.slice();
+          [next[i], next[to]] = [next[to], next[i]];
+          let index = 0;
+          const order = full.map(key => installed.includes(key) ? next[index++] : key);
+          change({firstAgent: '', agentOrder: order.join(',')});
+        }
+        button('up', '上移', '↑', () => move(i - 1), i === 0);
+        button('down', '下移', '↓', () => move(i + 1), i === ids.length - 1);
+        list.append(row);
+        if (focusID === id) (row.querySelector('[data-action="' + focusAction + '"]:enabled') || toggle).focus({preventScroll:true});
+      });
+      $('resetRoles').hidden = !ids.length;
+      $('resetRoles').disabled = !(installed.includes(dock.firstAgent) || dock.agentOrder || ids.some(id => roleHidden.has(id)));
+      $('roleHint').textContent = !ids.length ? '未检测到已安装的 Agent。' :
+        (ids.every(id => roleHidden.has(id)) ? '已全部隐藏，平时显示待机机器人。' : '只调整桌面角色，会话列表保持不变。') + '待审批或出错时会临时显示。手动排序会取消首位固定。';
+    }
+
+    function paint() {
+      if (!desktop) return;
+      const screens = desktop.screens || [];
+      const dock = { monitor: '', ...desktop.dock, ...sending, ...pending };
+      paintRoles(dock);
+      $('hud-firstAgent').disabled = !Object.hasOwn(dock, 'firstAgent') || !installedIDs().length;
+      if (!installedIDs().includes(dock.firstAgent)) dock.firstAgent = '';
+      const missing = dock.monitor && !screens.some(s => s.id === dock.monitor);
+      const key = JSON.stringify([screens, missing ? dock.monitor : '']);
+      if (key !== screenKey) {
+        screenKey = key;
+        monitor.replaceChildren(el('option', { value: '', text: '跟随主屏' }));
+        for (const s of screens) {
+          if (s.id) monitor.append(el('option', { value: s.id, text: s.name }));
+        }
+        if (missing) monitor.append(el('option', { value: dock.monitor, text: '指定屏幕已断开', disabled: true }));
+      }
+      for (const input of fields) {
+        const name = input.name;
+        const value = dock[name];
+        if (input.type === 'radio') input.checked = input.value === value;
+        else if (input.type === 'checkbox') input.checked = value;
+        else if (input.type === 'range') {
+          const pct = percentField(name) ? Math.round(value * 100) : value;
+          if (input.valueAsNumber !== pct) input.value = pct;
+          setText($(input.id + '-value'), pct + '%');
+          input.setAttribute('aria-valuetext', pct + '%');
+        } else if (input.value !== value) input.value = value;
+      }
+      const plate = ['glass', 'mini', 'edge'].includes(dock.mode);
+      $('hud-quietIdle').disabled = dock.still;
+      setHidden($('hud-opacity').parentElement, !plate);
+      setHidden($('hud-outline').parentElement, !plate);
+      setHidden($('hud-text').parentElement, dock.mode !== 'classic');
+      const vertical = dock.edge === 'left' || dock.edge === 'right';
+      setText(controls.querySelector('label[for="hud-offset"]'), vertical ? '沿边位置（从上到下）' : '沿边位置（从左到右）');
+      const mode = controls.querySelector('input[name="mode"]:checked + strong');
+      const screen = screens.find(s => s.id === desktop.active);
+      const edge = $('hud-edge').selectedOptions[0];
+      setText($('hud-summary'), [mode && mode.textContent, THEMES[dock.theme], edge && edge.textContent, screen && screen.name].filter(Boolean).join(' · '));
+      if (sending || Object.keys(pending).length) showStatus('保存中…', 'working');
+      else if (dock.hidden) showStatus('已隐藏', 'idle');
+      else if (dock.through) showStatus('点击穿透', 'waiting_approval');
+      else showStatus('可交互', 'done');
+    }
+
+    // Serialize reads and writes. Keep newer input overlaid until its own response arrives.
+    async function sync() {
+      if (!token || sending || timer) return;
+      const write = Object.keys(pending).length > 0;
+      if (!write && (!$('view-setup').classList.contains('is-active') || document.hidden)) return;
+      sending = pending;
+      pending = {};
+      if (!desktop) showStatus('读取中…', 'working');
+      try {
+        const data = await api('/api/hud', write ? { method: 'POST', body: sending } : {});
+        if (!data.dock) throw new Error();
+        desktop = data;
+        setHidden(controls, false);
+        setHidden($('hud-feedback'), true);
+        sending = null;
+        paint();
+      } catch (err) {
+        sending = null;
+        const offline = err.status === 503;
+        if (offline) desktop = null;
+        setHidden(controls, !desktop);
+        paint();
+        const message = offline ? '桌面灵动岛暂不可用。请确认已启动带灵动岛的 Orbit 桌面版。'
+          : (write ? '设置未能保存，请重新读取后再试。' : '读取灵动岛设置失败，请稍后重试。');
+        if (!desktop) setText($('hud-summary'), message);
+        showStatus(offline ? '暂不可用' : (write ? '保存失败' : '读取失败'), offline ? 'idle' : 'error');
+        setText($('hud-message'), message);
+        setHidden($('hud-feedback'), false);
+      }
+      if (Object.keys(pending).length && !timer) sync();
+    }
+
+    function change(patch) {
+      Object.assign(pending, patch);
+      paint();
+      clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; sync(); }, 140);
+    }
+    for (const input of fields) {
+      input.addEventListener(input.type === 'range' ? 'input' : 'change', () => {
+        const name = input.name;
+        if (name === 'firstAgent') return pinRole(input.value);
+        let value = input.value;
+        if (input.type === 'checkbox') value = input.checked;
+        if (input.type === 'range') value = input.valueAsNumber / (percentField(name) ? 100 : 1);
+        change({ [name]: value });
+      });
+    }
+    $('hud-restore').addEventListener('click', () => change({ hidden: false, through: false }));
+    $('hud-retry').addEventListener('click', sync);
+    $('hud-toggle').addEventListener('click', () => {
+      const open = card.classList.toggle('is-open');
+      $('hud-toggle').setAttribute('aria-expanded', String(open));
+      setHidden($('hud-body'), !open);
+      if (open) {
+        sync();
+        card.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    window.addEventListener('focus', sync);
+    setInterval(() => {
+      if (desktop && card.classList.contains('is-open')) sync();
+    }, 4000);
+    repaintRoles = paint;
+    return sync;
   }
 
   /* ---------- shared time helpers ---------- */
@@ -4238,6 +4777,7 @@
 
   function setView(name, persist) {
     if (name !== 'setup' && name !== 'tasks') name = 'workbench';
+    if (name !== 'setup') document.querySelectorAll('.mailbox-code').forEach(input => { input.value = ''; });
     document.querySelectorAll('.nav-tab').forEach(tab => {
       tab.classList.toggle('is-active', tab.dataset.view === name);
     });
@@ -4260,6 +4800,10 @@
       if (wbModel) render();
     }
     if (name === 'tasks') refreshTasks();
+    if (name === 'setup') {
+      refreshHUD();
+      if (persist && token) refresh();
+    }
   }
 
   /* ---------- init ---------- */
@@ -4433,6 +4977,15 @@
     $('acp-stop').addEventListener('click', stopACP);
     $('acp-toggle').addEventListener('click', toggleACP);
     applyACPOpen();
+    refreshHUD = initHUD();
+    const detect = $('detect-agents');
+    detect.addEventListener('click', async () => {
+      if (!token || detect.disabled) return;
+      detect.disabled = true;
+      setText(detect, '检测中…');
+      try { await refresh(); }
+      finally { detect.disabled = false; setText(detect, '重新检测'); }
+    });
 
     let initialView = 'workbench';
     try {
@@ -4465,6 +5018,18 @@
     }
     setTimeout(layoutGlider, 60);
 
+    const guide = document.getElementById('hooks-guide');
+    document.getElementById('hooks-guide-open')?.addEventListener('click', () => {
+      if (!guide || guide.open) return;
+      const frame = document.createElement('iframe');
+      frame.title = 'Agent、Harness 和 Hooks 交互图解';
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.referrerPolicy = 'no-referrer';
+      frame.src = '/hooks-harness.html';
+      guide.append(frame);
+      guide.addEventListener('close', () => frame.remove(), {once:true});
+      guide.showModal();
+    });
     connect();
   }
 

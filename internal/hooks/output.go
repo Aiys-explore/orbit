@@ -8,7 +8,7 @@ import (
 // PermissionResponse builds the hook response for a PermissionRequest decision.
 // An empty decision means abstain: the agent's own approval UI handles it.
 func PermissionResponse(agent, decision, message string) []byte {
-	if decision == "" {
+	if decision == "" || IsExtended(agent) {
 		return []byte("{}")
 	}
 	behavior := "deny"

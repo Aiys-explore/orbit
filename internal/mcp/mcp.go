@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -30,6 +32,16 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// Each Run owns its transport and tool allowlist for the lifetime of stdin.
+type stdioServer struct {
+	opts       Options
+	httpClient *http.Client
+	tools      []map[string]any
+	mailboxes  *mailboxSession
+	pending    map[string]context.CancelFunc
+	completed  chan waitResponse
+}
+
 // Run serves newline-delimited MCP JSON-RPC over stdin/stdout until stdin
 // closes. Nothing but protocol messages is written to stdout.
 func Run(opts Options) int {
@@ -42,19 +54,45 @@ func Run(opts Options) int {
 		out = os.Stdout
 	}
 	reader := bufio.NewReaderSize(in, 64*1024)
-	httpClient := newHTTPClient()
+	s := &stdioServer{opts: opts, httpClient: newHTTPClient(), tools: Tools()}
+	defer s.httpClient.CloseIdleConnections()
+	var lines <-chan inputLine
+	switch client := strings.ToLower(strings.TrimSpace(opts.Client)); client {
+	case "gemini", "cursor", "opencode", "copilot", "qwen":
+		s.mailboxes = newMailboxSession(client)
+		s.tools = mailboxTools(s.tools)
+		// Never replay a private caller or inbox to a redirect target.
+		s.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		s.pending = make(map[string]context.CancelFunc)
+		s.completed = make(chan waitResponse, maxMailboxWaits)
+		stop := make(chan struct{})
+		lines = readMailboxLines(reader, stop)
+		defer s.mailboxes.close(s.httpClient)
+		defer s.stopWaits()
+		defer close(stop)
+	}
 	for {
-		line, err := reader.ReadBytes('\n')
-		if trimmed := strings.TrimSpace(string(line)); trimmed != "" {
-			if resp := handleMessage([]byte(trimmed), opts, httpClient); len(resp) > 0 {
-				resp = append(resp, '\n')
-				if _, werr := out.Write(resp); werr != nil {
-					return 1
-				}
+		var line inputLine
+		var resp []byte
+		if lines == nil {
+			line.data, line.err = reader.ReadBytes('\n')
+		} else {
+			select {
+			case line = <-lines:
+			case done := <-s.completed:
+				resp = s.finishWait(done)
 			}
 		}
-		if err != nil {
-			if err == io.EOF {
+		if raw := bytes.TrimSpace(line.data); len(raw) > 0 {
+			resp = s.handleMessage(raw)
+		}
+		if len(resp) > 0 {
+			if _, err := out.Write(append(resp, '\n')); err != nil {
+				return 1
+			}
+		}
+		if line.err != nil {
+			if line.err == io.EOF {
 				return 0
 			}
 			return 1
@@ -62,24 +100,31 @@ func Run(opts Options) int {
 	}
 }
 
-func handleMessage(raw []byte, opts Options, httpClient *http.Client) []byte {
+func (s *stdioServer) handleMessage(raw []byte) []byte {
 	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return marshalResponse(json.RawMessage("null"), nil, &rpcError{Code: -32700, Message: "Parse error"})
 	}
 	if len(req.ID) == 0 {
-		// Notifications (notifications/initialized, notifications/cancelled, ...)
-		// need no response.
+		if req.Method == "notifications/cancelled" && s.mailboxes != nil {
+			s.cancelWait(req.Params)
+		}
 		return nil
+	}
+	if _, busy := s.pending[requestKey(req.ID)]; busy {
+		return marshalResponse(req.ID, nil, &rpcError{Code: -32600, Message: "Request ID already in use"})
 	}
 	if req.Method == "" {
 		return marshalResponse(req.ID, nil, &rpcError{Code: -32600, Message: "Invalid Request"})
 	}
-	result, rerr := dispatch(req, opts, httpClient)
+	result, rerr := s.dispatch(req)
+	if result == nil && rerr == nil {
+		return nil // A mailbox wait will answer via completed.
+	}
 	return marshalResponse(req.ID, result, rerr)
 }
 
-func dispatch(req rpcRequest, opts Options, httpClient *http.Client) (any, *rpcError) {
+func (s *stdioServer) dispatch(req rpcRequest) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		var params struct {
@@ -88,6 +133,10 @@ func dispatch(req rpcRequest, opts Options, httpClient *http.Client) (any, *rpcE
 		if len(req.Params) > 0 {
 			_ = json.Unmarshal(req.Params, &params)
 		}
+		instructions := "Orbit 跨 Agent 工具：list_sessions、send_message、get_replies 用于已有会话之间互发消息（收件人优先使用 address 或限定 id <agent>:<sessionId>，也可用 reply_to 回复；可用 idempotency_key 防止重试重复发送，用 get_replies 的 cursor 持久读取回复）；run_task、get_task、cancel_task 用于按需启动、轮询或取消 codex/zcode headless 子进程任务（不要求对方会话在线）。"
+		if s.mailboxes != nil {
+			instructions = mailboxInstructions
+		}
 		return map[string]any{
 			"protocolVersion": chooseProtocolVersion(params.ProtocolVersion),
 			"capabilities": map[string]any{
@@ -95,16 +144,16 @@ func dispatch(req rpcRequest, opts Options, httpClient *http.Client) (any, *rpcE
 			},
 			"serverInfo": map[string]any{
 				"name":    "orbit",
-				"version": versionOrDev(opts.Version),
+				"version": versionOrDev(s.opts.Version),
 			},
-			"instructions": "Orbit 跨 Agent 工具：list_sessions、send_message、get_replies 用于已有会话之间互发消息（收件人优先使用限定 id <agent>:<sessionId>，也可用 reply_to 回复；可用 idempotency_key 防止重试重复发送，用 get_replies 的 cursor 持久读取回复）；run_task、get_task、cancel_task 用于按需启动、轮询或取消 codex/zcode headless 子进程任务（不要求对方会话在线）。",
+			"instructions": instructions,
 		}, nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": Tools()}, nil
+		return map[string]any{"tools": s.tools}, nil
 	case "tools/call":
-		return handleToolCall(req.Params, opts, httpClient)
+		return s.handleToolCall(req.ID, req.Params)
 	case "resources/list":
 		return map[string]any{"resources": []any{}}, nil
 	case "prompts/list":
@@ -116,7 +165,7 @@ func dispatch(req rpcRequest, opts Options, httpClient *http.Client) (any, *rpcE
 	}
 }
 
-func handleToolCall(rawParams json.RawMessage, opts Options, httpClient *http.Client) (any, *rpcError) {
+func (s *stdioServer) handleToolCall(id, rawParams json.RawMessage) (any, *rpcError) {
 	var params struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
@@ -129,33 +178,71 @@ func handleToolCall(rawParams json.RawMessage, opts Options, httpClient *http.Cl
 	if params.Arguments == nil {
 		params.Arguments = map[string]any{}
 	}
-	known := false
-	for _, tool := range Tools() {
+	var schema map[string]any
+	for _, tool := range s.tools {
 		if tool["name"] == params.Name {
-			known = true
+			schema = tool["inputSchema"].(map[string]any)
 			break
 		}
 	}
-	if !known {
+	if schema == nil {
 		return nil, &rpcError{Code: -32602, Message: "Unknown tool: " + params.Name}
 	}
-	meta := params.Meta
-	if len(meta) == 0 {
-		meta = params.MetaAlt
+	var caller callerPayload
+	if s.mailboxes != nil {
+		caller = s.mailboxes.caller
+		if caller.Client == "opencode" {
+			id, ok := openCodeSessionID(rawParams)
+			if !ok {
+				return nil, &rpcError{Code: -32602, Message: "Invalid ai.opencode/sessionID"}
+			}
+			caller.HostSessionID = id
+		}
+		if err := s.mailboxes.validate(params.Name, params.Arguments, schema); err != nil {
+			return nil, err
+		}
+		if wait, _ := params.Arguments["wait"].(float64); wait > 0 && (params.Name == "read_inbox" || params.Name == "get_replies") {
+			return nil, s.startWait(id, params.Name, params.Arguments, caller)
+		}
+	} else {
+		meta := params.Meta
+		if len(meta) == 0 {
+			meta = params.MetaAlt
+		}
+		caller = buildCaller(s.opts.Client, meta)
 	}
-	caller := buildCaller(opts.Client, meta)
-	body, status, err := callDaemon(httpClient, params.Name, params.Arguments, caller)
+	return s.forwardTool(context.Background(), params.Name, params.Arguments, caller), nil
+}
+
+func (s *stdioServer) forwardTool(ctx context.Context, name string, args map[string]any, caller callerPayload) any {
+	body, status, err := callDaemon(ctx, s.httpClient, name, args, caller)
+	var text string
 	if err != nil {
-		return toolResult("无法连接 Orbit 后台："+err.Error()+"。请确认 Orbit 正在运行。", true), nil
+		text = "无法连接 Orbit 后台：" + err.Error() + "。请确认 Orbit 正在运行。"
+	} else if status != http.StatusOK && s.mailboxes != nil {
+		// Never pass an unstructured failure body (possibly session data) through.
+		text = daemonError(body)
+		if text == "" {
+			text = "Orbit 后台拒绝了收件箱请求。"
+		}
+	} else if status != http.StatusOK {
+		text = errorMessageFromBody(body)
+	} else {
+		text = strings.TrimSpace(string(body))
+		if text == "" {
+			text = "{}"
+		}
 	}
-	if status != http.StatusOK {
-		return toolResult(errorMessageFromBody(body), true), nil
+	failed := err != nil || status != http.StatusOK
+	if s.mailboxes != nil {
+		if strings.Contains(text, caller.Connection) {
+			return toolResult("Orbit 后台响应含私密连接信息，已拦截。", true)
+		}
+		if !failed && name == "request_pairing" && !s.mailboxes.remember(body) {
+			return toolResult("Orbit 后台未返回有效的配对收件箱。", true)
+		}
 	}
-	text := strings.TrimSpace(string(body))
-	if text == "" {
-		text = "{}"
-	}
-	return toolResult(text, false), nil
+	return toolResult(text, failed)
 }
 
 func toolResult(text string, isError bool) map[string]any {

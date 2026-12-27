@@ -31,7 +31,14 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("ORBIT_DATA_DIR", filepath.Join(dir, "data"))
-	// Every supported Agent starts installed (its config directory exists) so
+	for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME", "QWEN_HOME"} {
+		t.Setenv(key, dir)
+	}
+	t.Setenv("QWEN_HOME", filepath.Join(dir, ".qwen"))
+	t.Setenv("COPILOT_HOME", filepath.Join(dir, ".copilot"))
+	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	t.Setenv("PATH", strings.Join([]string{dir, system, filepath.Join(system, "WindowsPowerShell", "v1.0")}, string(os.PathListSeparator)))
+	// Every original Agent starts installed (its config directory exists) so
 	// snapshot filtering does not hide sessions created by these tests.
 	for _, c := range []struct {
 		env  string
@@ -165,7 +172,7 @@ func TestAuthAndStaticAssets(t *testing.T) {
 		}
 	}
 
-	for _, agent := range []string{"claude", "codex", "zcode", "minimax-code", "deepseek"} {
+	for _, agent := range []string{"claude", "codex", "zcode", "minimax-code", "deepseek", "gemini", "cursor", "opencode", "copilot", "qwen"} {
 		req, _ = http.NewRequest(http.MethodGet, e.ts.URL+"/logo/"+agent, nil)
 		resp, err = http.DefaultClient.Do(req)
 		if err != nil {
@@ -220,7 +227,7 @@ func TestAuthAndStaticAssets(t *testing.T) {
 	}
 
 	snap := e.state(t)
-	if len(snap.Sessions) != 0 || len(snap.Clients) != 5 {
+	if len(snap.Sessions) != 0 || len(snap.Clients) != 10 {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 }
@@ -533,8 +540,17 @@ func TestHudClientsCacheRefreshes(t *testing.T) {
 	if c, _ := findClient(e.srv.hudClients(base.Add(time.Second)), "zcode"); !c.Installed {
 		t.Fatalf("cache refreshed before interval: %+v", c)
 	}
-	if c, _ := findClient(e.srv.hudClients(base.Add(hudClientRefreshInterval)), "zcode"); c.Installed {
-		t.Fatalf("cache did not refresh after interval: %+v", c)
+	at := base.Add(hudClientRefreshInterval)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		c, ok := findClient(e.srv.hudClients(at), "zcode")
+		if ok && !c.Installed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cache did not refresh after interval: %+v", c)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -571,7 +587,7 @@ func TestSSEInitialSnapshot(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &snap); err != nil {
 		t.Fatalf("decode sse payload %q: %v", payload, err)
 	}
-	if len(snap.Clients) != 5 {
+	if len(snap.Clients) != 10 {
 		t.Fatalf("clients = %+v", snap.Clients)
 	}
 	cancel()

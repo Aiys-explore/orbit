@@ -10,6 +10,9 @@ import (
 
 // ParseInput converts raw hook stdin JSON into a normalized HookEvent.
 func ParseInput(agent string, data []byte) (model.HookEvent, error) {
+	if IsExtended(agent) {
+		return parseStatusInput(agent, data)
+	}
 	ev := model.HookEvent{Agent: agent}
 	data = []byte(strings.TrimSpace(string(data)))
 	if len(data) == 0 {

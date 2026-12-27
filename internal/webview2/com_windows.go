@@ -127,8 +127,8 @@ func newHandler(kind handlerKind, s *session) *comHandler {
 	} else {
 		h.vtbl = unsafe.Pointer(&ctlHandlerVtable[0])
 	}
-	// Pin the handler for the process lifetime: native WebView2 may call
-	// Release after Invoke returns, and the handler is tiny and rare.
+	// Keep the Go object reachable until the last COM Release, including
+	// releases that occur after Invoke or after the parent window closes.
 	this := uintptr(unsafe.Pointer(h))
 	handlerMu.Lock()
 	handlerMap[this] = h
@@ -177,7 +177,13 @@ func cbRelease(this uintptr) uintptr {
 	if h == nil {
 		return 0
 	}
-	return uintptr(uint32(atomic.AddInt32(&h.refs, -1)))
+	n := atomic.AddInt32(&h.refs, -1)
+	if n == 0 {
+		handlerMu.Lock()
+		delete(handlerMap, this)
+		handlerMu.Unlock()
+	}
+	return uintptr(uint32(n))
 }
 
 func cbEnvInvoke(this, hr, env uintptr) uintptr {

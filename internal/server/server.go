@@ -6,15 +6,18 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"orbit/docs"
 	"orbit/internal/acp"
 	"orbit/internal/agentlogo"
 	"orbit/internal/brand"
 	"orbit/internal/config"
 	"orbit/internal/hooks"
+	"orbit/internal/hud"
 	"orbit/internal/mcpconfig"
 	"orbit/internal/model"
 	"orbit/internal/openapp"
@@ -25,6 +28,7 @@ import (
 
 // Server exposes the local HTTP API and web UI.
 type Server struct {
+	Glance          hud.GlanceStore
 	Store           *store.Store
 	Token           string
 	Exe             string
@@ -33,6 +37,7 @@ type Server struct {
 	OpenURL         func(string) error
 	FocusApp        func(string) openapp.FocusResult
 	OpenPanel       func()
+	Desktop         http.HandlerFunc
 	Shutdown        func()
 	RestartArgs     []string
 	UpdateClient    *update.Client
@@ -41,6 +46,7 @@ type Server struct {
 	titles          externalTitleCache
 	transcripts     transcriptCache
 	hudClientsCache hudClientCache
+	mailboxes       mailboxRegistry
 	pidAlive        func(int) bool
 	sendMu          sync.Mutex
 	taskIdemMu      sync.Mutex
@@ -61,6 +67,12 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)
+	mux.HandleFunc("GET /hooks-harness.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+		_, _ = w.Write([]byte(docs.HooksHarness))
+	})
 	mux.HandleFunc("GET /app.js", s.handleAsset("app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /bot.js", s.handleAsset("bot.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", s.handleAsset("style.css", "text/css; charset=utf-8"))
@@ -68,11 +80,25 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	mux.HandleFunc("GET /brand-icon.png", s.handleBrandIcon)
 	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/companion", s.auth(s.handleCompanion))
+	mux.HandleFunc("POST /api/companion/usage", s.auth(s.handleUsage))
 	mux.HandleFunc("GET /api/state", s.auth(s.handleState))
+	for _, method := range []string{"GET", "POST"} {
+		mux.HandleFunc(method+" /api/hud", s.auth(func(w http.ResponseWriter, r *http.Request) {
+			if s.Desktop == nil {
+				writeError(w, http.StatusServiceUnavailable, "桌面灵动岛未启动")
+				return
+			}
+			s.Desktop(w, r)
+		}))
+	}
 	mux.HandleFunc("GET /api/events", s.auth(s.handleEvents))
 	mux.HandleFunc("POST /api/hooks/{agent}", s.auth(s.handleHook))
 	mux.HandleFunc("POST /api/approvals/{id}/resolve", s.auth(s.handleResolveApproval))
 	mux.HandleFunc("POST /api/messages", s.auth(s.handleMessage))
+	mux.HandleFunc("POST /api/mailbox/pair", s.auth(s.handleMailbox))
+	mux.HandleFunc("POST /api/mailbox/revoke", s.auth(s.handleMailbox))
+	mux.HandleFunc("GET /api/mailbox/config/{agent}", s.auth(s.handleMailboxConfig))
 	mux.HandleFunc("GET /api/sessions/turns", s.auth(s.handleSessionTurns))
 	mux.HandleFunc("GET /api/sessions/transcript", s.auth(s.handleSessionTranscript))
 	mux.HandleFunc("POST /api/sessions/open", s.auth(s.handleOpenSession))
@@ -196,14 +222,19 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) snapshot() model.Snapshot {
+	return s.snapshotWithClients(hooks.AllStatus(s.Exe))
+}
+
+func (s *Server) snapshotWithClients(discovered []model.ClientInfo) model.Snapshot {
 	settings := config.LoadSettings()
-	clients := hooks.AllStatus(s.Exe)
+	clients := slices.Clone(discovered)
 	for i := range clients {
 		mcpconfig.ApplyStatus(&clients[i], s.Exe)
 	}
 	acpStatus := s.ACP.Status(settings.ACPCommand)
 	snap := s.Store.Snapshot(clients, acpStatus)
 	s.ApplyTitles(snap.Sessions)
+	s.mailboxSnapshot(&snap)
 	return snap
 }
 
@@ -211,21 +242,32 @@ func (s *Server) snapshot() model.Snapshot {
 // per-Agent installation rows. The HUD polls about ten times a second; a
 // short cache avoids reading hook configs on every tick while still dropping
 // an uninstalled Agent from the capsule within a few seconds.
-const hudClientRefreshInterval = 2 * time.Second
+const hudClientRefreshInterval = 8 * time.Second
 
 type hudClientCache struct {
-	mu      sync.Mutex
-	at      time.Time
-	clients []model.ClientInfo
+	mu         sync.Mutex
+	at         time.Time
+	clients    []model.ClientInfo
+	refreshing bool
 }
 
 func (s *Server) hudClients(now time.Time) []model.ClientInfo {
 	c := &s.hudClientsCache
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.clients == nil || now.Sub(c.at) >= hudClientRefreshInterval {
+	if c.clients == nil {
 		c.clients = hooks.AllStatus(s.Exe)
 		c.at = now
+	} else if !c.refreshing && (now.Before(c.at) || now.Sub(c.at) >= hudClientRefreshInterval) {
+		// Never scan a large PATH on a Win32 render tick. Readers can safely
+		// use the previous immutable discovery rows until this pass finishes.
+		c.refreshing = true
+		go func() {
+			next := hooks.AllStatus(s.Exe)
+			c.mu.Lock()
+			c.clients, c.at, c.refreshing = next, now, false
+			c.mu.Unlock()
+		}()
 	}
 	return c.clients
 }
@@ -234,7 +276,14 @@ func (s *Server) hudClients(now time.Time) []model.ClientInfo {
 // carries no panel-only ACP status and filters sessions of agents that are no
 // longer installed, using the cached installation rows above.
 func (s *Server) HudSnapshot() model.Snapshot {
-	snap := s.Store.Snapshot(s.hudClients(time.Now()), model.ACPStatus{})
+	snap := s.Store.HUDSnapshot(s.hudClients(time.Now()))
+	// Preserve unknown legacy records in storage, but don't count them
+	// as activity for roles outside the installed catalog.
+	present := func(id string) bool {
+		return slices.ContainsFunc(snap.Clients, func(c model.ClientInfo) bool { return c.Agent == id && c.Installed })
+	}
+	snap.Sessions = slices.DeleteFunc(snap.Sessions, func(v model.Session) bool { return !present(v.Agent) })
+	snap.Approvals = slices.DeleteFunc(snap.Approvals, func(a model.Approval) bool { return !present(a.Agent) })
 	s.ApplyCachedTitles(snap.Sessions)
 	return snap
 }

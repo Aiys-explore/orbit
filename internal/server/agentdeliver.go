@@ -12,10 +12,7 @@ func (s *Server) codexCLIAvailable() bool {
 	return err == nil
 }
 
-// agentReachability reports whether Orbit can hand a message to sess now.
-// true: can deliver (now or when the current turn ends); false: cannot
-// deliver, with reason; nil: only at the end of the session's next turn,
-// with reason.
+// sessionLive checks process or ACP liveness independently of the delivery route.
 func (s *Server) sessionLive(sess model.Session) (bool, string) {
 	if sess.ACPManaged {
 		if s.ACP != nil && s.ACP.HasSession(sess.Key) {
@@ -47,6 +44,18 @@ func (s *Server) agentReachability(sess model.Session) (any, string) {
 	if live, reason := s.sessionLive(sess); !live {
 		return false, reason
 	}
+	return s.liveAgentReachability(sess)
+}
+
+// Only live sessions may receive mail. A nil result means that a hook
+// can inject the message only at the end of a future turn.
+func (s *Server) liveAgentReachability(sess model.Session) (any, string) {
+	if hooks.IsExtended(sess.Agent) {
+		if s.mailboxActive(sess.Key) && hooks.Status(sess.Agent, s.Exe).Installed {
+			return true, "已配对 MCP 收件箱，对方可调用 read_inbox 取件或设置 wait 等信"
+		}
+		return false, "此会话只同步状态，请先在工作台配对 MCP 收件箱"
+	}
 	if sess.ACPManaged {
 		return true, "ACP 会话会立即收到"
 	}
@@ -60,7 +69,7 @@ func (s *Server) agentReachability(sess model.Session) (any, string) {
 			return true, "Codex 当前回合结束时通过 Stop hook 注入"
 		}
 		if s.codexCLIAvailable() {
-			return true, "通过 codex queue 投递（空闲时启动新回合）"
+			return true, "交给 codex queue 并尝试恢复线程，未唤醒时下次打开会话取件"
 		}
 		return false, "未找到 codex 命令，当前状态无法投递到 Codex 会话"
 	}
@@ -77,6 +86,9 @@ func (s *Server) agentReachability(sess model.Session) (any, string) {
 // same paths as the web panel: ACP prompt, Codex Stop hook / codex queue, or
 // the target agent's Stop hook.
 func (s *Server) deliverSessionMessage(sess model.Session, msg model.Message) (string, string) {
+	if hooks.IsExtended(sess.Agent) {
+		return "queued", "已排队，正在等信的接收方可立即取件，否则需调用 read_inbox。未启动对方。"
+	}
 	if sess.ACPManaged && s.ACP != nil {
 		if err := s.ACP.SendPrompt(sess.Key, msg.ID, msg.Text); err != nil {
 			return "failed", err.Error()
@@ -90,7 +102,7 @@ func (s *Server) deliverSessionMessage(sess model.Session, msg model.Message) (s
 			return "queued", "Codex 当前回合结束时通过 Stop hook 注入"
 		}
 		if !s.codexCLIAvailable() {
-			s.Store.MarkMessage(msg.ID, "failed", "codex-queue", "未找到 codex 命令")
+			s.Store.FailQueuedMessage(msg.ID, "codex-queue", "未找到 codex 命令")
 			return "failed", "未找到 codex 命令"
 		}
 		if !s.Store.BeginDelivery(msg.ID, "codex-queue") {
@@ -107,7 +119,7 @@ func (s *Server) deliverSessionMessage(sess model.Session, msg model.Message) (s
 		if active {
 			return "queued", "未安装 Codex hooks，正在通过 codex queue 投递"
 		}
-		return "queued", "Codex 会话空闲，正在通过 codex queue 启动新回合"
+		return "queued", "正在向空闲 Codex 排队并尝试恢复线程，未唤醒时下次打开会话取件"
 	}
 	installed := hooks.Status(sess.Agent, s.Exe).HooksInstalled
 	active := sess.Status == model.StatusWorking || sess.Status == model.StatusWaitingApproval

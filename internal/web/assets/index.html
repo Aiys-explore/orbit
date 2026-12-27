@@ -119,6 +119,10 @@
             </div>
           </div>
           <div class="pane-body" id="wb-list-body">
+            <details id="local-agents" class="local-agents hidden">
+              <summary id="local-summary">本机 Agent</summary>
+              <div id="local-list"></div>
+            </details>
             <div id="wb-list" class="srow-list"></div>
             <div class="empty-state wb-empty hidden" id="wb-empty">
               <span class="empty-orb" aria-hidden="true"></span>
@@ -131,7 +135,7 @@
           <div id="detail-empty" class="detail-empty hidden">
             <button class="capsule wb-capsule" type="button"></button>
             <strong>还没有会话</strong>
-            <p>接入 Agent 并开始对话后，会话对话会显示在这里。</p>
+            <p>接入支持会话的 Agent 后，可在这里查看对话。</p>
           </div>
           <div id="detail-body" class="detail-body hidden"></div>
         </section>
@@ -148,13 +152,13 @@
           <span class="desc">发起 headless Agent 任务 · 看阶段、结果与输出 · 自动刷新</span>
         </div>
         <div class="task-toolbar">
-          <button class="btn primary" id="task-new-toggle" type="button" aria-expanded="false" aria-controls="task-new-form">+ 新建任务</button>
+          <button class="btn primary" id="task-new-toggle" type="button" aria-expanded="false" aria-controls="task-new-form" disabled>+ 新建任务</button>
           <div class="task-stats" id="task-stats"></div>
         </div>
         <form id="task-new-form" class="card task-new-form hidden" novalidate>
           <div class="task-form-head">
             <strong class="title">新建 headless 任务</strong>
-            <span class="meta-line">让 Codex 或 ZCode 在指定工作目录执行一次任务，阶段和结果会回到下面的列表。</span>
+            <span class="meta-line">选择本机可执行后台任务的 Agent，指定工作目录后提交。</span>
           </div>
           <label class="field task-field-wide">
             <span class="field-label">意图 / 提示词</span>
@@ -163,10 +167,7 @@
           <div class="form-grid task-form-grid">
             <label class="field">
               <span class="field-label">Agent</span>
-              <select id="task-agent">
-                <option value="codex">Codex</option>
-                <option value="zcode">ZCode</option>
-              </select>
+              <select id="task-agent"></select>
             </label>
             <label class="field">
               <span class="field-label">模式</span>
@@ -177,7 +178,7 @@
             </label>
             <label class="field" id="task-model-field">
               <span class="field-label">模型（可选）</span>
-              <input id="task-model" type="text" placeholder="留空沿用 Codex 默认模型" autocomplete="off">
+              <input id="task-model" type="text" placeholder="留空沿用默认模型" autocomplete="off">
             </label>
             <label class="field">
               <span class="field-label">超时（秒）</span>
@@ -188,7 +189,7 @@
               <input id="task-cwd" type="text" placeholder="已存在的工作目录，例如 C:\path\to\project" autocomplete="off">
             </label>
           </div>
-          <div class="notice info task-form-hint">任务在后台运行；提交后列表会自动刷新显示阶段、输出和 sessionId。ZCode 使用当前选中的模型。</div>
+          <div class="notice info task-form-hint">任务在后台运行，列表自动刷新阶段、输出和会话 ID。未提供模型选项时使用当前模型。</div>
           <div class="actions">
             <button class="btn primary" id="task-submit" type="submit">开始任务</button>
             <button class="btn" id="task-cancel" type="button">取消</button>
@@ -202,12 +203,28 @@
       <section id="agents" aria-label="Agent 接入">
         <div class="section-head">
           <h2>Agent 接入</h2>
-          <span class="count" id="count-agents">0 个已接入</span>
-          <span class="desc">只增删本应用的 hooks 配置，不影响其他设置 · 点击卡片展开详情</span>
+          <span class="count" id="count-agents">正在检测…</span>
+          <button class="btn sm" id="detect-agents" type="button">重新检测</button>
+          <span class="desc">点击查看接入方式、配置状态与可用操作</span>
         </div>
         <div id="agents-list" class="client-list"></div>
+        <p id="no-agents" class="meta-line hidden">未检测到已安装的 Agent。安装并首次运行客户端后，请重新检测。</p>
+        <details class="agent-scope">
+          <summary>支持范围与鹊楼对标</summary>
+          <p>Orbit 支持检测以下 10 种 Agent。主列表只列出本机已检测到的项目。检测到安装后，还需配置相应的接入方式。</p>
+          <dl>
+            <dt>会话与操作</dt><dd>Claude Code、Codex、ZCode、MiniMax Code、DeepSeek Harness。能否回复、处理审批或使用 MCP 取决于客户端配置和具体会话。</dd>
+            <dt>状态与收件箱</dt><dd>Gemini CLI、Cursor、OpenCode、GitHub Copilot CLI、Qwen Code 默认仅同步状态。展开对应卡片，手动配置 MCP 并为会话配对后，可在工作台发送文字，由客户端调用 read_inbox 拉取。这五种客户端不支持审批、后台任务或跳转。OpenCode 和 GitHub Copilot CLI 按示例模板手动配置状态接入，其余三种可在本页安装状态 Hooks。</dd>
+            <dt>Hooks 是什么</dt><dd>Agent 在开始工作、结束等事件发生时调用本机程序，通知 Orbit 更新状态。MCP 用于提供工具，需单独核对接入状态。</dd>
+            <dt>鹊楼 magpie-hud</dt><dd>鹊楼是 Magpie 插件，供桌面状态、用量和额度展示对标。Orbit 也可独立运行，按 Agent 显示角色。鹊楼不计入 Agent 列表。</dd>
+          </dl>
+          <button type="button" class="btn" id="hooks-guide-open">看图了解 Harness 和 Hooks</button>
+        </details>
+        <dialog id="hooks-guide" aria-label="接入图解">
+          <form method="dialog"><button class="btn sm" autofocus>关闭图解</button></form>
+        </dialog>
       </section>
-      <section id="acp" aria-label="MiniMax Code ACP 托管会话">
+      <section id="acp" class="hidden" aria-label="MiniMax Code ACP 托管会话">
         <div class="section-head">
           <h2>MiniMax Code · ACP 托管会话</h2>
           <span class="desc">由 Orbit 自己启动并托管会话 · 点击卡片展开设置</span>
@@ -227,7 +244,7 @@
           <div class="client-body hidden" id="acp-body">
             <div class="acp-explain">
               <p><strong>ACP</strong> 是 <strong>Agent Client Protocol</strong>（Agent 客户端协议）：外部客户端可以按这套协议启动并驱动一个代码 Agent，接管它的对话和工具调用审批。</p>
-              <p>Orbit 作为客户端运行 <code>mcode acp</code> 后，新会话就由 Orbit 托管，消息和审批都会直接出现在本面板里。</p>
+              <p>启动后由 Orbit 托管新会话，消息和审批显示在这里。留空时优先使用 <code>mcode acp</code>，也可检测 MiniMax 桌面版的本地 ACP 运行程序。</p>
               <p class="acp-vs">和上面的「安装 hooks」不冲突：<strong>hooks</strong> 是旁观你在 MiniMax Code 应用里已有的会话；<strong>ACP 托管</strong>是让 Orbit 自己新开一个会话。平时在 MiniMax Code 应用里聊天，不需要启动这里。</p>
             </div>
             <div class="meta mono" id="acp-command"></div>
@@ -246,6 +263,71 @@
             <div class="actions">
               <button class="btn primary" id="acp-start" type="button">启动托管会话</button>
               <button class="btn danger" id="acp-stop" type="button" disabled>停止托管进程</button>
+            </div>
+          </div>
+        </article>
+      </section>
+      <section id="hud" aria-label="桌面灵动岛">
+        <div class="section-head">
+          <h2>桌面灵动岛</h2>
+          <span class="desc">调整后自动保存 · 灵动岛与工作台可单独设置主题</span>
+        </div>
+        <article class="card hud-card" id="hud-card">
+          <button class="client-head" id="hud-toggle" type="button" aria-expanded="false" aria-controls="hud-body">
+            <svg width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
+              <rect x="2" y="9" width="34" height="20" rx="10" fill="var(--brand)" stroke="var(--ink)" stroke-width="2"/>
+              <path d="M14 16v5m8-5v5" stroke="var(--on-brand)" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="31" cy="10" r="4" fill="var(--yellow)" stroke="var(--ink)" stroke-width="2"/>
+            </svg>
+            <span class="client-title">
+              <strong class="title">外观与行为</strong>
+              <span class="client-sub" id="hud-summary">形态、透明度、停靠位置与鼠标交互</span>
+            </span>
+            <span class="pill" id="hud-status" role="status">读取中…</span>
+            <span class="client-chevron" aria-hidden="true">›</span>
+          </button>
+          <div class="client-body hidden" id="hud-body">
+            <div class="actions hud-feedback hidden" id="hud-feedback">
+              <span class="meta-line" id="hud-message" role="status"></span>
+              <button class="btn sm" type="button" id="hud-retry">重新读取</button>
+            </div>
+            <div class="hud-controls hidden" id="hud-controls">
+              <div class="hud-modes" role="radiogroup" aria-label="桌面形态">
+                <label><input type="radio" name="mode" value="classic"><strong>经典</strong><small>带状态文字</small></label>
+                <label><input type="radio" name="mode" value="glass"><strong>轻透</strong><small>半透明底板</small></label>
+                <label><input type="radio" name="mode" value="float"><strong>悬浮</strong><small>只留角色</small></label>
+                <label><input type="radio" name="mode" value="mini"><strong>迷你</strong><small>紧凑气泡</small></label>
+                <label><input type="radio" name="mode" value="edge"><strong>贴边隐藏</strong><small>离开 1.2 秒后收起</small></label>
+              </div>
+              <div class="hud-grid">
+                <label class="field"><span class="field-label">首位角色</span>
+                  <select id="hud-firstAgent" name="firstAgent">
+                    <option value="">按列表顺序</option>
+                  </select>
+                </label>
+                <label class="field"><span class="field-label">灵动岛主题</span><select id="hud-theme" name="theme"></select></label>
+                <label class="field"><span class="field-label">显示器</span><select id="hud-monitor" name="monitor"></select></label>
+                <label class="field"><span class="field-label">停靠边缘</span>
+                  <select id="hud-edge" name="edge">
+                    <option value="top">顶部</option><option value="bottom">底部</option>
+                    <option value="left">左侧</option><option value="right">右侧</option>
+                  </select>
+                </label>
+              </div>
+              <div class="hud-grid hud-ranges" id="hud-ranges"></div>
+              <div id="roleSettings" hidden>
+                <div class="hud-role-head"><strong>桌面角色</strong><button id="resetRoles" class="btn sm" type="button">恢复默认</button></div>
+                <div id="roleList"></div>
+                <small id="roleHint" role="status"></small>
+              </div>
+              <div class="hud-behavior">
+                <label><input type="checkbox" id="hud-still" name="still">减少动效</label>
+                <label><input type="checkbox" id="hud-quietIdle" name="quietIdle">空闲时暂停动画</label>
+                <label><input type="checkbox" id="hud-hideFullscreen" name="hideFullscreen">全屏时自动隐藏</label>
+                <label><input type="checkbox" id="hud-through" name="through">点击穿透<small>按住 Alt 临时操作</small></label>
+                <label><input type="checkbox" id="hud-hidden" name="hidden">仅隐藏灵动岛</label>
+                <button class="btn" id="hud-restore" type="button" title="显示灵动岛并关闭点击穿透">恢复显示并可点击</button>
+              </div>
             </div>
           </div>
         </article>

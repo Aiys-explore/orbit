@@ -4,13 +4,20 @@ package hud
 
 import "time"
 
-func (h *hudWindow) onLButtonDown() {
-	if h.dragging {
+// Mouse messages carry signed client coordinates, including points outside
+// the window while captured. Use the event position even between timer ticks.
+func (h *hudWindow) buttonPoint(lp uintptr) point {
+	return point{int32(h.lay.originX) + int32(int16(lp)), int32(h.lay.originY) + int32(int16(lp>>16))}
+}
+
+func (h *hudWindow) onLButtonDown(pt point) {
+	if h.lmbDown || h.transparent || h.invisible {
 		return
 	}
 	now := time.Now()
-	px, py, pt := h.canvasPoint()
+	px, py := h.pointer(pt)
 	if h.lay.capsule.contains(px, py) {
+		h.beforeDrag = h.dock
 		h.lmbDown = true
 		h.lmbDownOnCapsule = true
 		h.downX, h.downY = pt.X, pt.Y
@@ -49,40 +56,70 @@ func (h *hudWindow) onLButtonDown() {
 	}
 }
 
-func (h *hudWindow) onLButtonUp() {
+func (h *hudWindow) updateDrag(pt point) {
+	if !h.lmbDown || !h.lmbDownOnCapsule {
+		return
+	}
+	if !h.dragging {
+		dx, dy := float64(pt.X-h.downX), float64(pt.Y-h.downY)
+		if dx*dx+dy*dy <= 16 {
+			return
+		}
+		h.dragging = true
+		h.hoverKey = ""
+	}
+	prev := h.dock
+	h.dragMonitor(pt)
+	h.dock = h.dock.repositioned(DockFromPoint(float64(pt.X), float64(pt.Y), h.work))
+	if prev != h.dock {
+		h.rebuildLayout()
+	}
+}
+
+func (h *hudWindow) cancelPress() {
+	if h.dragging {
+		h.dock = h.beforeDrag
+		h.refreshWork()
+		h.rebuildLayout()
+	}
+	h.lmbDown, h.lmbDownOnCapsule, h.dragging = false, false, false
+	h.hasPressCapZone, h.hasPressHit = false, false
+	h.pressCapZone, h.pressHit = hitArea{}, hitArea{}
+	h.pressKey = ""
+	h.renderDirty = true
+}
+
+func (h *hudWindow) onLButtonUp(pt point) {
 	if !h.lmbDown {
 		return
 	}
 	now := time.Now()
-	h.lmbDown = false
+	h.updateDrag(pt)
+	px, py := h.pointer(pt)
 	dragging := h.dragging
 	onCapsule := h.lmbDownOnCapsule
 	capZone := h.pressCapZone
 	hasCapZone := h.hasPressCapZone
 	hit := h.pressHit
 	hadHit := h.hasPressHit
-	h.dragging = false
-	h.lmbDownOnCapsule = false
-	h.hasPressCapZone = false
-	h.pressCapZone = hitArea{}
-	h.hasPressHit = false
-	h.pressHit = hitArea{}
-	h.pressKey = ""
+	h.dragging = false // commit the current position before WM_CAPTURECHANGED
+	h.cancelPress()
 	procReleaseCapture.Call()
 
 	switch {
 	case dragging:
-		_ = SaveDock(h.opts.ConfigPath, h.dock)
-		h.setFlash("已停靠在"+edgeName(h.dock.Edge)+"边缘", false, now)
+		if err := SaveDock(h.opts.ConfigPath, h.dock); err != nil {
+			h.setFlash("本次位置未能保存", true, now)
+		} else {
+			h.setFlash("已停靠在"+edgeName(h.dock.Edge)+"边缘", false, now)
+		}
 	case onCapsule:
-		px, py, _ := h.canvasPoint()
 		// A zone only fires when the press and release land in the same
 		// capsule hot zone, so dragging across the Logo/icons never jumps.
 		if cur, ok := h.lay.capsuleHitAt(px, py); hasCapZone && ok && cur.key() == capZone.key() {
 			h.activateCapsuleHit(cur, px, py, now)
 		}
 	case hadHit:
-		px, py, _ := h.canvasPoint()
 		cur, ok := hitArea{}, false
 		if h.quickOn {
 			cur, ok = h.lay.quickHitAt(px, py)
@@ -151,6 +188,12 @@ func (h *hudWindow) jumpToSession(key string, now time.Time) {
 		return
 	}
 	h.startReaction(now)
+	for _, sess := range h.view.sessions {
+		if sess.Key == key && isMonitor(sess.Agent) {
+			h.setFlash(AgentName(sess.Agent)+" · 仅同步状态，请在原应用查看", false, now)
+			return
+		}
+	}
 	if h.opts.OpenSession == nil {
 		h.setFlash("未连接跳转服务", true, now)
 		return
@@ -175,6 +218,16 @@ func (h *hudWindow) jumpToAgent(agent string, now time.Time) {
 		h.talkUntil = make(map[string]time.Time)
 	}
 	h.talkUntil[agent] = now.Add(950 * time.Millisecond)
+	if isMonitor(agent) {
+		state := "尚未收到会话事件"
+		if sess, ok := preferredSession(h.view.sessions, agent); ok {
+			state = StatusLabel(sess.Status) + " · 仅同步状态"
+		}
+		h.setFlash(AgentName(agent)+" · "+state, false, now)
+		h.open = 1
+		h.lastInside = h.flashUntil
+		return
+	}
 	if key, ok := bestSessionKey(h.view.sessions, agent); ok && h.opts.OpenSession != nil {
 		if err := h.opts.OpenSession(key); err != nil {
 			h.setFlash("无法跳转："+err.Error(), true, now)
@@ -278,6 +331,11 @@ func edgeName(edge string) string {
 
 func (h *hudWindow) activateHit(hit hitArea, now time.Time) {
 	switch hit.kind {
+	case "glance":
+		if h.glance.Detail != "" && (h.flash == "" || !now.Before(h.flashUntil)) {
+			h.showQuota = !h.showQuota
+			h.renderDirty = true
+		}
 	case "allow", "deny":
 		if h.demoMode {
 			if hit.kind == "allow" {

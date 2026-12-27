@@ -291,7 +291,7 @@ func TestApplySnapshotDetectsAgentMessagesAndFlights(t *testing.T) {
 	at := now.Add(100 * time.Millisecond)
 	next := base
 	next.AgentMessages = []model.AgentMessage{
-		{ID: "am1", FromAgent: "codex", ToAgent: "zcode"},
+		{ID: "am1", State: "delivered", FromAgent: "codex", ToAgent: "zcode"},
 		{ID: "am0", FromAgent: "codex", ToAgent: "zcode"},
 	}
 	h.applySnapshot(at, next)
@@ -317,8 +317,8 @@ func TestApplySnapshotDetectsAgentMessagesAndFlights(t *testing.T) {
 	at2 := now.Add(2 * time.Second)
 	next2 := base
 	next2.AgentMessages = []model.AgentMessage{
-		{ID: "am1", FromAgent: "codex", ToAgent: "zcode", Replies: []model.AgentReply{
-			{ID: "ar1", FromAgent: "zcode"},
+		{ID: "am1", State: "delivered", FromAgent: "codex", ToAgent: "zcode", Replies: []model.AgentReply{
+			{ID: "ar1", FromAgent: "zcode", AutoDelivered: true},
 		}},
 		{ID: "am0", FromAgent: "codex", ToAgent: "zcode"},
 	}

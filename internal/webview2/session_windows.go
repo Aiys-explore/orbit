@@ -22,6 +22,7 @@ type session struct {
 	mu       sync.Mutex
 	hwnd     uintptr
 	closed   bool
+	pumping  bool // STA only
 	ready    chan struct{}
 	readyErr error
 	done     chan struct{}
@@ -32,8 +33,6 @@ type session struct {
 	env      unsafe.Pointer
 	ctl      unsafe.Pointer
 	core     unsafe.Pointer
-	envH     *comHandler
-	ctlH     *comHandler
 	envSaved bool
 	envOld   string
 	envHad   bool
@@ -70,10 +69,14 @@ func (s *session) waitReady() error {
 	}
 }
 
-func (s *session) setHWND(h uintptr) {
+func (s *session) setHWND(h uintptr) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
 	s.hwnd = h
-	s.mu.Unlock()
+	return true
 }
 
 func (s *session) getHWND() uintptr {
@@ -91,27 +94,34 @@ func (s *session) isClosed() bool {
 }
 
 func (s *session) postFocus() bool {
-	if h := s.getHWND(); h != 0 && !s.isClosed() {
-		procPostMessage.Call(h, wmAppFocus, 0, 0)
-		return true
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hwnd != 0 && !s.closed {
+		ok, _, _ := procPostMessage.Call(s.hwnd, wmAppFocus, 0, 0)
+		return ok != 0
 	}
 	return false
 }
 
 func (s *session) postClose() {
-	if h := s.getHWND(); h != 0 {
-		procPostMessage.Call(h, wmClose, 0, 0)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		if s.hwnd != 0 {
+			procPostMessage.Call(s.hwnd, wmClose, 0, 0)
+		}
 	}
 }
 
+type creationError struct{ error }
+
 func (s *session) fail(err error) {
-	s.markReady(err)
+	s.markReady(creationError{err})
 	s.postClose()
 }
 
 func (s *session) run() {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	defer close(s.done)
 	defer s.markReady(errors.New("面板窗口已关闭"))
 
@@ -131,7 +141,10 @@ func (s *session) run() {
 		s.fail(err)
 		return
 	}
-	s.setHWND(hwnd)
+	if !s.setHWND(hwnd) {
+		procDestroyWindow.Call(hwnd)
+		return
+	}
 	if err := s.startWebView(); err != nil {
 		s.fail(err)
 		procDestroyWindow.Call(hwnd)
@@ -139,6 +152,7 @@ func (s *session) run() {
 		return
 	}
 	var m msg
+	s.pumping = true
 	for {
 		r, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(r) <= 0 {
@@ -167,15 +181,15 @@ func (s *session) startWebView() error {
 			return err
 		}
 	}
-	s.envH = newHandler(handlerEnv, s)
 	udfPtr, keep, err := strArg(udf)
 	if err != nil {
 		s.restoreEnv()
 		return err
 	}
-	hr, _, _ := proc.Call(0, udfPtr, 0, uintptr(unsafe.Pointer(s.envH)))
+	handler := newHandler(handlerEnv, s)
+	hr, _, _ := proc.Call(0, udfPtr, 0, uintptr(unsafe.Pointer(handler)))
 	runtime.KeepAlive(keep)
-	runtime.KeepAlive(s.envH)
+	cbRelease(uintptr(unsafe.Pointer(handler))) // release creator's reference
 	if hresultFailed(hr) {
 		s.restoreEnv()
 		return fmt.Errorf("WebView2 环境创建失败（HRESULT 0x%08X），请确认已安装 WebView2 Runtime", uint32(hr))
@@ -194,10 +208,10 @@ func (s *session) handleEnvironment(hr int32, env unsafe.Pointer) {
 	}
 	comAddRef(env)
 	s.env = env
-	s.ctlH = newHandler(handlerCtl, s)
+	handler := newHandler(handlerCtl, s)
 	hwnd := s.getHWND()
-	res := comCall(env, 3, hwnd, uintptr(unsafe.Pointer(s.ctlH)))
-	runtime.KeepAlive(s.ctlH)
+	res := comCall(env, 3, hwnd, uintptr(unsafe.Pointer(handler)))
+	cbRelease(uintptr(unsafe.Pointer(handler)))
 	if hresultFailed(res) {
 		s.fail(fmt.Errorf("WebView2 控制器请求失败（HRESULT 0x%08X）", uint32(res)))
 	}

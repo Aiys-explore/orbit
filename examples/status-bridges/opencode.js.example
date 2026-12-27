@@ -1,0 +1,48 @@
+// OpenCode v2 server plugin. Review before installing. Use an absolute, trusted local path.
+import { Plugin } from "@opencode/plugin"
+import { spawn } from "node:child_process"
+
+const executable = "C:/REPLACE_WITH_YOUR_ORBIT_FOLDER/orbit.exe"
+
+function forward(session_id, hook_event_name, signal) {
+  return new Promise(resolve => {
+    const child = spawn(executable, ["hook", "--agent", "opencode"], {
+      shell: false, windowsHide: true, stdio: ["pipe", "ignore", "ignore"], timeout: 3000, signal
+    })
+    child.once("error", () => resolve(false))
+    child.once("close", code => resolve(code === 0))
+    child.stdin.on("error", () => resolve(false))
+    child.stdin.end(JSON.stringify({ session_id, hook_event_name }))
+  }).catch(() => false)
+}
+
+export default Plugin.define({
+  id: "orbit-status",
+  setup(ctx) {
+    const controller = new AbortController()
+    const { signal } = controller
+    const active = new Set()
+    async function listen() {
+      const stream = ctx.event.subscribe({ types: ["session.status"], signal })
+      for await (const event of stream) {
+        if (signal.aborted) return
+        if (event.type !== "session.status") continue
+        const id = event.data?.sessionID
+        const state = event.data?.status?.type
+        if (typeof id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)) continue
+        if (state === "busy" && !active.has(id)) {
+          if (await forward(id, "UserPromptSubmit", signal)) {
+            if (active.size >= 256) active.delete(active.values().next().value)
+            active.add(id)
+          }
+        } else if (state === "idle" && active.delete(id)) {
+          await forward(id, "Stop", signal)
+        }
+      }
+    }
+    void listen().catch(() => {
+      if (!signal.aborted) console.warn("Orbit status subscription stopped")
+    })
+    return () => controller.abort()
+  }
+})

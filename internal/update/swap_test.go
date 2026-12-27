@@ -95,11 +95,21 @@ func TestCleanupOldRemovesSidecar(t *testing.T) {
 	if err := os.WriteFile(OldPath(exe), []byte("stale"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	for _, suffix := range []string{".new", ".new.part"} {
+		if err := os.WriteFile(exe+suffix, []byte("in progress"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := CleanupOld(exe); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(OldPath(exe)); !os.IsNotExist(err) {
 		t.Fatalf("stale .old still present: %v", err)
+	}
+	for _, suffix := range []string{".new", ".new.part"} {
+		if got, err := os.ReadFile(exe + suffix); err != nil || string(got) != "in progress" {
+			t.Fatalf("in-progress %s changed: %v", suffix, err)
+		}
 	}
 }
 

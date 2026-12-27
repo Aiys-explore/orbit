@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"orbit/internal/config"
+	"orbit/internal/instance"
 	"orbit/internal/model"
 	"orbit/internal/update"
 	"orbit/internal/version"
@@ -45,7 +46,6 @@ func updateCommand(args []string) int {
 		fmt.Fprintln(os.Stderr, "无法获取程序路径:", err)
 		return 1
 	}
-	_ = update.CleanupOld(exe)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -81,6 +81,16 @@ func printUpdateCheck(ctx context.Context, prerelease bool) int {
 }
 
 func applyUpdate(ctx context.Context, exe string, prerelease, force, restart bool) int {
+	if os.Getenv("ORBIT_LAUNCHER") == "magpie" {
+		fmt.Fprintln(os.Stderr, "请在 Magpie 中更新插件")
+		return 1
+	}
+	lock, err := instance.AcquireUpdate(exe)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法获取更新锁:", err)
+		return 1
+	}
+	defer lock.Release()
 	info := probeExistingDaemon()
 	act := currentActivity(info)
 	if err := update.CheckSafe(act, force); err != nil {
@@ -105,6 +115,18 @@ func applyUpdate(ctx context.Context, exe string, prerelease, force, restart boo
 		update.CleanupPrepared(prepared)
 		fmt.Printf("已是最新版本: %s\n", version.String())
 		return 0
+	}
+	// Work may have arrived during the download.
+	now := probeExistingDaemon()
+	if (now == nil) != (info == nil) || (now != nil && (now.PID != info.PID || now.Token != info.Token)) {
+		update.CleanupPrepared(prepared)
+		fmt.Fprintln(os.Stderr, "下载期间 Orbit 实例发生变化，请重试")
+		return 1
+	}
+	if err := update.CheckSafe(currentActivity(info), force); err != nil {
+		update.CleanupPrepared(prepared)
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	fmt.Printf("已下载并校验 %s，正在原地替换 %s\n", prepared.Check.Latest, exe)
 
@@ -194,7 +216,7 @@ func daemonUpdateCheck(info *model.DaemonInfo, prerelease bool) (checkView, erro
 		return view, err
 	}
 	req.Header.Set("X-Orbit-Token", info.Token)
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := daemonClient(20 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return view, err
@@ -225,7 +247,7 @@ func daemonActivity(info *model.DaemonInfo) (update.Activity, bool) {
 		return act, false
 	}
 	stateReq.Header.Set("X-Orbit-Token", info.Token)
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := daemonClient(5 * time.Second)
 	stateResp, err := client.Do(stateReq)
 	if err != nil {
 		return act, false
@@ -289,7 +311,7 @@ func requestDaemonShutdown(info *model.DaemonInfo) error {
 		return err
 	}
 	req.Header.Set("X-Orbit-Token", info.Token)
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := daemonClient(2 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

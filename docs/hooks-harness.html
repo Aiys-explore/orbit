@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>Orbit 图解 · Agent、Harness 和 Hooks</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f7fd;color:#142f49;font:16px/1.65 system-ui,sans-serif}
+main{max-width:1160px;padding:30px 30px 38px;margin:auto}
+header,nav,.between,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{font-weight:800;color:#164a7e;letter-spacing:1px}
+mark{color:#225589;background:#deebf9;border-radius:8px;padding:3px 9px;font-size:13px;font-weight:600}
+header span:last-child{font-size:13px;color:#46627d;margin-left:auto;font-weight:400}
+h1{font-size:clamp(26px,4vw,44px);letter-spacing:-1px;line-height:1.25;margin:22px 0 12px}
+h2,h3,p{margin:0}
+.intro{color:#3f5d78;max-width:990px;font-size:17px}
+strong,b{color:#104d88}
+.board{background:white;border:2px solid #153b60;border-radius:26px;margin:26px 0 23px;padding:23px 26px 21px;box-shadow:0 5px #bfd6ed}
+.between{justify-content:space-between}
+button{font:inherit;font-size:15px;padding:7px 16px;border:1px solid #b4cde4;background:#f5faff;border-radius:24px;cursor:pointer;color:#17395a}
+button[aria-pressed=true]{background:#ffda6a;box-shadow:0 2px #153b60;border:1px solid #153b60;font-weight:700}
+button:focus-visible,a:focus-visible{outline:3px solid #1681ce;outline-offset:4px}
+nav{gap:8px}
+#example{font-size:14px;color:#416586}
+.flow{display:grid;grid-template-columns:1fr 58px 1.15fr 58px 1.15fr 58px 1fr;margin:27px 0 22px;align-items:start}
+article{text-align:center;line-height:1.5}
+article svg{width:128px;height:100px;display:block;margin:0 auto 5px}
+article p{font-size:14px;margin:5px auto 0;color:#42607b;max-width:225px}
+h3{font-size:18px}
+.arrow{margin-top:36px;font-size:13px;font-weight:600;display:grid;place-items:center;color:#1164a5}
+.arrow:after{content:"";display:block;margin-top:5px;background:currentColor;width:50px;height:15px;clip-path:polygon(0 39%,76% 39%,76% 0,100% 50%,76% 100%,76% 61%,0 61%)}
+.off .optional{opacity:.6;filter:grayscale(1)}
+.off .optional.arrow:after{clip-path:none;height:0;border-top:3px dashed #496683;background:none;margin-top:10px}
+.result{display:flex;gap:18px;padding:15px 18px;background:#eaf5ff;border-radius:15px;align-items:center}
+.result b{white-space:nowrap;display:block}
+#detail{font-size:15px}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:32px}
+.notes h2{font-size:19px;margin:4px 0 9px}
+.notes p{font-size:15px;margin-bottom:8px;color:#38536d}
+footer{border-top:1px solid #c6d9ea;margin-top:17px;padding-top:15px;color:#4f6983;font-size:13px;gap:14px}
+a{color:#175f9d;text-underline-offset:3px}
+@media(max-width:890px){.flow{grid-template-columns:1fr 45px 1fr 45px 1fr 45px 1fr}.arrow:after{width:36px}h3{font-size:16px}.board{padding:18px 15px}main{padding:22px 16px}}
+@media(max-width:730px){.notes,.flow{display:block}.notes h2{margin-top:17px}.flow{margin:19px 0}.arrow{margin:0 0 0 23px;display:flex;gap:9px;font-size:12px}.arrow:after{width:23px;margin:0;order:-1;transform:rotate(90deg)}article{text-align:left;display:grid;grid-template-columns:77px auto;column-gap:8px;align-items:center}article svg{width:74px;height:70px;grid-row:1/3;margin:0}article h3{align-self:end}article p{align-self:start;margin:1px 0 0;max-width:none}header span:last-child{display:none}.result{display:block;padding:12px}.board{border-radius:18px}button{font-size:14px;padding:6px 9px}nav{gap:5px}.intro{font-size:16px}#example{font-size:13px}}
+@media print{body{background:white}main{padding:0}.board{box-shadow:none}button[aria-pressed=false]{display:none}}
+</style>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+<defs>
+<g id="bubble" stroke="#112f4e" stroke-width="3" stroke-linejoin="round">
+<path d="M10 27 Q10 10 30 10 H74 Q93 10 93 31 V52 Q93 71 73 71 H45 L24 87 Q19 90 19 84 V68 Q10 63 10 51Z" fill="#25a8f6"/>
+<circle cx="90" cy="14" r="10" fill="#ffce39"/>
+<path d="M39 34v11m23-11v11" stroke-linecap="round" stroke-width="7"/>
+</g></defs></svg>
+<main>
+<header><svg width="44" height="40" viewBox="0 0 106 96" aria-hidden="true"><use href="#bubble"/></svg> ORBIT <mark>接入图解</mark><span>离线演示 · 不读取你的电脑</span></header>
+<h1>你按下发送后，Orbit 怎么知道？</h1>
+<p class="intro"><b>Agent</b> 是替你干活的 AI 助手。<b>Harness</b> 是让助手运行的程序，负责调用模型、使用工具、管理权限。<br>
+程序在某个时刻按约定调用一段代码，这个触发机制就叫 <b>Hook（钩子）</b>。它可以把“开始工作了”这样的消息交给 Orbit。</p>
+<section class="board">
+<div class="between">
+<nav aria-label="切换场景"><button type="button" aria-pressed="false">只安装</button><button type="button" aria-pressed="true">开始工作</button><button type="button" aria-pressed="false">等待审批</button><button type="button" aria-pressed="false">跨助手通信</button></nav>
+<span id="example">示例 · Gemini CLI 的 BeforeAgent 事件</span>
+</div>
+<div class="flow" id="flow">
+<article><svg viewBox="0 0 136 105" aria-hidden="true" fill="none" stroke="#173956" stroke-width="3" stroke-linejoin="round">
+<path d="M16 21q0-11 12-11h70q12 0 12 12v39q0 10-12 10H52L31 86V71h-4q-11 0-11-11Z" fill="#dcefff"/>
+<path d="M32 30H92M32 46H65" stroke-linecap="round" stroke-width="5"/>
+<circle cx="98" cy="68" r="23" fill="#ffda6a"/><path d="M85 66l26-10-10 24-5-10Z" fill="white"/><path d="M96 70l15-14"/>
+</svg><h3 id="taskTitle">你发出任务</h3><p id="taskText">“帮我跑一下测试。”</p></article>
+<span class="arrow">发送</span>
+<article><svg viewBox="0 0 136 105" aria-hidden="true" fill="none" stroke="#173956" stroke-width="3" stroke-linejoin="round">
+<rect x="13" y="11" width="110" height="79" rx="12" fill="#ddf3ff"/><path d="M13 32H123"/><path d="M26 22h1m9 0h1m9 0h1" stroke-width="5" stroke-linecap="round"/>
+<rect x="45" y="46" width="48" height="35" rx="13" fill="#41c6ab"/><path d="M60 58v7m17-7v7M69 39v7M37 61h8m48 0h8" stroke-linecap="round" stroke-width="5"/>
+</svg><h3>Harness 运行助手</h3><p id="runtime">Gemini CLI 准备调用模型。</p></article>
+<span class="arrow optional" id="trigger">触发</span>
+<article class="optional"><svg viewBox="0 0 136 105" aria-hidden="true" fill="none" stroke="#173956" stroke-width="3" stroke-linejoin="round">
+<rect x="18" y="22" width="92" height="64" rx="10" fill="#ffda6a"/><path d="M20 28l42 34 46-34M20 80l31-27m55 27L77 53"/>
+<circle cx="102" cy="28" r="21" fill="white"/><path d="M103 12v22q0 8-7 8t-6-10l5 3m3-19h10" stroke-width="4" stroke-linecap="round"/>
+</svg><h3 id="hook">Hook 发出通知</h3><p id="payload">只转交事件名和会话编号。</p></article>
+<span class="arrow optional" id="send">本机</span>
+<article><svg viewBox="0 0 136 105" aria-hidden="true"><use href="#bubble" transform="translate(14 4)"/></svg>
+<h3 id="outcome">角色进入工作状态</h3><p id="caption">收到结束事件后放松。</p></article>
+</div>
+<div class="result" role="status"><b id="label">进度从哪里来</b><span id="detail">Gemini CLI 触发 BeforeAgent，调用 orbit.exe hook。它把状态送到本机的 Orbit，桌面角色随之动起来。AfterAgent 表示这一轮结束。</span></div>
+</section>
+<div class="notes">
+<section><h2>安装、接入和授权是三件事</h2><p><strong>安装</strong>让角色出现。Orbit 根据已知命令或配置判断，残留文件也可能造成误判。<strong>接入</strong>后才有实时事件。<strong>审批</strong>还需要程序支持等待你的决定。</p>
+<p>五种新接入默认只同步状态，另行配对 MCP 收件箱才可收发文字。已有接入按功能可能在本机处理提示词、工具参数和路径。开启前请检查权限。</p></section>
+<section><h2>还有 MCP、ACP 和鹊楼呢？</h2><p><strong>MCP</strong> 让助手按需调用工具，例如查询其他会话。<strong>ACP</strong> 让客户端与运行中的助手双向通信，例如发任务、收进度、答复权限请求。</p>
+<p><strong>鹊楼（magpie-hud）</strong> 是 Magpie 里的另一款状态面板。Orbit 参考它按安装情况展示的做法，也能独立运行。两者都属于观察端。</p></section>
+</div>
+<section><h2>怎样为一个会话配对？</h2>
+<p>① 先让状态事件出现在工作台。到「接入与设置」展开对应客户端，查看 MCP 配置示例。保留原配置，只合并 Orbit 的条目，确认路径和程序来源后重新加载客户端。</p>
+<p>② 在目标对话调用 <code>request_pairing</code>。请助手只展示 8 位码，不要输出 inbox。两分钟内在工作台选择同一客户端、同一会话，输入配对码。不要使用其他会话发来的码。</p>
+<p>③ 让助手用 <code>list_sessions</code> 查看地址。用 <code>send_message</code> 发信，接收方用 <code>read_inbox</code> 取件，回信时指定 <code>reply_to</code>。配对只开放收发和会话索引，不授予审批或启动任务的权限。</p>
+<p>④ 空闲时，客户端可调用 <code>read_inbox</code> 并指定 <code>wait: 20</code>。有信就返回，最多等 20 秒。金色信封表示有信待取，取件后才播放交接动画。关闭的客户端不会因此启动。</p>
+<p>配对最多 8 小时。收到会话结束事件、MCP 正常关闭或 Orbit 重启后需重新配对。异常断线时，可在工作台手动解除。消息保存在本机，解除配对不会删除消息。Magpie 只接收配对数量。</p></section>
+<footer>查阅原文（需联网）<a href="https://geminicli.com/docs/hooks/reference/">Gemini CLI 事件</a><a href="https://code.claude.com/docs/en/hooks">Claude Code 审批</a><a href="https://github.com/hongmaple0820/magpie-plugin-pack/tree/main/plugins/magpie-hud">鹊楼说明</a></footer>
+</main>
+<script>
+const keys=['example','runtime','trigger','hook','payload','send','outcome','caption','label','detail']
+const scenes=[
+ ['示例 · 已检测到 Gemini CLI，尚未接入','Gemini CLI 可以正常执行任务。','未配置','没有通知','程序没有调用 Orbit 的回调。','未送达','角色待命','已识别安装，当前进度未知。','能看到谁在，无法判断谁在忙','Orbit 能从命令或配置发现这个助手。没有接入事件时，角色待命也可能代表任务正在别处运行。'],
+ keys.map(id=>document.getElementById(id).textContent),
+ ['示例 · Claude Code 的 PermissionRequest 事件','助手想执行一条需要授权的命令。','询问','Hook 请求审批','已配置的回调将本次请求交给 Orbit。','等待','角色提醒你审批','你可允许或拒绝这次操作。','你的决定会传回原程序','Claude Code 等待回调返回决定，再据此处理这次请求。只有支持这种回调且已接入的程序才能这样做。本版 Gemini CLI 不接管审批。'],
+ ['示例 · 通知 Codex 检查结果','已配对的 Gemini CLI 调用 send_message，指定目标会话。','排队','Orbit 保存消息','排队成功说明已进入本机队列。','取件','双方角色互动','投递确认后，气泡从发送方飞向接收方。','怎样知道对方收到消息','Codex 工作时可在 Stop 事件取件。它用 reply_to 回信，Gemini CLI 再调用 read_inbox 或 get_replies 读取。配对收件箱不会主动唤醒空闲客户端。']
+]
+const buttons=[...document.querySelectorAll('button')]
+buttons.forEach((b,i)=>b.onclick=()=>{
+ buttons.forEach((item,n)=>item.setAttribute('aria-pressed',String(i===n)))
+ document.getElementById('flow').classList.toggle('off',i===0)
+ document.getElementById('taskTitle').textContent=i===3?'你委托助手':'你发出任务'
+ document.getElementById('taskText').textContent=i===3?'“请 Codex 复核测试结果。”':'“帮我跑一下测试。”'
+ keys.forEach((id,n)=>document.getElementById(id).textContent=scenes[i][n])
+})
+</script>
+</html>

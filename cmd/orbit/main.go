@@ -34,13 +34,9 @@ import (
 	"orbit/internal/uninstall"
 	"orbit/internal/update"
 	"orbit/internal/version"
-	"orbit/internal/webview2"
 )
 
 func main() {
-	if exe, err := executablePath(); err == nil {
-		_ = update.CleanupOld(exe)
-	}
 	os.Exit(run(os.Args[1:]))
 }
 
@@ -49,6 +45,8 @@ func run(args []string) int {
 		return serve(nil)
 	}
 	switch args[0] {
+	case "__panel":
+		return runPanelChild()
 	case "serve":
 		return serve(args[1:])
 	case "hook":
@@ -83,7 +81,7 @@ func usage() {
 
 用法:
   orbit [serve] [--no-hud] [--no-tray] [--no-browser] [--port N]
-  orbit hook --agent <claude|codex|zcode|minimax-code|deepseek>
+  orbit hook --agent <claude|codex|zcode|minimax-code|deepseek|gemini|cursor|opencode|copilot|qwen>
   orbit mcp [--client=<agent>]
   orbit install [--agent <agent>]
   orbit uninstall [--agent <agent>] [--full] [--keep-data]
@@ -252,7 +250,7 @@ func uninstallCommand(args []string) int {
 		fmt.Printf("卸载未完成（%d 项失败），请查看上面的提示。\n", res.Failed)
 		return 1
 	}
-	fmt.Println("卸载完成；请重启 Claude Code / Codex / ZCode / MiniMax Code / DeepSeek Harness 使卸载生效。")
+	fmt.Println("卸载完成；请重启已接入的客户端使卸载生效。手动桥接示例需自行撤回。")
 	return 0
 }
 
@@ -282,6 +280,10 @@ func autostartCommand(args []string) int {
 			return 1
 		}
 		if err := autostart.Enable(exe); err != nil {
+			if errors.Is(err, autostart.ErrShortcut) {
+				fmt.Println(err)
+				return 0
+			}
 			fmt.Fprintln(os.Stderr, "启用开机自动启动失败:", err)
 			return 1
 		}
@@ -316,12 +318,20 @@ func statusCommand() int {
 	return 0
 }
 
+func daemonClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func probeExistingDaemon() *model.DaemonInfo {
 	info, err := config.ReadDaemonInfo()
-	if err != nil || info.URL == "" {
+	if err != nil || info.Port < 1 || info.Port > 65535 || info.PID < 1 ||
+		info.URL != fmt.Sprintf("http://127.0.0.1:%d", info.Port) {
 		return nil
 	}
-	client := &http.Client{Timeout: 700 * time.Millisecond}
+	client := daemonClient(700 * time.Millisecond)
 	resp, err := client.Get(info.URL + "/api/health")
 	if err != nil {
 		return nil
@@ -331,9 +341,10 @@ func probeExistingDaemon() *model.DaemonInfo {
 		return nil
 	}
 	var health struct {
-		OK bool `json:"ok"`
+		OK  bool `json:"ok"`
+		PID int  `json:"pid"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&health) != nil || !health.OK {
+	if json.NewDecoder(resp.Body).Decode(&health) != nil || !health.OK || health.PID != info.PID {
 		return nil
 	}
 	return &info
@@ -362,6 +373,18 @@ func serve(args []string) int {
 		fmt.Fprintln(os.Stderr, "无法创建数据目录:", err)
 		return 1
 	}
+	unlock, err := lockStartup()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法取得启动锁:", err)
+		return 1
+	}
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	// Serialize with RC9 launchers until daemon.json has been published.
+	// The named mutex also covers installed releases using the upstream lock.
 	lock, lockErr := instance.AcquireDaemon()
 	if errors.Is(lockErr, instance.ErrAlreadyRunning) {
 		if existing := waitForExistingDaemon(5 * time.Second); existing != nil {
@@ -378,6 +401,17 @@ func serve(args []string) int {
 	if existing := probeExistingDaemon(); existing != nil {
 		return reuseExistingDaemon(existing, *noBrowser)
 	}
+	// An older preview holds only daemon.lock. A failed health probe
+	// must not allow a second writer while that process is still alive.
+	release, err := lockDaemon()
+	if err != nil {
+		if existing := probeExistingDaemon(); existing != nil {
+			return reuseExistingDaemon(existing, *noBrowser)
+		}
+		fmt.Fprintln(os.Stderr, "无法取得实例锁，请检查已有 Orbit 是否仍在运行:", err)
+		return 1
+	}
+	defer release()
 	exe, err := executablePath()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "无法获取程序路径:", err)
@@ -402,8 +436,12 @@ func serve(args []string) int {
 	acpMgr.SetVersion(version.String())
 	handler := server.New(st, token, exe, version.String(), acpMgr)
 	handler.RestartArgs = append([]string{"serve"}, args...)
-	panelHost = webview2.New(config.DataDir(), panelEdgeFlags)
+	panelHost = &panelSupervisor{exe: exe}
 	handler.OpenPanel = func() { go openPanel(panelURL) }
+	hudControl := hud.NewController()
+	if !*noHUD {
+		handler.Desktop = server.DesktopHandler(hudControl)
+	}
 	httpSrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
 	info := model.DaemonInfo{
@@ -416,17 +454,26 @@ func serve(args []string) int {
 	if err := config.WriteDaemonInfo(info); err != nil {
 		fmt.Fprintln(os.Stderr, "写入 daemon.json 失败:", err)
 		_ = listener.Close()
-		return 1
+		// The plugin has no stderr stream. Identify descriptor publication
+		// failures without exposing the local path or descriptor contents.
+		return 73
 	}
-
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- httpSrv.Serve(listener) }()
 
 	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
 	handler.Shutdown = cancel
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.Serve(listener) }()
+	// Hooks, MCP and panel workers must never clear an in-progress update.
+	// Only a successfully published daemon may clean an old sidecar.
+	if cleanup, err := instance.AcquireUpdate(exe); err == nil {
+		_ = update.CleanupOld(exe)
+		cleanup.Release()
+	}
+	unlock()
+	unlock = nil
 
 	go func() {
 		ticker := time.NewTicker(time.Hour)
@@ -464,6 +511,8 @@ func serve(args []string) int {
 			}
 		}()
 		hudOpts := hud.Options{
+			Usage:   handler.Glance.Read,
+			Control: hudControl,
 			Snapshot: func() model.Snapshot {
 				return handler.HudSnapshot()
 			},
@@ -515,10 +564,15 @@ func serve(args []string) int {
 		trayStarted = true
 		go func() {
 			defer close(trayDone)
+			var restore func()
+			if !*noHUD {
+				restore = hudControl.Restore
+			}
 			runErr := tray.Run(tray.Options{
-				Tooltip: "Orbit · 点击打开面板",
-				OnOpen:  func() { go openPanel(panelURL) },
-				OnExit:  cancel,
+				Tooltip:   "Orbit · 点击打开面板",
+				OnOpen:    func() { go openPanel(panelURL) },
+				OnExit:    cancel,
+				OnRestore: restore,
 			})
 			if runErr != nil {
 				fmt.Fprintln(os.Stderr, "托盘不可用，继续在后台运行:", runErr)
@@ -598,7 +652,7 @@ func waitForExistingDaemon(timeout time.Duration) *model.DaemonInfo {
 	}
 }
 
-var panelHost *webview2.Host
+var panelHost *panelSupervisor
 
 // requestPanelOpen asks the already-running daemon to show or focus its
 // WebView2 panel window.
@@ -611,7 +665,7 @@ func requestPanelOpen(info *model.DaemonInfo) error {
 		return err
 	}
 	req.Header.Set("X-Orbit-Token", info.Token)
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := daemonClient(2 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -623,13 +677,13 @@ func requestPanelOpen(info *model.DaemonInfo) error {
 	return nil
 }
 
-// openPanel shows the web panel in the in-process WebView2 window; if the
+// openPanel shows the web panel in the isolated WebView2 window; if the
 // runtime or platform is unavailable it falls back to the Edge app window and
 // then to the default browser.
 func openPanel(rawURL string) {
 	engine := strings.ToLower(strings.TrimSpace(os.Getenv("ORBIT_PANEL_ENGINE")))
 	if (engine == "" || engine == "webview2") && panelHost != nil {
-		if err := panelHost.Open(rawURL); err == nil {
+		if err := panelHost.Open(); err == nil {
 			return
 		}
 	}
@@ -643,13 +697,24 @@ func openPanel(rawURL string) {
 	}
 }
 
+func startDetached(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		return cmd.Process.Release()
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
 func startBrowser(rawURL string) error {
 	switch runtime.GOOS {
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL).Start()
+		return startDetached(exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL))
 	case "darwin":
-		return exec.Command("open", rawURL).Start()
+		return startDetached(exec.Command("open", rawURL))
 	default:
-		return exec.Command("xdg-open", rawURL).Start()
+		return startDetached(exec.Command("xdg-open", rawURL))
 	}
 }

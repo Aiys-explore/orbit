@@ -10,7 +10,7 @@ import (
 	"unicode/utf16"
 )
 
-func isolateAgentConfigs(t *testing.T) string {
+func isolateAgentConfigs(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
@@ -18,6 +18,7 @@ func isolateAgentConfigs(t *testing.T) string {
 	t.Setenv("ZCODE_CONFIG_DIR", filepath.Join(dir, "zcode"))
 	t.Setenv("MINIMAX_DATA_DIR", filepath.Join(dir, "minimax"))
 	t.Setenv("DSH_HOME", filepath.Join(dir, "dsh"))
+	isolateExtended(t, dir)
 	return dir
 }
 
@@ -519,10 +520,11 @@ func TestOutputFormats(t *testing.T) {
 func TestAllStatusOrder(t *testing.T) {
 	isolateAgentConfigs(t)
 	all := AllStatus("C:\\Tools\\orbit.exe")
-	if len(all) != len(SupportedAgents) {
+	expected := []string{"claude", "codex", "zcode", "minimax-code", "deepseek", "gemini", "cursor", "opencode", "copilot", "qwen"}
+	if len(all) != len(expected) || len(SupportedAgents) != 5 || len(ExtendedAgents) != 5 {
 		t.Fatalf("len = %d", len(all))
 	}
-	for i, agent := range SupportedAgents {
+	for i, agent := range expected {
 		if all[i].Agent != agent {
 			t.Fatalf("all[%d] = %s, want %s", i, all[i].Agent, agent)
 		}

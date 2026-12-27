@@ -2,6 +2,7 @@ package acp
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,12 +34,13 @@ type promptItem struct {
 }
 
 type acpSession struct {
-	id    string
-	key   string
-	queue chan promptItem
-	proc  *process
-	mu    sync.Mutex
-	text  string
+	mcpAlias string
+	id       string
+	key      string
+	queue    chan promptItem
+	proc     *process
+	mu       sync.Mutex
+	text     string
 }
 
 type process struct {
@@ -202,9 +204,8 @@ func (m *Manager) ensureProcessLocked(cwd string, configured []string) (*process
 }
 
 // mcpServerConfig returns the Orbit MCP server entry passed to ACP
-// session/new or session/resume. When sessionID is known (resume), it is
-// injected as ORBIT_MCP_SESSION_ID so MCP calls are attributed even before a
-// fresh hook process chain has been recorded (for example after Orbit restarts).
+// session/new or session/resume. Before session/new returns an ID, give
+// the MCP subprocess a unique alias and bind it only after a successful reply.
 func (m *Manager) mcpServerConfig(sessionID string) []any {
 	m.mu.Lock()
 	mcpExe := m.mcpExe
@@ -228,7 +229,22 @@ func (m *Manager) mcpServerConfig(sessionID string) []any {
 	return mcpServers
 }
 
-func (m *Manager) attachSession(p *process, sessionID, cwd string) string {
+// ResolveAlias never falls back to the latest or only active session.
+func (m *Manager) ResolveAlias(alias string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if alias == "" || m.proc == nil || m.proc.ctx.Err() != nil {
+		return "", false
+	}
+	for _, session := range m.sessions {
+		if session != nil && session.mcpAlias == alias && session.proc == m.proc {
+			return session.key, true
+		}
+	}
+	return "", false
+}
+
+func (m *Manager) attachSession(p *process, sessionID, cwd, alias string) string {
 	m.mu.Lock()
 	if m.proc == p {
 		m.lastErr = ""
@@ -239,7 +255,7 @@ func (m *Manager) attachSession(p *process, sessionID, cwd string) string {
 		s.Status = model.StatusIdle
 		s.CWD = cwd
 	})
-	s := &acpSession{id: sessionID, key: key, queue: make(chan promptItem, 32), proc: p}
+	s := &acpSession{mcpAlias: alias, id: sessionID, key: key, queue: make(chan promptItem, 32), proc: p}
 	m.mu.Lock()
 	m.sessions[sessionID] = s
 	m.mu.Unlock()
@@ -256,10 +272,11 @@ func (m *Manager) Start(cwd string, configured []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	alias := "orbit-acp:" + rand.Text()
 	newCtx, cancelNew := context.WithTimeout(p.ctx, 90*time.Second)
 	raw, err := p.conn.Request(newCtx, "session/new", map[string]any{
 		"cwd":        cwd,
-		"mcpServers": m.mcpServerConfig(""),
+		"mcpServers": m.mcpServerConfig(alias),
 	})
 	cancelNew()
 	if err != nil {
@@ -277,7 +294,7 @@ func (m *Manager) Start(cwd string, configured []string) (string, error) {
 	if err := json.Unmarshal(raw, &result); err != nil || result.SessionID == "" {
 		return "", fmt.Errorf("ACP session/new 返回无效: %s", string(raw))
 	}
-	key := m.attachSession(p, result.SessionID, cwd)
+	key := m.attachSession(p, result.SessionID, cwd, alias)
 	m.store.UpdateSession(key, func(s *model.Session) {
 		s.LastMessage = "ACP 会话已建立"
 	})
@@ -326,7 +343,7 @@ func (m *Manager) Resume(sessionID, cwd string, configured []string) (string, er
 		}
 		return "", fmt.Errorf("ACP session/resume 失败: %w", err)
 	}
-	return m.attachSession(p, sessionID, cwd), nil
+	return m.attachSession(p, sessionID, cwd, ""), nil
 }
 
 func (m *Manager) dropProcess(p *process) {
@@ -570,11 +587,11 @@ func (m *Manager) HasSession(sessionKey string) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.proc == nil {
+	if m.proc == nil || m.proc.ctx.Err() != nil {
 		return false
 	}
 	for _, s := range m.sessions {
-		if s != nil && s.key == sessionKey {
+		if s != nil && s.proc == m.proc && s.key == sessionKey {
 			return true
 		}
 	}

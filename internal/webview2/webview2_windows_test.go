@@ -72,6 +72,22 @@ func TestHandlerQueryInterfaceAndRefcount(t *testing.T) {
 	if n := cbRelease(this); n != 3 {
 		t.Fatalf("Release = %d, want 3", n)
 	}
+	for remaining := 2; remaining >= 0; remaining-- {
+		if n := cbRelease(this); n != uintptr(remaining) {
+			t.Fatalf("refs=%d, want %d", n, remaining)
+		}
+	}
+	if lookupHandler(this) != nil || cbAddRef(this) != 0 {
+		t.Fatal("retained callback after final release")
+	}
+}
+
+func TestCloseBeforeWindowCreated(t *testing.T) {
+	s := newSession("", "", nil)
+	s.postClose()
+	if s.setHWND(42) || s.getHWND() != 0 || !s.isClosed() {
+		t.Fatal("a close during initialization must prevent later publication")
+	}
 }
 
 func TestHResultAndGuid(t *testing.T) {

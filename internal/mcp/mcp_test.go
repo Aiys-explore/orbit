@@ -127,6 +127,12 @@ func TestMCPProtocolAndCodexMetaCaller(t *testing.T) {
 	}
 
 	init := responseByID(t, responses, 1)["result"].(map[string]any)
+	instructions, _ := init["instructions"].(string)
+	for _, term := range []string{"address", "<agent>:<sessionId>", "idempotency_key", "cursor", "cancel_task"} {
+		if !strings.Contains(instructions, term) {
+			t.Errorf("missing tool guidance for %s", term)
+		}
+	}
 	if init["protocolVersion"] != "2025-06-18" {
 		t.Fatalf("protocolVersion = %v", init["protocolVersion"])
 	}
@@ -157,7 +163,8 @@ func TestMCPProtocolAndCodexMetaCaller(t *testing.T) {
 	}
 	selfFound := false
 	for _, row := range listOut.Sessions {
-		if row["client"] == "codex" && (row["id"] == "codex:c1" || row["sessionId"] == "c1") && row["self"] == true {
+		if row["client"] == "codex" && row["id"] == "codex:c1" && row["address"] == row["id"] &&
+			row["key"] == row["id"] && row["sessionId"] == "c1" && row["live"] == true && row["self"] == true {
 			selfFound = true
 		}
 	}

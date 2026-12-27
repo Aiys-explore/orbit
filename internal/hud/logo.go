@@ -18,8 +18,9 @@ const logoRasterSize = 128
 // logoRaster is a small premultiplied 0xAARRGGBB copy of an agent logo that
 // the canvas can sample with bilinear filtering for any draw size.
 type logoRaster struct {
-	w, h int
-	pix  []uint32
+	w, h  int
+	pix   []uint32
+	small *logoRaster
 }
 
 // drawOrbitMark rasterizes the brand mark into a canvas box. The shared
@@ -49,7 +50,7 @@ var agentRasterCache struct {
 	m  map[string]*logoRaster
 }
 
-// agentHeadRaster returns the cached official mark for an agent, recolored with
+// agentHeadRaster returns a cached mark or original Orbit character, recolored with
 // the provider's display tint when the source art is a monochrome template.
 func agentHeadRaster(agent string) *logoRaster {
 	agentRasterCache.mu.Lock()
@@ -69,8 +70,32 @@ func agentHeadRaster(agent string) *logoRaster {
 		tint = spec.Tint
 	}
 	r := decodePNGRaster(data, tint)
+	// Tiny diagonal folds need an area filter before bilinear sampling.
+	// Cache two fixed sizes per new character, never per frame or scale.
+	if r != nil && isMonitor(agent) {
+		r.small = r.half()
+		r.small.small = r.small.half()
+	}
 	agentRasterCache.m[agent] = r
 	return r
+}
+
+func (r *logoRaster) half() *logoRaster {
+	w, h := r.w/2, r.h/2
+	dst := &logoRaster{w: w, h: h, pix: make([]uint32, w*h)}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := (y*r.w + x) * 2
+			a, b, c, d := r.pix[i], r.pix[i+1], r.pix[i+r.w], r.pix[i+r.w+1]
+			var pixel uint32
+			for shift := 0; shift < 32; shift += 8 {
+				sum := (a >> shift & 255) + (b >> shift & 255) + (c >> shift & 255) + (d >> shift & 255)
+				pixel |= ((sum + 2) / 4) << shift
+			}
+			dst.pix[y*w+x] = pixel
+		}
+	}
+	return dst
 }
 
 func decodePNGRaster(data []byte, tintHex string) *logoRaster {
@@ -199,6 +224,9 @@ func (c *canvas) drawLogoSprite(r *logoRaster, cx, cy, size, alpha float64) {
 func (c *canvas) drawLogoSpriteXform(r *logoRaster, cx, cy, size, angle, sx, sy, alpha float64) {
 	if r == nil || size <= 1 || alpha <= 0 || sx <= 0 || sy <= 0 {
 		return
+	}
+	for r.small != nil && size*math.Max(sx, sy) < 1.14*float64(r.small.w) {
+		r = r.small
 	}
 	half := size / 2
 	rad := math.Hypot(half*sx, half*sy) + 1

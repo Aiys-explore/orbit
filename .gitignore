@@ -9,6 +9,10 @@
 # Local build / deployment artifacts
 *.exe.new
 /.orbit-build-c/
+# Local source footage and editor caches are kept outside release source.
+/video-intro/
+/rtk/history.db*
+/scripts/__pycache__/
 /.deploy-*/
 /orbit-launch.vbs
 

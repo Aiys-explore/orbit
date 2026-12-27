@@ -42,7 +42,6 @@ func (s *Server) agentGetReplies(r *http.Request, c agentCallerPayload, args map
 	again := boolArg(args, "again")
 	_, cursorMode := args["cursor"]
 	cursor := strings.TrimSpace(stringArg(args, "cursor"))
-	s.Store.ExpireQueuedAgentMessages(s.nowMs())
 	updates, cancel := s.Store.Subscribe()
 	defer cancel()
 	deadline := time.Now().Add(time.Duration(wait) * time.Second)
@@ -52,6 +51,11 @@ func (s *Server) agentGetReplies(r *http.Request, c agentCallerPayload, args map
 		reason string
 	)
 	for {
+		if c.inbox != "" {
+			if _, ok := s.mailboxCaller(c); !ok {
+				return nil, noMailbox
+			}
+		}
 		rows, given, reason = s.agentReplyRows(caller.Key, id, again, cursor, cursorMode, s.nowMs())
 		if wait == 0 || replyRowsSettled(rows) || !replyRowsWaiting(rows) || len(rows) == 0 || !time.Now().Before(deadline) {
 			break
@@ -64,11 +68,42 @@ func (s *Server) agentGetReplies(r *http.Request, c agentCallerPayload, args map
 			timer.Stop()
 		case <-r.Context().Done():
 			timer.Stop()
+			if c.inbox != "" {
+				return nil, "请求已取消"
+			}
 			out := replyResponse(rows, reason, cursor, cursorMode)
 			return out, ""
 		}
 	}
+	if c.inbox != "" {
+		m := &s.mailboxes
+		m.Lock()
+		defer m.Unlock()
+		b := m.entries[c.inbox]
+		sess, ok := s.Store.GetSession(caller.Key)
+		if b == nil || b.key != caller.Key || b.agent != c.Client || b.connection != c.Connection ||
+			!ok || sess.LastEvent == "SessionEnd" || b.until <= s.nowMs() {
+			return nil, noMailbox
+		}
+	}
+	if r.Context().Err() != nil {
+		return nil, "请求已取消"
+	}
 	rows, reason = s.finalizeReplyRows(caller.Key, id, again, cursor, cursorMode, rows, given, reason)
+	if c.inbox != "" {
+		for _, row := range rows {
+			if to, ok := row["to"].(map[string]any); ok {
+				to["title"] = ""
+			}
+			if replies, ok := row["replies"].([]map[string]any); ok {
+				for _, reply := range replies {
+					if from, ok := reply["from"].(map[string]any); ok {
+						from["title"] = ""
+					}
+				}
+			}
+		}
+	}
 	return replyResponse(rows, reason, cursor, cursorMode), ""
 }
 
@@ -78,13 +113,12 @@ func replyResponse(rows []map[string]any, reason, cursor string, cursorMode bool
 		out["reason"] = reason
 	}
 	if cursorMode {
-		next := cursor
-		for _, row := range rows {
-			if c, ok := row["cursor"].(string); ok && c != "" {
-				next = c
+		if len(rows) > 0 {
+			if next, ok := rows[0]["cursor"].(string); ok {
+				cursor = next
 			}
 		}
-		out["cursor"] = next
+		out["cursor"] = cursor
 	}
 	return out
 }
@@ -95,16 +129,13 @@ func replyResponse(rows []map[string]any, reason, cursor string, cursorMode bool
 // that is also being handed to the target's queue.
 func (s *Server) finalizeReplyRows(callerKey, id string, again bool, cursor string, cursorMode bool, rows []map[string]any, given map[string][]string, reason string) ([]map[string]any, string) {
 	for attempt := 0; attempt < 5 && len(given) > 0; attempt++ {
-		blocked := false
-		for parentID, ids := range given {
-			if _, b := s.Store.MarkAgentRepliesRead(parentID, ids); b {
-				blocked = true
-			}
-		}
-		if !blocked {
+		if _, blocked := s.Store.ClaimAgentReplies(given, again || cursorMode); !blocked {
 			return rows, reason
 		}
 		rows, given, reason = s.agentReplyRows(callerKey, id, again, cursor, cursorMode, s.nowMs())
+	}
+	if len(given) > 0 {
+		return []map[string]any{}, "回复状态持续变化，请重试。"
 	}
 	return rows, reason
 }
@@ -132,7 +163,7 @@ func replyRowsWaiting(rows []map[string]any) bool {
 func (s *Server) agentReplyRows(callerKey, id string, again bool, cursor string, cursorMode bool, now int64) ([]map[string]any, map[string][]string, string) {
 	s.Store.ExpireQueuedAgentMessages(now)
 	s.Store.PruneAgentReplies(now)
-	msgs := s.Store.AgentMessagesBySender(callerKey)
+	msgs, positions := s.Store.AgentReplyFeed(callerKey, cursorMode)
 	selected := make([]model.AgentMessage, 0)
 	if id != "" {
 		found := false
@@ -171,8 +202,21 @@ func (s *Server) agentReplyRows(callerKey, id string, again bool, cursor string,
 	}
 	rows := make([]map[string]any, 0, len(selected))
 	given := map[string][]string{}
+	// A cursor belongs to the result set, not each individual parent.
+	// Reusing it must not restart every other conversation from the beginning.
+	next := cursor
 	for _, m := range selected {
-		rows = append(rows, s.replyRow(m, again, cursor, cursorMode, given))
+		rows = append(rows, s.replyRow(m, again, positions, positions[cursor], given))
+		for _, replyID := range given[m.ID] {
+			if positions[replyID] > positions[next] {
+				next = replyID
+			}
+		}
+	}
+	if cursorMode {
+		for _, row := range rows {
+			row["cursor"] = next
+		}
 	}
 	return rows, given, ""
 }
@@ -188,52 +232,23 @@ func (s *Server) replyAutoStarted(r model.AgentReply) bool {
 	return false
 }
 
-func (s *Server) replyRow(m model.AgentMessage, again bool, cursor string, cursorMode bool, given map[string][]string) map[string]any {
-	replies := append([]model.AgentReply(nil), m.Replies...)
-	sort.SliceStable(replies, func(i, j int) bool {
-		if replies[i].SentAtMs != replies[j].SentAtMs {
-			return replies[i].SentAtMs < replies[j].SentAtMs
-		}
-		return replies[i].ID < replies[j].ID
-	})
+func (s *Server) replyRow(m model.AgentMessage, again bool, positions map[string]int, after int, given map[string][]string) map[string]any {
+	replies := m.Replies // cloned by AgentReplyFeed, in arrival order
 	var givenList []model.AgentReply
 	autoStarted := 0
-	passedCursor := cursor == ""
-	if cursorMode && cursor != "" {
-		found := false
-		for _, r := range replies {
-			if r.ID == cursor {
-				found = true
-				break
-			}
-		}
-		if !found {
-			passedCursor = true
-		}
-	}
-	lastCursor := cursor
 	for _, r := range replies {
 		if s.replyAutoStarted(r) {
 			autoStarted++
-			if r.ID == cursor {
-				passedCursor = true
-			}
 			continue
 		}
-		if cursorMode {
-			if !passedCursor {
-				if r.ID == cursor {
-					passedCursor = true
-				}
+		if positions != nil {
+			if positions[r.ID] <= after {
 				continue
 			}
-			givenList = append(givenList, r)
-			lastCursor = r.ID
+		} else if r.Read && !again {
 			continue
 		}
-		if again || !r.Read {
-			givenList = append(givenList, r)
-		}
+		givenList = append(givenList, r)
 	}
 	before := len(replies) - len(givenList)
 	row := map[string]any{
@@ -259,9 +274,6 @@ func (s *Server) replyRow(m model.AgentMessage, again bool, cursor string, curso
 		if before > 0 {
 			row["readBefore"] = before
 		}
-		if cursorMode {
-			row["cursor"] = lastCursor
-		}
 		given[m.ID] = ids
 	case len(replies) > 0:
 		row["state"] = "read"
@@ -280,11 +292,6 @@ func (s *Server) replyRow(m model.AgentMessage, again bool, cursor string, curso
 	default:
 		row["state"] = "waiting"
 		row["note"] = "对方还没有回复；稍后可用 get_replies 再查，不要重复发送原消息。"
-	}
-	if cursorMode {
-		if _, ok := row["cursor"]; !ok {
-			row["cursor"] = lastCursor
-		}
 	}
 	return row
 }

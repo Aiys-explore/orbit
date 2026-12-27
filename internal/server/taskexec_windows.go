@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -22,12 +23,48 @@ func resolveCodexTaskPath() (string, error) {
 	}
 	lower := strings.ToLower(path)
 	if strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat") {
+		// A desktop installation may be shadowed by an incomplete npm
+		// install. Resolve before sending, never retry a possibly accepted queue.
+		if incompleteCodexNPM(path) {
+			if native, lookupErr := exec.LookPath("codex.exe"); lookupErr == nil {
+				return native, nil
+			}
+		}
 		candidate := strings.TrimSuffix(path, filepath.Ext(path)) + ".ps1"
 		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
 			return candidate, nil
 		}
 	}
 	return path, nil
+}
+
+// Keep custom wrappers and intact npm installs in PATH order. Only bypass
+// the standard npm wrapper when all known Windows binary locations are absent.
+func incompleteCodexNPM(path string) bool {
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	if arch == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 16384 {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(strings.ToLower(filepath.ToSlash(string(data))), "%dp0%/node_modules/@openai/codex/bin/codex.js") {
+		return false
+	}
+	scope := filepath.Join(filepath.Dir(path), "node_modules", "@openai")
+	pkg := filepath.Join(scope, "codex")
+	platform := "codex-win32-" + map[string]string{"amd64": "x64", "arm64": "arm64"}[runtime.GOARCH]
+	for _, dir := range []string{pkg, filepath.Join(pkg, "node_modules", "@openai", platform), filepath.Join(scope, platform)} {
+		for _, sub := range []string{"bin", "codex"} {
+			bin := filepath.Join(dir, "vendor", arch+"-pc-windows-msvc", sub, "codex.exe")
+			if _, err := os.Stat(bin); !os.IsNotExist(err) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func newTaskCmd(ctx context.Context, path string, args []string) (*exec.Cmd, error) {

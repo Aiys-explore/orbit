@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"orbit/internal/autostart"
 	"orbit/internal/config"
 	"orbit/internal/hooks"
 	"orbit/internal/mcpconfig"
@@ -23,6 +24,17 @@ import (
 func isolateUninstallEnv(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "GEMINI_CLI_HOME", "QWEN_HOME", "APPDATA", "LOCALAPPDATA"} {
+		t.Setenv(key, dir)
+	}
+	prev := terminateLeftovers
+	t.Cleanup(func() { terminateLeftovers = prev })
+	terminateLeftovers = func(target string, _ func(string)) int {
+		if target != filepath.Join(dir, "app", "orbit.exe") {
+			t.Fatal("unexpected process target", target)
+		}
+		return 0
+	}
 	t.Setenv("ORBIT_DATA_DIR", filepath.Join(dir, "data"))
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
 	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
@@ -58,7 +70,7 @@ func TestRunRemovesAgentsDataAndSchedulesDelete(t *testing.T) {
 	if err := os.WriteFile(self, []byte("self"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, agent := range []string{"claude", "codex", "zcode", "minimax-code"} {
+	for _, agent := range []string{"claude", "codex", "zcode", "minimax-code", "cursor", "gemini", "qwen"} {
 		if _, err := hooks.Install(agent, exe); err != nil {
 			t.Fatalf("install hooks %s: %v", agent, err)
 		}
@@ -85,6 +97,9 @@ func TestRunRemovesAgentsDataAndSchedulesDelete(t *testing.T) {
 	if res.Failed != 0 {
 		t.Fatalf("Failed = %d; logs:\n%s", res.Failed, strings.Join(logs, "\n"))
 	}
+	if !strings.Contains(strings.Join(logs, "\n"), "跳过系统开机启动设置") {
+		t.Fatal("isolated uninstall did not skip login settings", logs)
+	}
 	if res.Stopped || res.StopNote != "not-running" {
 		t.Fatalf("stop = %v %q", res.Stopped, res.StopNote)
 	}
@@ -94,7 +109,7 @@ func TestRunRemovesAgentsDataAndSchedulesDelete(t *testing.T) {
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 		t.Fatalf("data directory still exists: %v", err)
 	}
-	for _, agent := range []string{"claude", "codex", "zcode", "minimax-code"} {
+	for _, agent := range []string{"claude", "codex", "zcode", "minimax-code", "cursor", "gemini", "qwen"} {
 		if hooks.Status(agent, exe).HooksInstalled {
 			t.Fatalf("%s hooks still installed", agent)
 		}
@@ -236,5 +251,49 @@ func TestRunReportsFailureWhenDaemonCannotBeStopped(t *testing.T) {
 	}
 	if !processAlive(child.Process.Pid) {
 		t.Fatal("unrelated helper process was terminated")
+	}
+}
+
+func TestUninstallLoginOwnership(t *testing.T) {
+	const exe = `C:\Target\orbit.exe`
+	for _, tc := range []struct {
+		name     string
+		exe      string
+		isolated bool
+		status   autostart.Status
+		err      error
+		want     string
+	}{
+		{"unknown-target", "", false, autostart.Status{}, nil, "未指定"},
+		{"rehearsal", exe, true, autostart.Status{}, nil, "跳过"},
+		{"own", exe, false, autostart.Status{Supported: true, Owned: true, Command: exe}, nil, "已移除本版本"},
+		{"foreign", exe, false, autostart.Status{Supported: true, Command: "other"}, nil, "已保留其他版本"},
+		{"shortcut", exe, false, autostart.Status{Supported: true, Shortcut: true}, nil, "已保留启动文件夹"},
+		{"changed", exe, false, autostart.Status{}, autostart.ErrOtherRegistration, "已保留无法确认"},
+		{"access-denied", exe, false, autostart.Status{}, os.ErrPermission, "清理本版本的 Run 启动项失败"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.isolated {
+				t.Setenv("ORBIT_DATA_DIR", t.TempDir())
+			} else {
+				t.Setenv("ORBIT_DATA_DIR", "")
+			}
+			calls := 0
+			var lines []string
+			err := removeAutostart(tc.exe, func(target string) (autostart.Status, error) {
+				calls++
+				if target != exe || tc.isolated {
+					t.Fatalf("unexpected target %q", target)
+				}
+				return tc.status, tc.err
+			}, func(s string) { lines = append(lines, s) })
+			wantCalls := 1
+			if tc.exe == "" || tc.isolated {
+				wantCalls = 0
+			}
+			if calls != wantCalls || (err != nil) != (tc.err == os.ErrPermission) || !strings.Contains(strings.Join(lines, "\n"), tc.want) {
+				t.Fatal(calls, err, lines)
+			}
+		})
 	}
 }

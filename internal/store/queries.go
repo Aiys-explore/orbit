@@ -111,6 +111,15 @@ func hiddenAgentSet(clients []model.ClientInfo) map[string]bool {
 // are left out so an uninstalled Agent disappears from the HUD and panel while
 // its stored history stays intact in state.json.
 func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.Snapshot {
+	return s.snapshot(clients, acp, true)
+}
+
+// HUDSnapshot keeps the notification feeds but skips history used only by the workbench.
+func (s *Store) HUDSnapshot(clients []model.ClientInfo) model.Snapshot {
+	return s.snapshot(clients, model.ACPStatus{}, false)
+}
+
+func (s *Store) snapshot(clients []model.ClientInfo, acp model.ACPStatus, includeHistory bool) model.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hidden := hiddenAgentSet(clients)
@@ -120,6 +129,7 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 		ACP:      acp,
 		Sessions: make([]model.Session, 0, len(s.sessions)),
 	}
+	s.expireQueuedAgentMessagesLocked(snap.Now)
 	for _, sess := range s.sessions {
 		if sess == nil || sess.IsInternal() || hidden[sess.Agent] {
 			continue
@@ -127,6 +137,9 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 		snap.Sessions = append(snap.Sessions, *sess)
 	}
 	sort.Slice(snap.Sessions, func(i, j int) bool {
+		if snap.Sessions[i].UpdatedAt == snap.Sessions[j].UpdatedAt {
+			return snap.Sessions[i].Key < snap.Sessions[j].Key
+		}
 		return snap.Sessions[i].UpdatedAt > snap.Sessions[j].UpdatedAt
 	})
 	for _, a := range s.approvals {
@@ -135,11 +148,29 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 		}
 	}
 	sort.Slice(snap.Approvals, func(i, j int) bool {
+		if snap.Approvals[i].CreatedAt == snap.Approvals[j].CreatedAt {
+			return snap.Approvals[i].ID < snap.Approvals[j].ID
+		}
 		return snap.Approvals[i].CreatedAt < snap.Approvals[j].CreatedAt
 	})
-	// Newest messages first, capped.
-	for i := len(s.messages) - 1; i >= 0 && len(snap.Messages) < 100; i-- {
-		snap.Messages = append(snap.Messages, *s.messages[i])
+	// Keep outstanding mail visible even after a burst fills the recent feed.
+	var pending map[string]int
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		m := s.messages[i]
+		if len(snap.Messages) < 100 {
+			snap.Messages = append(snap.Messages, *m)
+		}
+		if m.Status == "queued" && m.Delivery == "mcp-inbox" {
+			if pending == nil {
+				pending = make(map[string]int)
+			}
+			pending[m.SessionKey]++
+		}
+	}
+	if pending != nil {
+		for i := range snap.Sessions {
+			snap.Sessions[i].InboxPending = pending[snap.Sessions[i].Key]
+		}
 	}
 	// Newest cross-agent threads first, capped. Replies live on their parent
 	// and are skipped here so the UI shows each exchange once.
@@ -150,9 +181,6 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 		}
 		snap.AgentMessages = append(snap.AgentMessages, cloneAgentMessage(m))
 	}
-	snap.AgentReplies = s.snapshotAgentRepliesLocked()
-	snap.Turns = s.snapshotTurnsLocked(hidden)
-	snap.TurnsRev = s.turnsRev
 	if clients == nil {
 		snap.Clients = []model.ClientInfo{}
 	}
@@ -165,7 +193,12 @@ func (s *Store) Snapshot(clients []model.ClientInfo, acp model.ACPStatus) model.
 	if snap.AgentMessages == nil {
 		snap.AgentMessages = []model.AgentMessage{}
 	}
-	snap.Timeline = s.snapshotTimelineLocked(hidden)
+	if includeHistory {
+		snap.AgentReplies = s.snapshotAgentRepliesLocked()
+		snap.Turns = s.snapshotTurnsLocked(hidden)
+		snap.TurnsRev = s.turnsRev
+		snap.Timeline = s.snapshotTimelineLocked(hidden)
+	}
 	return snap
 }
 

@@ -5,25 +5,44 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Test
         run: go test ./...
       - name: Build
         run: go build ./...
+      - name: Test plugin
+        run: node --test "magpie/test/*.test.mjs"
+      - name: Test standalone and plugin packaging
+        run: python -B scripts/test_package_release.py -v
 
   cross-compile:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
+          cache: false
       - name: Cross-compile Windows
         run: GOOS=windows GOARCH=amd64 go build ./...

@@ -2,7 +2,7 @@
 
 package autostart
 
-func get() (Status, error) {
+func get(string) (Status, error) {
 	return Status{Supported: false}, nil
 }
 
@@ -10,6 +10,6 @@ func enable(string) error {
 	return ErrUnsupported
 }
 
-func disable() error {
-	return nil
+func remove(string) (Status, error) {
+	return Status{}, nil
 }

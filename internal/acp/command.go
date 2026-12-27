@@ -17,6 +17,15 @@ func CommandFields(configured []string) []string {
 	if env := strings.TrimSpace(os.Getenv("ORBIT_MCODE_ACP_CMD")); env != "" {
 		return strings.Fields(env)
 	}
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("mcode"); err != nil {
+			if home, err := os.UserHomeDir(); err == nil {
+				if fields := bundledCommand(home); len(fields) > 0 {
+					return fields
+				}
+			}
+		}
+	}
 	return []string{"mcode", "acp"}
 }
 

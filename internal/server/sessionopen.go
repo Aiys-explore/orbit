@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"orbit/internal/hooks"
 )
 
 func isUUID(text string) bool {
@@ -74,6 +76,10 @@ func (s *Server) openSessionTarget(agent, sessionID, key string) SessionOpenResu
 		appendActionLog(entry)
 	}()
 
+	if hooks.IsExtended(agent) {
+		res.Reason = "仅同步状态，请在原应用查看会话"
+		return res
+	}
 	var deepErr string
 	if agent == "codex" {
 		switch {

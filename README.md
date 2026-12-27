@@ -13,23 +13,64 @@
   <img src="https://img.shields.io/badge/listen-127.0.0.1-2ea44f" alt="仅监听 127.0.0.1">
 </p>
 
-<p align="center">
-  <a href="https://github.com/Aiys-explore/orbit/releases/download/v0.1.3/orbit-intro.mp4" title="点击下载观看 34 秒完整介绍片">
-    <img src="docs/media/orbit-intro.gif" width="280" alt="Orbit 介绍片预览（点击观看 34 秒完整 MP4）">
-  </a>
-</p>
+<p align="center"><img src="docs/media/orbit-modes-0.2.0.gif" width="640" alt="Orbit 经典、轻透、悬浮角色、迷你和贴边演示"></p>
 
 <p align="center">
+  <a href="https://github.com/Aiys-explore/orbit/releases">下载发布版</a>
+  &nbsp;·&nbsp;
   <a href="https://github.com/Aiys-explore/orbit/releases/download/v0.1.3/orbit-intro.mp4">▶ 观看 34 秒完整介绍片（1080×1920 · MP4）</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Aiys-explore/orbit/releases/latest">⬇ 下载发布版</a>
+  <a href="magpie/README.md">Magpie 插件安装指南</a>
 </p>
 
-Windows 本地 Agent 小助手：一个置顶的悬浮状态胶囊（HUD）与网页面板，统一为哆啦A梦式圆润漫画风（夜空蓝调 / 蓝天白卡 / 泛黄旧纸三主题：圆角纸面卡片、深蓝描边、柔和偏移投影、蓝色胶囊标题、圆形徽标与网点；不使用发光、毛玻璃与渐变，只保留低帧率的矢量图标动画与消息提示）+ 托盘图标（仅监听 `127.0.0.1`），集中查看各 Agent 的会话状态、处理工具审批、给会话追加消息，并通过 MCP 让各 Agent 会话互相发送消息和回复。支持 **Claude Code、Codex、ZCode、MiniMax Code、DeepSeek Harness**。不包含工作树、终端、任务编排或多 Agent 调度。
+[English guide](README.en.md) · [安装与回退](docs/distribution.md) · [功能对照](docs/comparison.md) · [版本说明](docs/release-0.2.0.md)
+
+**让桌面上的几个小角色告诉你，谁在工作、谁在等你。** Orbit 把 Claude Code、Codex、ZCode、MiniMax Code 和 DeepSeek Harness 的会话放在一起。移近角色看进度，点角色回到会话，遇到审批可在原生面板处理。保留暗夜、日光和暖纸三套主题。
+
+**Orbit 支持检测十种 Agent。** 桌面、工作台和 Magpie 只列出检测到的客户端，未开始会话也能显示。右键胶囊可隐藏、排序、切换每个角色的默认动作、备选动作或基础待机。靠近空闲角色并稍作停留，它会抬头眨眼，邻座也会回望。安静待机和减少动态效果会暂停招呼。
+
+| 接入范围 | 客户端 | 能做什么 |
+| --- | --- | --- |
+| 会话与操作 | Claude Code、Codex、ZCode、MiniMax Code、DeepSeek Harness | 按各客户端能力处理会话、消息或审批，详见下文 |
+| 状态 Hooks | Gemini CLI、Cursor、Qwen Code | 可在接入页按需配置，转发事件名和会话编号。Cursor 仅配置会话起止、工具完成和停止事件 |
+| 手动状态桥接 | OpenCode v2、GitHub Copilot CLI | 按[示例](examples/status-bridges/README.md)自行接入，移动或卸载 Orbit 前撤回自己的配置 |
+
+从「接入与设置 → 支持范围与鹊楼对标」打开[离线图解](docs/hooks-harness.html)。安装检测只检查已知命令或配置。单独的空 Hook 文件和默认 Copilot 配置不算可用的 CLI，自定义路径可能漏报。进程运行中检测使用启动时继承的 PATH，修改系统 PATH 后可重启 Orbit。识别客户端不会自动写入配置。批量 install 仍针对原五种。新增的三种配置器会先将已有配置备份到同目录的 `*.orbit-*.bak`，请妥善保管。五种新增接入默认只同步状态。需要互发消息时，在对应客户端卡片展开 MCP 配置示例，手动合并 Orbit 条目。请保留程序文件名 `orbit.exe`，移动程序或卸载时及时调整手动配置。已用合成事件和真实 Orbit 进程验证，仍需各客户端的实机会话验收。
+
+**MiniMax 桌面版**　从工作台新建 ACP 会话时，手动命令和环境配置优先。命令留空且 PATH 中没有 mcode 时，Windows 版可通过 Node.js 调用当前用户目录下已就绪的桌面版 ACP 运行程序。需要版本匹配的 Node.js。每个新会话独立绑定，现有对话不会被自动接管。
+
+**配对收件箱**　在目标对话调用 `request_pairing`，请助手只展示 8 位码。两分钟内在「接入与设置」选择同一客户端的目标会话，输入该码。收件箱标识 `inbox` 供工具调用，请勿展示或转发。每个会话同时只允许一个配对。配对最长 8 小时，工作台可随时解除。正常关闭 MCP、收到会话结束事件或重启 Orbit 后需重新配对。异常断线可手动解除。
+
+用 `list_sessions` 取得目标 `address`，再用 `send_message` 发信。接收方用 `read_inbox` 取件，回复时传 `reply_to`。原发送方可用 `get_replies` 等待或读取回复。空闲时可传 `wait: 20` 等信，消息到达即返回，最多等 20 秒。默认立即检查。待取时胶囊显示金色信封，工作台显示条数，取件后播放跨角色动画。等信不会启动已关闭的客户端。收件箱没有审批和任务工具。消息和回复保存在本机，解除配对不清除历史。
+
+不需要 Magpie 也能运行。需要同时看模型用量和套餐额度时，可安装 Magpie 插件。下载请以 [GitHub Releases](https://github.com/Aiys-explore/orbit/releases) 的版本为准。
+
+## [Orbit 0.2.0 · 五种桌面形态](docs/release-0.2.0.md)
+
+右键胶囊选择「桌面形态」。想只看角色，选 **悬浮角色**。希望保留一点轮廓，选 **轻透胶囊**。需要安静工作时，可切到 **贴边隐藏**，或直接隐藏灵动岛。工作台「接入与设置」也可调整外观并恢复显示。
+
+**[安装 Magpie 第三方插件](magpie/README.md)** · 在侧栏查看会话摘要、调整外观、查看模型用量和套餐额度。插件与独立版共用一个本机实例。Windows x64 从本地发布包安装，无需切换现有 Agent 接入方式。
+
+### 两个常用设置
+
+- 右键灵动岛，在「角色待机动作」里为每个角色选择默认、备选或基础待机。减少动效与空闲暂停优先。动作用角色 ID 保存，排序后仍然生效。
+- 右键 → 全局快捷键，按需启用。按住 Ctrl + Alt + Shift，再按 H 或 7 显示或隐藏灵动岛，W 或 8 打开工作台，Q 或 9 临时开关快捷盘。每项可选其中一键，默认全部关闭。若发生按键冲突，可改用另一组。
+- 在 Magpie 的「用量」里可单独开启「本机用量历史」。近 7 天和 30 天按每天最后观测值展示。当天可能未采到全天用量，未记录的日子保留空缺。
+- 选「首位角色」固定常用 Agent，或上下移动角色自定义顺序。可以逐个隐藏，待审批和出错的角色会临时出现。工作台会话列表不受影响。
+- 在 Magpie 的「用量」里开启「桌面用量速览」，悬停或打开快捷盘后点底栏，在今日 Token、估算费用、调用次数与最高有效套餐使用率之间切换。今日合计依赖可见的插件页，90 秒未更新即隐藏。
+- 选「空闲时暂停动画」，工作、消息、待审批和鼠标悬停时仍有反馈。想进一步减少动画，可用「减少动态效果」。
+
+![十个角色和 32 像素表情](docs/media/orbit-characters-rc7.png)
+
+下排用于比较同一尺寸的表情。新增五个角色支持状态和可选的配对收件箱，审批表情供绘制测试使用。桌面只显示本机检测到且未隐藏的角色，待审批和出错时会临时显示已隐藏的角色。
+
+[有信待取、收件与回复（模拟）](docs/media/orbit-mail-rc9.gif) · [Codex 和 Gemini 收信、回信动画（模拟）](docs/media/orbit-handoff-rc8.gif) · [OpenCode 工作状态与旧版动画](docs/media/orbit-messages.gif) · [Magpie 侧栏实录](docs/media/magpie-0.2.0.mp4) · [原生角色状态](docs/media/character-states.png) · [工作台外观设置](docs/media/workbench-appearance.png)
+
+![Magpie 插件外观页，使用隔离测试环境](docs/media/magpie-appearance.png)
 
 ## 功能亮点
 
-- **置顶状态胶囊（HUD）**：主屏顶部置顶、不抢焦点，右侧只显示 `N 需要审批` / `N 工作中` / `⋯`；悬停约 140ms 展开圆角面板（最多 2 条待审批 + 4 条会话）；点击 Logo 打开面板、点击 Agent 图标直达会话、点击状态区展开快捷操作盘；支持四边拖动停靠、滚轮缩放 70%–140%、跟随系统 / 暗夜 / 日光 / 暖纸主题与演示模式。
+- **置顶状态胶囊（HUD）**：默认在主屏顶部置顶，支持跨屏拖动。经典横排右侧显示 `N 需要审批` / `N 工作中` / `⋯`；悬停约 140ms 展开圆角面板（最多 2 条待审批 + 4 条会话）；点击 Logo 打开面板、点击 Agent 图标直达会话、点击状态区展开快捷操作盘；支持四边拖动停靠、滚轮缩放 70%–140%、跟随系统 / 暗夜 / 日光 / 暖纸主题与演示模式。
 - **一键审批**：Claude Code、Codex、ZCode 的 `PermissionRequest` 直接在胶囊面板或网页面板点「允许 / 拒绝」，不用切回 Agent 窗口；不能在 HUD 处理的会标注「Agent 内审批」。
 - **网页面板 · 工作台**：左侧按 Agent 分组的会话列表（搜索、筛选、6 色标签、置顶、未读、详细 / 简明样式），右侧会话详情（对话 / 交互记录 / 审批）与回复框；支持只读展开本机 Codex / ZCode / MiniMax Code 的完整历史对话；三套主题即时切换；在原生 WebView2 窗口中打开，不可用时自动回退 Microsoft Edge 应用窗口或默认浏览器。
 - **任务（run_task）**：「任务」页可新建一次性的 headless 任务（Codex / ZCode），查看阶段、输出与耗时，并跳回对应任务会话。
@@ -52,7 +93,7 @@ Windows 本地 Agent 小助手：一个置顶的悬浮状态胶囊（HUD）与�
 
 ### 方式一：下载发布版（推荐，无需安装 Go）
 
-前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；发布页同时提供 34 秒介绍片 `orbit-intro.mp4` 与 `SHA256SUMS.txt` 校验文件。
+前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.0 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
 
 - 系统要求：Windows 10 / 11 x64。
 - `orbit.exe` 未做代码签名，首次运行若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
@@ -64,11 +105,11 @@ Windows 本地 Agent 小助手：一个置顶的悬浮状态胶囊（HUD）与�
 需要 Go 1.24 或更高版本（详见下方「构建」）：
 
 ```powershell
-go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/orbit
-.\orbit.exe
+go build -ldflags "-X orbit/internal/version.Version=0.2.0" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
+.\.orbit-build-c\local\orbit.exe
 ```
 
-启动后的默认行为（两种方式相同）：启动本地服务、显示悬浮灵动岛 HUD 与托盘图标，并在 daemon 进程内的原生 WebView2 窗口（Microsoft Edge WebView2 Runtime，使用独立数据目录 `panel-webview2` 与精简浏览器参数）中打开面板；WebView2 运行时不可用、平台不支持（仅 `windows/amd64`）或创建失败时，自动回退 Microsoft Edge 应用窗口（无地址栏与标签页，独立配置目录 `panel-edge`），二者都不可用时回退默认浏览器。再次运行会通过 Windows 命名互斥锁与 `daemon.json` 健康检查复用已经运行的实例，并将已打开的面板窗口带到前台。
+启动后的默认行为（两种方式相同）：启动本地服务、显示悬浮灵动岛 HUD 与托盘图标，并在独立子进程承载的原生 WebView2 窗口（Microsoft Edge WebView2 Runtime，使用独立数据目录 `panel-webview2` 与精简浏览器参数）中打开面板；WebView2 运行时不可用、平台不支持（仅 `windows/amd64`）或创建失败时，自动回退 Microsoft Edge 应用窗口（无地址栏与标签页，独立配置目录 `panel-edge`），二者都不可用时回退默认浏览器。再次运行会通过 Windows 命名互斥锁、文件锁和健康检查复用已经运行的实例，并将已打开的面板窗口带到前台。
 
 ```powershell
 .\orbit.exe serve --no-hud --no-tray --no-browser --port 18765
@@ -81,8 +122,8 @@ go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/o
 
 - 数据目录：`%LOCALAPPDATA%\Orbit`（可用 `ORBIT_DATA_DIR` 覆盖），包含 `daemon.json`（PID、端口、访问令牌）、`state.json`、`tasks.json`、`settings.json`、`hud.json`（悬浮 HUD 停靠位置、胶囊大小与外观）、`actions.log`（点击会话动作的 JSONL 记录）、`panel-webview2`（WebView2 面板用户数据目录）、`WebView2Loader.dll`（从 `orbit.exe` 内嵌的官方 x64 loader 解出的文件），以及 `panel-edge`（Edge 回退窗口的独立配置目录）。`state.json` 与 `tasks.json` 带 `schema_version`（当前为 1；无该字段的旧文件仍可加载），写入采用临时文件 + 替换；无法解析时会先改名为 `.corrupt.<timestamp>.bak` 再以空状态启动，避免静默覆盖。
 - 面板地址会带令牌参数打开；令牌也会在 `daemon.json` 中。静态页面本身不含数据，`/api/*` 与 `/api/events` 需要令牌（`X-Orbit-Token` 请求头、`Authorization: Bearer` 或 `?token=`）。本地 HTTP 还会校验 `Host` 仅为回环地址，并在请求带 `Origin` 时要求其为回环来源，以降低 DNS 重绑定与跨站请求风险。
-- 开机自动启动：`.\orbit.exe autostart enable` 会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写入 Orbit；`autostart disable` / `autostart status` 用于关闭与查询。一键卸载会清除该启动项。
-- 托盘右键菜单：打开面板 / 退出。
+- 开机自动启动：`.\orbit.exe autostart enable` 会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写入 Orbit；登录后使用 `serve --no-browser` 只显示胶囊。`autostart disable` / `autostart status` 用于关闭与查询。如果启动文件夹中已有 `Orbit.lnk`，保留该快捷方式，不重复注册。卸载仅清理当前安装管理的 Run 项。隔离配置不修改系统自启。
+- 托盘右键菜单可打开面板、显示灵动岛并关闭穿透，或退出 Orbit。
 - 不需要悬浮 HUD 时可使用 `--no-hud` 或环境变量 `ORBIT_NO_HUD=1`。
 - 面板引擎默认 WebView2；可用环境变量 `ORBIT_PANEL_ENGINE=edge` 强制回退 Edge 应用窗口，`ORBIT_PANEL_ENGINE=browser` 直接使用默认浏览器。
 
@@ -102,12 +143,16 @@ go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/o
 
 ## 悬浮灵动岛 HUD
 
-启动后会在主屏顶部居中显示一个置顶、不抢焦点的胶囊（透明像素可穿透点击；仅支持主屏工作区）。
+第一次启动时，胶囊默认在主屏顶部居中。拖到另一块屏幕即可换屏，也可以右键选择显示器。断开所选屏幕后暂时回到主屏。默认在所在屏出现全屏窗口时自动隐藏。
 
-- **外观**：圆润胶囊（平涂表面色 + 实心深蓝描边 + 柔和偏移投影，无渐变、发光、扫光或玻璃质感）；左侧是 Orbit 气泡崽 Logo（蓝色气泡 + 胶囊眼 + 黄色新消息点），中间是每个已安装且有会话的 Agent 的平涂色块角色（已卸载 Agent 的旧会话、待审批与图标不显示，`state.json` 原始记录保留、重新安装后恢复；把 logo 融合成纯色块、不画身体也不放白色脸盘：Claude 橙色星芒团、Codex 绿色六瓣团、ZCode 紫色圆角 Z、MiniMax 粉橙品牌渐变波浪块、DeepSeek 蓝色鲸鱼块；未识别的 Agent 使用蓝灰圆角机器人块），色块上直接画一对参考图里 grokbot 风格的小眼（竖药丸眼、弯弧笑眼，出错时 `× ×`）。胶囊右侧只显示两种状态摘要：有待审批时显示琥珀色 `N 需要审批`，否则有工作中的会话时显示蓝色 `N 工作中`，两者都没有时显示灰色 `⋯` 占位（不显示已完成、出错、会话数或待命）；胶囊宽度按状态文字（或 `⋯` 占位）实际测量，为点击短语预留空间的旧逻辑已移除。竖排停靠且有待审批时，Logo 角上叠加黄底圆形数字徽标。
+- 经典形态保留状态文字。轻透默认底板不透明度 24%、描边 42%，悬浮形态只留下图标。迷你形态缩成蓝色气泡，贴边形态在指针离开约 1.2 秒后缩回，审批和消息可唤醒它。
+- 角色不透明度可调至 35%–100%，其余图层为 0%–100%。文字适用于经典横排，底板和描边适用于轻透、迷你及贴边。可以关闭动态效果。
+- 开启点击穿透后按住 Alt 临时操作。右键托盘图标选择「显示灵动岛并关闭穿透」可恢复。若未运行托盘，重新打开 `orbit.exe`，从工作台的「接入与设置」恢复。
+
+- **外观**：圆润胶囊（平涂表面色 + 实心深蓝描边 + 柔和偏移投影，无渐变、发光、扫光或玻璃质感）；左侧是 Orbit 气泡崽 Logo（蓝色气泡 + 胶囊眼 + 黄色新消息点），中间是每个已检测到且可见的 Agent 的平涂色块角色（已卸载 Agent 的旧会话、待审批与图标不显示，`state.json` 原始记录保留、重新安装后恢复；把 logo 融合成纯色块、不画身体也不放白色脸盘：Claude 橙色星芒团、Codex 绿色六瓣团、ZCode 紫色圆角 Z、MiniMax 粉橙品牌渐变波浪块、DeepSeek 蓝色鲸鱼块、Gemini 四色星芒、Cursor 黑白切面、OpenCode 像素字母 O、Copilot 护目镜、Qwen 蓝紫交织带），色块上直接画一对参考图里 grokbot 风格的小眼（竖药丸眼、弯弧笑眼，出错时 `× ×`）。胶囊右侧只显示两种状态摘要：有待审批时显示琥珀色 `N 需要审批`，否则有工作中的会话时显示蓝色 `N 工作中`，两者都没有时显示灰色 `⋯` 占位（不显示已完成、出错、会话数或待命）；胶囊宽度按状态文字（或 `⋯` 占位）实际测量，为点击短语预留空间的旧逻辑已移除。竖排停靠且有待审批时，Logo 角上叠加黄底圆形数字徽标。
 - **多套主题**：右键菜单「外观」可切换 **跟随系统 / 暗夜 / 日光 / 暖纸**；默认「跟随系统」，读取 Windows 应用亮暗设置（`AppsUseLightTheme`）并约每秒检查一次，系统切换亮暗时 HUD 实时跟随。暗夜为夜空蓝调（深蓝面板、亮蓝描边 `#5cb8f0`、亮蓝主色 `#45b6ff`、朱红点缀 `#ff6f65`、暖黄 `#ffd35c`），日光为蓝天纸白（浅蓝面板、白胶囊与卡片、深蓝描边 `#1b5a8f`、蓝 `#0f75b8`、朱红 `#cf3d35`），暖纸为泛黄旧纸（米黄纸面、米白胶囊、米白卡片、墨蓝描边 `#24577d`、朱红 `#bf3a2e`）；三套主题的文字配色按 WCAG 对比度校准（正文、次要、弱化文字与状态色相对胶囊/面板/卡片表面色的对比度均 ≥ 5:1，允许/拒绝按钮与胶囊「Agent 内审批」标签 ≥ 4.5:1）。选择写入 `hud.json` 的 `theme` 字段，重启后保持。
-- **图标动画与消息提示**：所有图标动画均为纯 Go 矢量逐帧绘制（不使用 GIF 或位图序列，随主题、缩放与状态清晰变化）。表情由眼睛承担：待命竖药丸眼偶尔眨眼；工作中斜眼专注 + 3 个思考点依次脉动；等待审批瞪大竖眼 + 呼吸的琥珀色圆环 + `!` 徽标；完成弯弧笑眼 + 绿色 `✓`；出错 `× ×` 眼 + 红色 `!`；说话时图标上方弹出白色气泡、气泡里 3 个点依次弹跳。各状态还有轻微呼吸缩放与上下浮动，新消息或会话事件（如 `UserPromptSubmit`、`PermissionRequest`、`Stop`）触发约 1.7 秒的说话气泡。帧率自适应：仅有空闲状态时每 150ms 一帧（约 6.7fps），有工作中/等待审批/说话/面板/快捷盘/演示/跨 Agent 消息时每 100ms 一帧（10fps），点击反应波浪期间每 50ms 一帧（20fps）。气泡与点击反应是对活动与操作的视觉表现；真正的跨 Agent 互发消息（含回复）会播放约 1.5 秒的三段消息交接动画：先从发送方图标拉出一枚带圆尾的彩色消息气泡（气泡随进度放大，发送方图标上拉并留出一条渐隐的牵引线），再沿胶囊内侧的弧线飞向接收方（两枚渐隐拖尾点、气泡随切线轻微倾斜），最后缩小落进接收方图标（接收方图标上跳并扩散一圈 Agent 主色圆环）；动画期间这两端不叠加通用说话气泡，以免遮住消息气泡。
-- **悬停展开**：鼠标在胶囊上停留约 140ms 后圆角纸面面板即刻展开（无淡入缩放；移开约 280ms 后收起）。面板为 22px 圆角纸面 + 2.4px 深蓝描边 + 柔和偏移投影，头部是 Orbit Logo + 蓝底「Orbit」胶囊标题与右侧摘要（同样只显示 `N 需要审批` / `N 工作中`）；审批卡片与会话行是圆角小卡片 + 偏移投影，按钮是绿色「允许」/ 浅红「拒绝」胶囊（带偏移投影、悬停压暗与描边）。面板只显示本机已安装 Agent 的最近 2 条待审批（不可在 HUD 解决的显示琥珀描边「Agent 内审批」胶囊）与最多 4 条会话（显示 Agent、标题与状态，点击任意会话跳转到该 Agent 的对话：Codex 线程用深链，其他 Agent 或深链不可用时前置对应应用窗口；标题优先显示各 Agent 应用内标题，不回退提示词或最近回复，取不到应用内标题时显示会话 ID / 未命名会话），超出部分显示「还有 N 条…」。没有待审批时不渲染审批区（布局自动收紧），没有待审批也没有会话时显示网点 + 蓝灰通用机器人 + 蓝色对话气泡的空状态；底部默认显示操作提示「点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键」，操作后改为结果提示（如「已允许」「已拒绝」或跳转失败原因）。
+- **图标动画与消息提示**：Go 原生绘制表情和动作，复用角色底图与缩小缓存。新增五款底图和插件图标由 `scripts/draw_agent_roles.cjs` 从同一套路径生成。表情由眼睛承担：待命竖药丸眼偶尔眨眼；工作中斜眼专注 + 3 个前景圆点依次脉动，OpenCode 使用浅蓝汗珠和深色细边；等待审批瞪大竖眼 + 呼吸的琥珀色圆环 + `!` 徽标；完成弯弧笑眼 + 绿色 `✓`；出错 `× ×` 眼 + 红色 `!`；说话时图标上方弹出白色气泡、气泡里 3 个点依次弹跳。各状态还有轻微呼吸缩放与上下浮动，新消息或会话事件（如 `UserPromptSubmit`、`PermissionRequest`、`Stop`）触发约 1.7 秒的说话气泡。帧率自适应：仅有空闲状态时每 150ms 一帧（约 6.7fps），有工作中/等待审批/说话/面板/快捷盘/演示/跨 Agent 消息时每 100ms 一帧（10fps），点击反应波浪期间每 50ms 一帧（20fps）。气泡与点击反应是对活动与操作的视觉表现；真正的跨 Agent 互发消息（含回复）会播放约 1.5 秒的三段消息交接动画：先从发送方图标拉出一枚带圆尾的彩色消息气泡（气泡随进度放大，发送方图标上拉并留出一条渐隐的牵引线），再沿胶囊内侧的弧线飞向接收方（两枚渐隐拖尾点、气泡随切线轻微倾斜），最后缩小落进接收方图标（接收方图标上跳并扩散一圈 Agent 主色圆环）；动画期间这两端不叠加通用说话气泡，以免遮住消息气泡。
+- **悬停展开**：鼠标在胶囊上停留约 140ms 后圆角纸面面板即刻展开（无淡入缩放；移开约 280ms 后收起）。面板为 22px 圆角纸面 + 2.4px 深蓝描边 + 柔和偏移投影，头部是 Orbit Logo + 蓝底「Orbit」胶囊标题与右侧摘要（同样只显示 `N 需要审批` / `N 工作中`）；审批卡片与会话行是圆角小卡片 + 偏移投影，按钮是绿色「允许」/ 浅红「拒绝」胶囊（带偏移投影、悬停压暗与描边）。面板只显示本机已安装 Agent 的最近 2 条待审批（不可在 HUD 解决的显示琥珀描边「Agent 内审批」胶囊）与最多 4 条会话（显示 Agent、标题与状态，原有五类会话可尝试跳转到对应对话，状态接入仅提示当前进度：Codex 线程用深链，其他 Agent 或深链不可用时前置对应应用窗口；标题优先显示各 Agent 应用内标题，不回退提示词或最近回复，取不到应用内标题时显示会话 ID / 未命名会话），超出部分显示「还有 N 条…」。没有待审批时不渲染审批区（布局自动收紧），没有待审批也没有会话时显示网点 + 蓝灰通用机器人 + 蓝色对话气泡的空状态；底部默认显示操作提示「点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键」，操作后改为结果提示（如「已允许」「已拒绝」或跳转失败原因）。
 - **胶囊热区与点击**：胶囊按绘制几何无缝平铺成三段热区（悬停时对应区域有浅色高亮，只有按下与松开落在同一热区且未拖动才触发）：
   - 最左侧 Logo → 打开或聚焦网页面板（同时播放一次点击反应）；
   - 每个 Agent 图标 → 跳转到该 Agent 最相关的会话（待审批 > 工作中 > 出错 > 已完成 > 空闲，同级取最近活动），没有会话或跳转失败时回退为前置该 Agent 的窗口；图标同时播放说话气泡约 0.95 秒。窗口前置目前支持 Codex（`Codex.exe` / `ChatGPT.exe`）、ZCode 与 MiniMax Code，Claude Code 与 DeepSeek Harness 没有窗口映射，会提示「该 Agent 暂不支持窗口前置」；
@@ -122,12 +167,12 @@ go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/o
 - **滚轮缩放**：鼠标停在胶囊上滚动滚轮可实时缩放胶囊（70%–140%，每格 5%）；只缩放胶囊，展开面板保持原大小与可读字号；胶囊状态文字使用微软雅黑 UI 常规字重（Regular 400），基准 15px、字号下限 14px，缩到 70% 时不再跟着缩小，保持清晰可读；大小随位置一起保存到 `hud.json`，拖动与「重置位置」不会改变大小。
 - **字体清晰度**：GDI 文本统一使用微软雅黑 UI 的实际常规字重（Regular 400）与 ClearType 质量栅格化（在 DIB 中取 R/G/B 最大通道作为灰度覆盖率，不产生彩色边缘），不启用粗体也不使用中间字重，避免 Windows 合成伪粗体把笔画糊在一起；标题胶囊高 24px、文字 14px，展开面板与快捷操作盘的字号提升到 12–14px（审批标题 14px、会话标题 13px、状态与提示 12px），通过字号、颜色与留白区分层级。
 - **演示模式**：右键菜单勾选「演示模式」后，HUD 每 3 秒循环展示 **待命 → 工作中 → 待审批 → 完成 → 出错** 五种状态（胶囊摘要、Agent 图标动画状态与气泡、展开面板里的会话与审批卡片同步变化）。演示期间仍可点击「允许 / 拒绝」与会话行，但只显示「演示模式：…」提示，不会写入真实数据；「工作中」阶段还会播放一次 Codex → MiniMax Code 的跨 Agent 消息交接动画；退出演示后立即恢复实时状态。
-- **右键菜单**：打开面板 / 重置位置 / 重置大小（显示当前百分比）/ 外观（跟随系统 / 暗夜 / 日光 / 暖纸，当前项带勾选）/ 演示模式（勾选开关）/ 退出 HUD（退出 HUD 会同时结束本地服务）。
-- **实现**：HUD 本身使用纯 Go 软件光栅器 + GDI 文本蒙版 + Win32 分层窗口（`UpdateLayeredWindow`），不使用 WebView 或第三方 Go 依赖；50ms tick 只做指针/悬停检测、拖动与悬停延时判定（每 100ms 同步工作区与内存快照，跟随系统时每秒检查一次亮暗）；是否重绘由视觉状态签名（主题、视图版本、面板/快捷盘开关、悬停/按下项、提示、说话气泡、点击反应（1.3 秒内只记激活标记）、动画帧序号与帧步长、跨 Agent 消息交接等）决定，签名不变时既不渲染也不调用 `UpdateLayeredWindow`——重绘只发生在动画帧边界与状态变化时，帧率自适应：空闲每 150ms 一帧（约 6.7fps）、活跃每 100ms 一帧（10fps）、点击波浪每 50ms 一帧（20fps）。图标动画为纯 Go 矢量逐帧绘制（呼吸/浮动、眨眼、等待审批圆环呼吸、工作中思考点脉动、说话气泡点、点击起跳与星点、跨 Agent 消息气泡拉出/弧线飞行/落入与收发图标反馈），不依赖 GIF、位图序列或 WebView。Agent 色块角色由 `internal/hud/characters_windows.go` 绘制（Claude 星芒团、Codex 六瓣团、ZCode 圆角 Z、MiniMax 粉橙品牌渐变波浪块与通用蓝灰机器人块为纯矢量，其中 ZCode 原标为单色模板，这里取紫色以便在亮/暗背景都可辨；DeepSeek 复用 `internal/agentlogo` 内嵌的官方蓝鲸 PNG，并用品牌蓝补上原 logo 的眼部镂空）；眼型统一为药丸、弯弧与 `×` 三组（参考图 grokbot 风格），按状态静态切换。官方 Agent Logo 资源同时通过 `/logo/<agent>` 提供给网页面板，署名见 `internal/agentlogo/NOTICE.md`。
+- **右键菜单**可打开面板、重置位置或大小、切换外观与桌面形态、调整不透明度、选择显示器、设置穿透或全屏避让、切换演示模式。「隐藏灵动岛」保留本地服务，「退出 Orbit」结束服务。
+- **渲染与性能**　原生 HUD 使用 Go 光栅器、GDI 文本蒙版和 Win32 分层窗口。可见时每 50 毫秒检查交互，通常每 300 毫秒读取空闲快照，工作和面板交互时约每 100 毫秒读取。普通待机动画步长 150 毫秒，启动一分钟后远离指针的空闲角色降为 350 毫秒。隐藏或全屏避让时停止绘制，保留 200 毫秒的控制检查。贴边缩回后停止动画时钟驱动的重绘。角色与标志来源见 [Agent 素材说明](internal/agentlogo/NOTICE.md)。
 
 ## 网页面板
 
-- 默认在 daemon 进程内的原生 WebView2 窗口中打开：`internal/webview2` 用纯 Go 手写最小 COM 绑定（`ICoreWebView2Environment` / `ICoreWebView2Controller` / `ICoreWebView2` 与创建回调），内嵌 Microsoft 的 x64 `WebView2Loader.dll`（首次使用解到数据目录，见 `internal/webview2/NOTICE.md`），创建 1200×820 的 Win32 窗口（窗口类 `OrbitPanelWindow`、标题 `Orbit`、Orbit 品牌图标，可缩放）。WebView2 使用独立数据目录 `panel-webview2` 并传入与 Edge 回退相同的精简浏览器参数（`--disable-component-extensions-with-background-pages`、`--disable-background-networking`、`--disable-component-update`、`--disable-sync`、`--disable-default-apps`、`--disable-extensions`、`--no-service-autorun`、`--disable-gpu`）；关闭面板窗口会关闭 WebView2 控制器并释放全部 `msedgewebview2.exe` 进程，daemon 继续运行，之后可再次打开。
+- 默认在 独立子进程承载的原生 WebView2 窗口中打开：`internal/webview2` 用纯 Go 手写最小 COM 绑定（`ICoreWebView2Environment` / `ICoreWebView2Controller` / `ICoreWebView2` 与创建回调），内嵌 Microsoft 的 x64 `WebView2Loader.dll`（首次使用解到数据目录，见 `internal/webview2/NOTICE.md`），创建 1200×820 的 Win32 窗口（窗口类 `OrbitPanelWindow`、标题 `Orbit`、Orbit 品牌图标，可缩放）。WebView2 使用独立数据目录 `panel-webview2` 并传入与 Edge 回退相同的精简浏览器参数（`--disable-component-extensions-with-background-pages`、`--disable-background-networking`、`--disable-component-update`、`--disable-sync`、`--disable-default-apps`、`--disable-extensions`、`--no-service-autorun`、`--disable-gpu`）；关闭面板窗口会关闭 WebView2 控制器并释放全部 `msedgewebview2.exe` 进程，daemon 继续运行，之后可再次打开。
 - 启动、HUD 右键「打开面板」、点击会话、快捷操作盘「打开面板」、托盘「打开面板」与再次运行 `orbit.exe` 均复用同一个面板窗口并带到前台：再次运行产生的短命 CLI 进程通过受令牌保护的 `POST /api/panel/open` 通知运行中的 daemon 打开或聚焦窗口，自己不再持有窗口。WebView2 仅在 `windows/amd64` 上启用；WebView2 Runtime 缺失、平台不支持或环境/控制器创建失败时，自动回退 Microsoft Edge 应用窗口（`msedge.exe --app=... --user-data-dir=<数据目录>\panel-edge` 加同一组精简参数，拥有独立任务栏窗口、无地址栏与标签页；标题 `Orbit` / `Orbit · 连接中` / `Orbit · 未连接`，失效旧窗口由新窗口替换，启动单飞锁与跨进程命名信号量启动槽避免重复窗口），Edge 也失败时回退默认浏览器。设置 `ORBIT_PANEL_ENGINE=edge` 可直接跳过 WebView2 使用 Edge 窗口。
 - 外观与性能：面板整份 `style.css` 为哆啦A梦式圆润漫画风——浅蓝纸面、白色大圆角卡片（18–24px）、深蓝 2px 描边、同色系柔和偏移投影（`box-shadow: 3–5px 3–5px 0`）、圆形徽标/圆点/网点（`radial-gradient` 点阵）与稿纸网格背景；章节标题为蓝底白字胶囊（不带装饰圆点），按钮、计数、标签与输入框均为胶囊形；空状态为蓝白星球 + 蓝色卫星 + 蓝色对话气泡 + 蓝色圆点提示条（不再用红色圆点）。保留静态网点与网格，不使用 `backdrop-filter`、`blur`、`drop-shadow`、发光、渐变文字与 `will-change`。样式表内没有任何 `@keyframes` 或过渡，并在全局守卫中禁用所有 `animation` 与 `transition`；背景只有一层静态 `.gridlines`（网格线 + 轻微网点），原先的环境光晕与暗角层已删除。WebView2 的 8 个精简启动参数（含 `--disable-gpu`）保持不变。字体栈以 `"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"` 优先，正文基准 15px，其余字号整体上调 1–2px（并移除仅 macOS 生效的 `-webkit-font-smoothing: antialiased`），沿用 Windows ClearType 渲染。
 - 分为「工作台」（左侧会话列表 + 右侧会话详情的画布式布局）、「任务」（run_task 任务新建与分组列表）与「接入与设置」（Agent 接入列表与 MiniMax Code ACP 托管会话：默认折叠为单行概览，点击卡片展开配置路径、hooks 与操作，再次点击收起）三个视图；原独立「对话」视图已合并进工作台。导航胶囊即时定位，切换视图不播放动画，支持 `#workbench` / `#tasks` / `#setup` 锚点与上次视图记忆（旧 `#chat`、`#roadmap` 锚点与旧会话存储里的 chat / roadmap 视图自动落到「工作台」）。
@@ -162,7 +207,7 @@ go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/o
 
 ### Codex
 
-- 消息投递：会话处于工作中或等待审批时，消息在 `Stop` hook 通过 `decision: "block"` 续跑注入；会话空闲或已完成时通过 `codex queue --thread <id> --message <text> --resume` 加入线程。`codex queue` 默认 2 分钟超时，超时或非零退出标为失败（超时注明结果未确认）；退出 0 的 `delivered` 只表示消息已成功交给 Codex CLI 队列，不代表模型已经处理。
+- 消息投递：会话处于工作中或等待审批时，消息在 `Stop` hook 通过 `decision: "block"` 续跑注入；会话空闲或已完成时通过 `codex queue --thread <id> --message <text> --resume` 加入线程。`--resume` 会尝试恢复线程，未立即恢复时可在下次打开原线程时取件。Windows 上若标准 npm 启动脚本缺少本机二进制，Orbit 会优先使用 PATH 中现有的 `codex.exe`。`codex queue` 默认 2 分钟超时，超时或非零退出标为失败（超时注明结果未确认）；退出 0 的 `delivered` 只表示消息已成功交给 Codex CLI 队列，不代表模型已经处理。
 - 为了不拖慢每次工具调用，没有安装 `PreToolUse` / `PostToolUse`，面板只显示会话级别状态。
 
 ### DeepSeek Harness
@@ -254,16 +299,15 @@ orbit version
 
 ## 构建
 
-需要 Go 1.24 或更高版本，无第三方 Go 依赖：
+编译需要 Go 1.24 或更高版本。构建完整 Windows x64 发布包另需 Python 3.11+ 和 npm。
 
 ```powershell
 go test ./... -count=1
-go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit.exe ./cmd/orbit
-go build -ldflags "-X orbit/internal/version.Version=0.1.3" -o orbit-uninstall.exe ./cmd/orbit-uninstall
+python -B scripts/package_release.py --tag v0.2.0
 go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 ```
 
-未注入版本时，`orbit version` 输出 `dev`。正式发布由 `.github/workflows/release.yml` 按 Git 标签注入版本、交叉编译 Windows 程序、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
+未注入版本时，`orbit version` 输出 `dev`。正式发布由 `.github/workflows/release.yml` 核对标签和插件版本、构建 Windows 程序、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
 
 `cmd/orbit/rsrc_windows_amd64.syso` 已随仓库提供，用于把 `internal/brand/orbit.ico` 嵌入 `orbit.exe` 的文件资源图标；更换图标后需用 MinGW-w64 的 windres 重新生成再编译：
 
@@ -273,11 +317,13 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 
 ## 更新
 
+[升级与回退指南](docs/distribution.md#升级和回退) · [版本说明](docs/release-0.2.0.md)
+
 `orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（先改名为 `orbit.exe.old`，下次启动时清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
 
 ## 边界与已知限制
 
-- 仅支持 Windows 10 / 11（`windows/amd64`）；HUD 只读取主屏工作区（多显示器下不会跟随到副屏），不同系统缩放比例组合下的显示位置未逐一验收。
+- 仅支持 Windows 10 / 11（`windows/amd64`）。支持跨屏停靠，不同 DPI 和独占全屏程序的组合尚未逐一实机验收。
 - 网页以桌面宽度为主设计；窄屏布局（860×820 与 390×844）已用无头 Chrome 验收，未在真实手机浏览器或触屏设备上验收。
 - 跨 Agent 消息、任务与设置数据只保存在本机 `%LOCALAPPDATA%\Orbit`；服务只监听 `127.0.0.1`，`/api/*` 需要访问令牌，并校验回环 `Host` / `Origin`。
 - MiniMax Code 原生 hooks 的审批只能在 MiniMax Code 内处理；面板与 HUD 可直接操作审批的只有 Claude Code / Codex / ZCode 与 ACP 托管会话。
@@ -285,3 +331,6 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 - 未在本机真机验证：Claude Code、DeepSeek Harness 与 `mcode` CLI 的真实会话流程；Codex 交互式会话中的消息续跑（按官方 hooks 文档实现并有接口级测试）；重启客户端后真实 Codex / ZCode 会话之间的完整跨 Agent 来回对话；真实卸载 WebView2 Runtime 的回退路径（已用模拟方式验证自动回退 Edge）；真实 WebView2 面板窗口内的逐项交互（多由无头 Chrome、离屏渲染与单测覆盖）。
 - 完整的已验证清单（逐项测试与验收记录）与未验证边界见 [docs/verification.md](docs/verification.md)。
 
+## 许可与品牌
+
+Copyright (c) 2026 Aiys Explore。软件代码采用 [MIT](LICENSE)，Orbit 品牌、Logo 与原创角色美术[单独保留权利](BRANDING.md)。第三方素材沿用各自的许可。

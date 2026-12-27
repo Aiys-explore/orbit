@@ -9,7 +9,12 @@
     'codex': { color: '#10a37f', accent: '#b4ecd9', deep: '#0b785e', label: 'Codex' },
     'zcode': { color: '#7666ff', accent: '#d6d0ff', deep: '#5242cc', label: 'ZCode' },
     'minimax-code': { color: '#f13d78', accent: '#ffbea0', deep: '#cd2c76', label: 'MiniMax Code' },
-    'deepseek': { color: '#4d6bfe', accent: '#c5d2ff', deep: '#2d48cc', label: 'DeepSeek Harness' }
+    'deepseek': { color: '#4d6bfe', accent: '#c5d2ff', deep: '#2d48cc', label: 'DeepSeek Harness' },
+    'gemini': { color: '#4386ff', accent: '#f54d51', deep: '#225d99', label: 'Gemini CLI' },
+    'cursor': { color: '#707a86', accent: '#d7dbe0', deep: '#506a89', label: 'Cursor' },
+    'opencode': { color: '#7b7670', accent: '#e0dad2', deep: '#292725', label: 'OpenCode' },
+    'copilot': { color: '#647b98', accent: '#c7d3e7', deep: '#1e2530', label: 'GitHub Copilot CLI' },
+    'qwen': { color: '#6e4bf4', accent: '#c7b9ff', deep: '#643eb4', label: 'Qwen Code' }
   };
   const GENERIC = { color: '#7c8aa5', accent: '#cbd5f5', deep: '#53607a', label: 'Agent' };
   const STATES = ['idle', 'working', 'waiting_approval', 'done', 'error'];
@@ -94,6 +99,16 @@
             '<circle cx="42.2" cy="34.9" r="7.1" fill="#4d6bfe"/>' +
           '</g>' +
           eyesMarkup(35.6, 32.2, 0.92));
+      case 'gemini':
+      case 'cursor':
+      case 'opencode':
+      case 'copilot':
+      case 'qwen': {
+        const y = {cursor:37, opencode:40, copilot:43}[agent] || 36;
+        const scale = (agent === 'copilot' || agent === 'opencode') ? .98 : 1;
+        return svgWrap('<image href="/logo/' + agent + '" x="0" y="0" width="72" height="72"/>' +
+          eyesMarkup(36, y, scale));
+      }
       default:
         return svgWrap(
           '<g class="char-logo char-bot shape">' +
@@ -120,9 +135,9 @@
         '<span class="bot-art">' + charMarkup(agent) + '</span>' +
         '<svg class="bot-overlay" viewBox="0 0 72 72" aria-hidden="true">' +
           '<g class="bot-orbit">' +
-            '<circle cx="36" cy="2.5" r="2.4"/>' +
-            '<circle cx="66" cy="54" r="2"/>' +
-            '<circle cx="6" cy="54" r="2"/>' +
+            (agent === 'opencode'
+              ? '<circle cx="4.5" cy="15" r="3.4"/><circle cx="11" cy="5" r="4.2"/><circle cx="21.5" cy="1" r="3"/>'
+              : '<circle cx="36" cy="2.5" r="2.4"/><circle cx="66" cy="54" r="2"/><circle cx="6" cy="54" r="2"/>') +
           '</g>' +
           '<g class="bot-badge">' +
             '<circle class="badge-bg" cx="58" cy="15" r="9.5"/>' +

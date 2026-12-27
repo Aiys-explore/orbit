@@ -33,6 +33,8 @@ type Host struct {
 	browserArgs []string
 	mu          sync.Mutex
 	cur         *session
+	queue       chan *session
+	closeEpoch  uint64
 }
 
 // New creates a host rooted at dataDir. browserArgs are passed to the
@@ -45,68 +47,116 @@ func New(dataDir string, browserArgs []string) *Host {
 // window. It waits until the WebView2 controller has been created or fails.
 func (h *Host) Open(rawURL string) error {
 	h.mu.Lock()
-	s := h.cur
-	if s != nil {
-		select {
-		case <-s.done:
-			s = nil
-			h.cur = nil
-		default:
-		}
-	}
-	if s != nil && s.isClosed() {
-		h.mu.Unlock()
-		<-s.done
+	epoch := h.closeEpoch
+	h.mu.Unlock()
+	retried := false
+	for {
 		h.mu.Lock()
-		if h.cur == s {
-			h.cur = nil
+		if epoch != h.closeEpoch {
+			h.mu.Unlock()
+			return nil // Explicit shutdown must not launch the browser fallback.
 		}
-		s = nil
-	}
-	if s != nil {
+		s := h.cur
+		created := s == nil
+		if created {
+			s = newSession(rawURL, h.dataDir, h.browserArgs)
+			h.cur = s
+			if h.queue == nil {
+				h.queue = make(chan *session, 1)
+				go h.servePanels(h.queue)
+			}
+			h.queue <- s
+		}
 		h.mu.Unlock()
+		if !created && s.isClosed() {
+			// Another opener may win while this STA finishes. Recheck h.cur
+			// instead of replacing that opener's live controller.
+			select {
+			case <-s.done:
+				h.mu.Lock()
+				if h.cur == s {
+					h.cur = nil
+				}
+				h.mu.Unlock()
+				continue
+			case <-time.After(panelReadyWait):
+				return fmt.Errorf("等待 WebView2 面板关闭超时")
+			}
+		}
 		if err := s.waitReady(); err != nil {
+			s.postClose()
+			// WebView2 can reject initialization during profile teardown.
+			// Let the old STA finish, then retry once before Edge fallback.
+			if _, ok := err.(creationError); ok && !retried {
+				retried = true
+				time.Sleep(350 * time.Millisecond)
+				continue
+			}
+			h.mu.Lock()
+			stopped := epoch != h.closeEpoch
+			h.mu.Unlock()
+			if stopped {
+				return nil
+			}
 			return err
 		}
-		if s.postFocus() {
+		if created || s.postFocus() {
 			return nil
 		}
-		return h.Open(rawURL)
-	}
-	s = newSession(rawURL, h.dataDir, h.browserArgs)
-	h.cur = s
-	h.mu.Unlock()
-	go s.run()
-	go func() {
-		<-s.done
-		h.mu.Lock()
-		if h.cur == s {
-			h.cur = nil
+		if !s.isClosed() {
+			return fmt.Errorf("无法激活 WebView2 面板")
 		}
-		h.mu.Unlock()
-	}()
-	if err := s.waitReady(); err != nil {
-		s.postClose()
-		h.mu.Lock()
-		if h.cur == s {
-			h.cur = nil
-		}
-		h.mu.Unlock()
-		return err
 	}
-	return nil
 }
 
-// Close closes the panel window if it is open.
+// Keep one Win32 thread for a burst of opens. Each window still releases
+// its controller, environment and COM apartment before the next one.
+// Retire the thread when idle instead of circulating STA state in Go's pool.
+func (h *Host) servePanels(queue chan *session) {
+	runtime.LockOSThread()
+	for {
+		select {
+		case s, ok := <-queue:
+			if !ok {
+				return
+			}
+			s.run()
+			h.mu.Lock()
+			if h.cur == s {
+				h.cur = nil
+			}
+			h.mu.Unlock()
+		case <-time.After(30 * time.Second):
+			h.mu.Lock()
+			idle := len(queue) == 0
+			if idle && h.queue == queue {
+				h.queue = nil
+			}
+			h.mu.Unlock()
+			if idle {
+				return
+			}
+		}
+	}
+}
+
+// Close leaves the session published until teardown completes. No other
+// opener can race cleanup or reuse the user-data folder prematurely.
 func (h *Host) Close() {
 	h.mu.Lock()
+	h.closeEpoch++
 	s := h.cur
-	h.cur = nil
+	if s != nil {
+		s.postClose()
+	}
+	if h.queue != nil {
+		close(h.queue)
+		h.queue = nil
+	}
 	h.mu.Unlock()
 	if s == nil {
 		return
 	}
-	s.postClose()
 	select {
 	case <-s.done:
 	case <-time.After(2 * time.Second):
@@ -261,7 +311,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			return 0
 		case wmDestroy:
 			s.cleanup()
-			procPostQuitMessage.Call(0)
+			if s.pumping {
+				procPostQuitMessage.Call(0)
+			}
 			return 0
 		case wmDpiChanged:
 			if lParam != 0 {

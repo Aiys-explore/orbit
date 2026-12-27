@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "exec": "C:/REPLACE_WITH_YOUR_ORBIT_FOLDER/orbit.exe",
+        "args": [
+          "hook",
+          "--agent",
+          "copilot"
+        ],
+        "timeoutSec": 3
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "exec": "C:/REPLACE_WITH_YOUR_ORBIT_FOLDER/orbit.exe",
+        "args": [
+          "hook",
+          "--agent",
+          "copilot"
+        ],
+        "timeoutSec": 3
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "exec": "C:/REPLACE_WITH_YOUR_ORBIT_FOLDER/orbit.exe",
+        "args": [
+          "hook",
+          "--agent",
+          "copilot"
+        ],
+        "timeoutSec": 3
+      }
+    ],
+    "SessionEnd": [
+      {
+        "type": "command",
+        "exec": "C:/REPLACE_WITH_YOUR_ORBIT_FOLDER/orbit.exe",
+        "args": [
+          "hook",
+          "--agent",
+          "copilot"
+        ],
+        "timeoutSec": 3
+      }
+    ]
+  }
+}

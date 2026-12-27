@@ -106,6 +106,8 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			fl = th.redText
 		}
 		te.drawLine(c, sc.flash, int(math.Round(rowX+2)), int(math.Round(fy)), 13, 400, fl, 1, int(rowW-4))
+	} else if sc.glance.Primary != "" {
+		drawGlance(c, te, sc, th, int(math.Round(rowX+2)), int(math.Round(fy)), int(rowW-4))
 	} else {
 		hint := "点状态区收起 · 悬停胶囊看详情"
 		if len(workingSessions(sc.view.sessions)) > 0 {
