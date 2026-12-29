@@ -158,6 +158,7 @@ func drainJobOnExit(cmd *exec.Cmd, job syscall.Handle) {
 // timeout terminates the whole cmd/powershell/codex process tree, not just the
 // direct child. Closing the job after Wait also reaps any remaining descendants.
 func runCodexQueueCommand(_ context.Context, cmd *exec.Cmd) ([]byte, error) {
+	hideBackgroundConsole(cmd)
 	job, err := newKillOnCloseJob()
 	if err != nil {
 		// If the job cannot be created, fall back to the direct process kill
@@ -197,4 +198,14 @@ func runCodexQueueCommand(_ context.Context, cmd *exec.Cmd) ([]byte, error) {
 	}
 	err = cmd.Wait()
 	return out.Bytes(), err
+}
+
+// Preserve the custom CmdLine used by batchCommand and any existing flags.
+func hideBackgroundConsole(cmd *exec.Cmd) {
+	const createNoWindow = 0x08000000
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags |= createNoWindow
 }

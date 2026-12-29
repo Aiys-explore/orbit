@@ -103,6 +103,7 @@ func newTaskCmd(ctx context.Context, path string, args []string) (*exec.Cmd, err
 // queue helper, Job Object setup failures are reported instead of silently
 // running the command outside a job.
 func runTaskProcess(ctx context.Context, cmd *exec.Cmd) taskProcessResult {
+	hideBackgroundConsole(cmd)
 	outBuf := &limitedBuffer{limit: taskMaxCaptureBytes}
 	errBuf := &limitedBuffer{limit: taskMaxCaptureBytes}
 	cmd.Stdout = outBuf
