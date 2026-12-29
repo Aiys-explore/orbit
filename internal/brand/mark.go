@@ -197,6 +197,15 @@ func markClamp01(v float64) float64 {
 // the same order as the SVG: body ink stroke, body fill, capsule eyes, dot
 // ink ring, dot fill.
 func MarkSample(x, y, pxScale float64, pal MarkPalette) color.NRGBA {
+	return sampleMark(x, y, pxScale, pal, true)
+}
+
+// MarkBodySample leaves the eyes to the animated HUD.
+func MarkBodySample(x, y, pxScale float64, pal MarkPalette) color.NRGBA {
+	return sampleMark(x, y, pxScale, pal, false)
+}
+
+func sampleMark(x, y, pxScale float64, pal MarkPalette, eyes bool) color.NRGBA {
 	// Body stroke spans x 3..61, y 5.5..59; the dot stroke reaches x 62.4,
 	// y 4.4. Reject everything outside that envelope.
 	if x < 2 || x > 63 || y < 3 || y > 61 {
@@ -221,7 +230,9 @@ func MarkSample(x, y, pxScale float64, pal MarkPalette) color.NRGBA {
 	body := polygonSDF(markBodyPoly, x, y)
 	over(pal.Ink, covAt(body-MarkBodyStrokeW/2))
 	over(pal.Body, covAt(body))
-	over(pal.Ink, covAt(markEyesSDF(x, y)))
+	if eyes {
+		over(pal.Ink, covAt(markEyesSDF(x, y)))
+	}
 
 	dot := math.Hypot(x-MarkDotCX, y-MarkDotCY) - MarkDotR
 	over(pal.Ink, covAt(dot-MarkDotStrokeW/2))

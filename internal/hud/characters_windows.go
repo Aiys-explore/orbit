@@ -64,8 +64,12 @@ func blinkClosure(t, seed float64) float64 {
 func drawGrokEyes(c *canvas, X, Y func(float64) float64, u, fx, fy, fs, gap float64, ink color, status model.Status, t, seed, react float64, anim botAnim) {
 	s := fs * u
 	if !anim.sleeping {
-		fx += 3.2 * fs * anim.lookX
-		fy += 2.4 * fs * anim.lookY
+		gx, gy := 3.2, 2.4
+		if anim.tracking {
+			gx, gy = 5.35, 3.8
+		}
+		fx += gx * fs * anim.lookX
+		fy += gy * fs * anim.lookY
 	}
 	exL, exR := X(fx-gap), X(fx+gap)
 	cy := Y(fy)
@@ -155,6 +159,13 @@ func drawCharacter(c *canvas, agent string, status model.Status, bx, by, u, t, s
 	Y := func(v float64) float64 { return by + (v-36)*u }
 	fx, fy, fs, gap := 36.0, 36.0, 1.0, 5.4
 	switch agent {
+	case "orbit":
+		th := anim.theme
+		if th == nil {
+			th = &lightPalette
+		}
+		c.drawLogoSpriteXform(orbitBody(th.logoPalette), bx, by, 60*u, 0, 1, 1, 1)
+		fy, gap = 31.8, 6.1
 	case "claude":
 		drawClaudeHead(c, X, Y, u, pal, status, react, anim.pose)
 	case "codex":

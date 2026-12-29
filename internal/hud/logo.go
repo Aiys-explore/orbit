@@ -27,6 +27,13 @@ type logoRaster struct {
 // geometry keeps the HUD mark identical to the exported PNG, ICO and SVG
 // while the body, ink and dot colors come from the active HUD theme.
 func drawOrbitMark(c *canvas, x, y, size float64, pal brand.MarkPalette) {
+	paintMark(c, x, y, size, pal, false)
+}
+func paintMark(c *canvas, x, y, size float64, pal brand.MarkPalette, animated bool) {
+	sample := brand.MarkSample
+	if animated {
+		sample = brand.MarkBodySample
+	}
 	if size <= 1 {
 		return
 	}
@@ -36,13 +43,31 @@ func drawOrbitMark(c *canvas, x, y, size float64, pal brand.MarkPalette) {
 		v := (float64(py) + 0.5 - y) / scale
 		for px := x0; px < x1; px++ {
 			u := (float64(px) + 0.5 - x) / scale
-			s := brand.MarkSample(u, v, scale, pal)
+			s := sample(u, v, scale, pal)
 			if s.A == 0 {
 				continue
 			}
 			c.blendAt(px, py, color{float64(s.R), float64(s.G), float64(s.B)}, float64(s.A)/255)
 		}
 	}
+}
+
+// The HUD uses a fixed set of palettes. Rasterize the bubble once per
+// palette, not once per animated frame. The eyes stay independent.
+var orbitBodies sync.Map // brand.MarkPalette -> *logoRaster
+
+func orbitBody(pal brand.MarkPalette) *logoRaster {
+	if cached, ok := orbitBodies.Load(pal); ok {
+		return cached.(*logoRaster)
+	}
+	const n = logoRasterSize
+	c := newCanvas(n, n)
+	paintMark(c, 0, 0, n, pal, true)
+	r := &logoRaster{w: n, h: n, pix: c.pix}
+	r.small = r.half()
+	r.small.small = r.small.half()
+	cached, _ := orbitBodies.LoadOrStore(pal, r)
+	return cached.(*logoRaster)
 }
 
 var agentRasterCache struct {

@@ -298,6 +298,9 @@ func (h *hudWindow) tick(now time.Time) {
 		valid = ok != 0
 	}
 	if valid {
+		if h.mouseX != pt.X || h.mouseY != pt.Y {
+			h.cursorMoved = now
+		}
 		h.mouseX, h.mouseY = pt.X, pt.Y
 		h.updateDrag(pt)
 	} else {
@@ -394,7 +397,7 @@ func (h *hudWindow) tick(now time.Time) {
 	h.refreshTheme(now)
 	key := h.sceneKey(now)
 	if key != h.lastKey || h.renderDirty {
-		h.render(now, px, py)
+		h.render(now, px, py, valid && !h.transparent)
 		h.lastKey = key
 		h.renderDirty = false
 	}
@@ -456,6 +459,17 @@ func (h *hudWindow) animStep(now time.Time) time.Duration {
 	if len(h.flights) > 0 && !h.dock.Still && !h.dock.QuietIdle && !h.lay.dock.compact() {
 		return pokeAnimStep
 	}
+	// Keep distant gaze, but reserve 20 Hz for close pointer motion.
+	recentlyMoved := !h.dock.QuietIdle && !h.transparent && !h.cursorMoved.IsZero() && now.Sub(h.cursorMoved) < 350*time.Millisecond
+	near := false
+	if !h.transparent && h.haveLayout && !h.dock.QuietIdle {
+		c := h.lay.capsule
+		x, y := float64(h.mouseX)-h.lay.originX, float64(h.mouseY)-h.lay.originY
+		near = math.Hypot(x-clampRange(x, c.x, c.x+c.w), y-clampRange(y, c.y, c.y+c.h)) < 170*h.lay.scaleFactor()
+	}
+	if recentlyMoved && near {
+		return pokeAnimStep
+	}
 	if h.open > 0.01 || h.quickVis > 0.01 || h.demoMode {
 		return activeAnimStep
 	}
@@ -475,12 +489,11 @@ func (h *hudWindow) animStep(now time.Time) time.Duration {
 	if h.overCapsule {
 		return activeAnimStep
 	}
-	if !h.transparent && h.haveLayout && !h.dock.QuietIdle {
-		c := h.lay.capsule
-		x, y := float64(h.mouseX)-h.lay.originX, float64(h.mouseY)-h.lay.originY
-		if math.Hypot(x-clampRange(x, c.x, c.x+c.w), y-clampRange(y, c.y, c.y+c.h)) < 170*h.lay.scaleFactor() {
-			return activeAnimStep
-		}
+	if near || recentlyMoved || h.view.sum.Error > 0 || h.view.orbitStatus(now) == model.StatusDone {
+		return activeAnimStep
+	}
+	if !h.dock.QuietIdle && !h.cursorMoved.IsZero() && now.Sub(h.cursorMoved) < time.Minute {
+		return idleAnimStep
 	}
 	if !h.start.IsZero() && now.Sub(h.start) > time.Minute {
 		return 350 * time.Millisecond
@@ -544,7 +557,7 @@ func (h *hudWindow) sceneKey(now time.Time) string {
 	return fmt.Sprintf("%s|%s|%d|%d|%d|%d|%v|%v|%v|%s|%s|%s|%s|%s|%s|%s",
 		h.themeKey, normalizeTheme(h.dock.Theme), h.viewGen, h.quickIdx, open, quick,
 		h.pinned, h.dragging, h.quickOn, h.hoverKey, h.pressKey, flash, h.talkKey(now), poke,
-		h.animKey(now), h.flightKey())
+		h.animKey(now)+string(h.view.orbitStatus(now)), h.flightKey())
 }
 
 // refreshTheme resolves the configured appearance to a concrete palette.
@@ -574,10 +587,15 @@ func (h *hudWindow) setThemeChoice(key string, now time.Time) {
 	h.setFlash("已切换外观："+themeLabel(key), false, now)
 }
 
-func (h *hudWindow) render(now time.Time, px, py float64) {
+func (h *hudWindow) render(now time.Time, px, py float64, valid bool) {
+	if h.tracks == nil {
+		h.tracks = make(map[string]eyeTrack)
+	}
 	sc := scene{
-		greeting: h.greeting.animation,
-		glance:   h.glance, showQuota: h.showQuota,
+		tracks:      h.tracks,
+		cursorMoved: h.cursorMoved,
+		greeting:    h.greeting.animation,
+		glance:      h.glance, showQuota: h.showQuota,
 		quiet:        h.dock.QuietIdle && h.animStep(now) >= idleAnimStep,
 		view:         h.view,
 		lay:          &h.lay,
@@ -598,7 +616,7 @@ func (h *hudWindow) render(now time.Time, px, py float64) {
 		flashBad:     h.flashBad,
 		flashUntil:   h.flashUntil,
 		dragging:     h.dragging,
-		pointerValid: true,
+		pointerValid: valid,
 		pointerX:     px,
 		pointerY:     py,
 	}

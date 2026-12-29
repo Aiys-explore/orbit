@@ -66,6 +66,8 @@ func agentSeed(agent string) float64 {
 
 // botAnim carries the per-mark animation inputs beyond time and status.
 type botAnim struct {
+	theme    *hudPalette
+	tracking bool
 	talking  bool
 	action   string
 	pose     idlePose
@@ -257,7 +259,7 @@ func drawBot(c *canvas, agent string, status model.Status, cx, cy, size, t float
 	if anim.still {
 		// Freeze both the local clock and independently timed interactions.
 		t = 0
-		anim = botAnim{still: true, sleeping: anim.sleeping, talking: anim.talking || anim.sendOn || anim.recvOn}
+		anim = botAnim{theme: anim.theme, still: true, sleeping: anim.sleeping, talking: anim.talking || anim.sendOn || anim.recvOn}
 	}
 	react := anim.reaction()
 	anim.sleeping = anim.sleeping && (status == model.StatusIdle || status == model.StatusDone) &&
@@ -296,10 +298,15 @@ func drawBot(c *canvas, agent string, status model.Status, cx, cy, size, t float
 		if d > 0 || anim.hovered {
 			blend = anim.idleBlend
 			gain := 1.5 / (1 + 0.5*d)
+			if anim.tracking {
+				gain = 1
+			}
 			anim.lookX *= gain
 			anim.lookY *= gain
-			bx += 1.3 * anim.lookX * u
-			by += 0.85 * anim.lookY * u
+			if !anim.tracking {
+				bx += 1.3 * anim.lookX * u
+				by += 0.85 * anim.lookY * u
+			}
 		}
 		if blend > 0 && status == model.StatusIdle && react < 0 && !anim.talking {
 			g := idleActionGesture(agent, anim.action, t, seed)
@@ -315,8 +322,10 @@ func drawBot(c *canvas, agent string, status model.Status, cx, cy, size, t float
 			}
 			bx += g.dx * rest * u
 			by += g.dy * rest * u
-			anim.lookX += g.lookX * rest
-			anim.lookY += g.lookY * rest
+			if !anim.tracking {
+				anim.lookX += g.lookX * rest
+				anim.lookY += g.lookY * rest
+			}
 			anim.eyeOpen = g.eyeOpen * rest
 		}
 		if anim.hovered {

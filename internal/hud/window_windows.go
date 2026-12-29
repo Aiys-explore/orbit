@@ -239,6 +239,8 @@ type hudWindow struct {
 	greeting greetingState
 
 	mouseX, mouseY int32
+	tracks         map[string]eyeTrack
+	cursorMoved    time.Time
 	hoveredInside  bool
 	overCapsule    bool
 	overPanel      bool

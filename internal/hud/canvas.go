@@ -68,6 +68,7 @@ type canvas struct {
 	pix  []uint32
 	// Reused only within one drawScene, never shared across windows.
 	iconBackdrop []uint32
+	avatar       *canvas
 }
 
 func newCanvas(w, h int) *canvas {

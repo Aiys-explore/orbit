@@ -43,6 +43,8 @@ type sceneFlight struct {
 }
 
 type scene struct {
+	tracks       map[string]eyeTrack
+	cursorMoved  time.Time
 	greeting     greetingAnimation
 	glance       Glance
 	showQuota    bool
@@ -239,8 +241,6 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			case "right":
 				lx = CanvasW - 23*s
 			}
-		} else if !dock.Still {
-			ly += 1.15 * s * math.Sin(sc.elapsed()*2.3)
 		}
 	}
 	if hoverKind == capHitLogo {
@@ -254,16 +254,26 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			}
 		}
 	}
-	drawLogo(c, lx, ly, logo, th)
+	status := sc.view.orbitStatus(sc.now)
+	cx, cy := lx+logo/2, ly+logo/2
+	gx, gy := sc.gaze("orbit", cx, cy-logo*.05, logo)
+	orbitAnim := botAnim{theme: th, tracking: true, lookX: gx, lookY: gy, still: dock.Still || dock.Mode == "edge", hovered: hoverKind == capHitLogo, dragging: sc.dragging}
+	if dock.QuietIdle {
+		orbitAnim.action = actionCalm
+	}
+	drawCapsuleBot(c, "orbit", status, cx, cy, logo, sc.elapsed(), orbitAnim)
 	if (!sc.lay.horizontal || !dock.showStatus()) && sc.view.sum.Pending > 0 {
 		bx, by := lx+logo-4*s, ly+4*s
+		if status == model.StatusError {
+			by = ly + logo - 4*s
+		}
 		br := 8.5 * s
 		c.fillCircle(bx+1*s, by+1.5*s, br, th.shadow, th.shadowAlpha)
 		c.fillCircle(bx, by, br, th.yellow, 1)
 		c.strokeArc(bx, by, br, 1.4*s, -math.Pi, math.Pi, th.outline, th.outlineAlpha)
 		te.drawCentered(c, fmt.Sprintf("%d", sc.view.sum.Pending), bx, int(math.Round(by)),
 			scaledFontPx(11, s), 400, th.onYellow, 1)
-	} else if sc.view.sum.Pending == 0 && sc.glance.Level > 0 && dock.Mode != "float" && dock.Mode != "edge" {
+	} else if (status == model.StatusIdle || status == model.StatusWorking) && sc.view.sum.Pending == 0 && sc.glance.Level > 0 && dock.Mode != "float" && dock.Mode != "edge" {
 		col := th.yellow
 		if sc.glance.Level == 2 {
 			col = th.redText
@@ -294,10 +304,11 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		if hoverKind == capHitAgent && hoverID == "" {
 			c.fillCircle(slotStartX, slotStartY, slot*0.44, th.rowHover, th.rowHoverAlpha*1.8)
 		}
-		drawBot(c, "", model.StatusIdle, slotStartX, slotStartY, bsize, botTime, botAnim{
-			pokeOn:      reactPoke >= 0,
+		gx, gy := sc.gaze("", slotStartX, slotStartY, bsize)
+		drawCapsuleBot(c, "", model.StatusIdle, slotStartX, slotStartY, bsize, botTime, botAnim{
+			tracking: true, lookX: gx, lookY: gy, pokeOn: reactPoke >= 0,
 			pokeElapsed: reactPoke,
-			still:       dock.Still, hovered: hoverKind == capHitAgent, sleeping: botTime > 60 && hoverKind == "",
+			still:       dock.Still, hovered: hoverKind == capHitAgent, sleeping: botTime > 60 && hoverKind == "" && sc.now.Sub(sc.cursorMoved) > time.Minute,
 		})
 	} else {
 		for i, m := range sc.lay.marks {
@@ -311,14 +322,18 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			if moving && participant && !sc.dragging {
 				gaze = bubble.gaze(dx, dy, f.p)
 			}
-			lookX, lookY, idleBlend := 0.0, 0.0, 0.0
+			lookX, lookY := sc.gaze(m.Agent, dx, dy, bsize)
+			idleBlend := 0.0
 			if sc.pointerValid && !sc.dragging {
-				lookX, lookY, idleBlend = pointerGaze((sc.pointerX-dx)/s, (sc.pointerY-dy)/s)
+				_, _, idleBlend = pointerGaze((sc.pointerX-dx)/s, (sc.pointerY-dy)/s)
+			}
+			if m.Status == model.StatusDone {
+				m.Status = sc.view.completionStatus(m.Agent, sc.now)
 			}
 			sleeping := false
 			if m.Status == model.StatusIdle && hoverKind == "" && !sc.talking[m.Agent] && !participant {
 				if session, ok := preferredSession(sc.view.sessions, m.Agent); ok {
-					sleeping = sc.now.UnixMilli()-sessionActivity(session) > 60000
+					sleeping = sc.now.Sub(sc.cursorMoved) > time.Minute && sc.now.UnixMilli()-sessionActivity(session) > 60000
 				}
 			}
 			action := dock.IdleActions.choice(m.Agent)
@@ -327,7 +342,8 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 			if dock.QuietIdle || sc.view.sum.Pending > 0 || len(sc.view.approvals) > 0 {
 				action = actionCalm
 			}
-			drawBot(c, m.Agent, m.Status, dx, dy, bsize, botTime, botAnim{
+			drawCapsuleBot(c, m.Agent, m.Status, dx, dy, bsize, botTime, botAnim{
+				tracking:    true,
 				greeting:    sc.greeting.sample(m.Agent, sc.now, sc.lay.horizontal),
 				idleBlend:   idleBlend,
 				action:      action,
