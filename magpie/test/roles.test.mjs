@@ -32,6 +32,7 @@ for (const plugin of [true, false]) {
       w.eval(read('ui.js'))
       $('[data-view=appearance]').click()
     } else {
+      w.scrollTo = ()=>{}
       w.matchMedia = () => ({matches:false, addEventListener(){}})
       w.EventSource = class { addEventListener(type,fn){ if (type==='state') fn({data:'{}'}) } }
       w.HTMLElement.prototype.scrollIntoView = () => {}
@@ -39,7 +40,10 @@ for (const plugin of [true, false]) {
         if (url === '/api/hud' && opts.body) apply(JSON.parse(opts.body))
         return {ok:true, json:async () => ({dock:{...dock},screens:[]})}
       }
-      w.eval(read('bot.js'))
+      for (const el of w.document.querySelectorAll('script[src]')) {
+        const file = el.getAttribute('src').split('/').pop()
+        if (file !== 'app.js') w.eval(read(file))
+      }
       w.eval(read('app.js'))
       $('#hud-toggle').click()
       await wait(10)

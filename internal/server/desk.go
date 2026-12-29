@@ -220,8 +220,10 @@ func (p *deskData) matches(sess model.Session) bool {
 	if sess.IsInternal() || !localDeskPath(sess.CWD) {
 		return false
 	}
+	cwd := deskLongPath(sess.CWD)
 	for _, root := range p.Folders {
-		if !deskInside(root, sess.CWD) {
+		root = deskLongPath(root)
+		if !deskInside(root, cwd) {
 			continue
 		}
 		real, err := filepath.EvalSymlinks(sess.CWD)

@@ -23,7 +23,7 @@
   <a href="magpie/README.md">Magpie 插件安装指南</a>
 </p>
 
-[English guide](README.en.md) · [安装与回退](docs/distribution.md) · [版本说明](docs/release-0.2.2.md)
+[English guide](README.en.md) · [安装与回退](docs/distribution.md) · [版本说明](docs/release-0.2.3.md)
 
 **让桌面上的几个小角色告诉你，谁在工作、谁在等你。** Orbit 把 Claude Code、Codex、ZCode、MiniMax Code 和 DeepSeek Harness 的会话放在一起。移近角色看进度，点角色回到会话，遇到审批可在原生面板处理。保留暗夜、日光和暖纸三套主题。
 
@@ -72,7 +72,7 @@
 
 ![Magpie 插件外观页，使用隔离测试环境](docs/media/magpie-appearance.png)
 
-## [Orbit 0.2.2 · 我的工作](docs/release-0.2.2.md)
+## [Orbit 0.2.3 · 我的工作](docs/release-0.2.3.md)
 
 从「我的工作」查看下一步、等待事项和交付记录。可以把多段会话拖到同一项工作，也可以只接收会话通知。打开工作时间线可追溯原始回复和依赖，切到项目时间线查看并行工作。
 
@@ -101,7 +101,7 @@
 
 ### 方式一：下载发布版（推荐，无需安装 Go）
 
-前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.2 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
+前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.3 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
 
 - 系统要求：Windows 10 / 11 x64。
 - `orbit.exe` 未做代码签名，首次运行若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
@@ -113,7 +113,7 @@
 需要 Go 1.24 或更高版本（详见下方「构建」）：
 
 ```powershell
-go build -ldflags "-X orbit/internal/version.Version=0.2.2" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
+go build -ldflags "-X orbit/internal/version.Version=0.2.3" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
 .\.orbit-build-c\local\orbit.exe
 ```
 
@@ -313,7 +313,7 @@ orbit version
 
 ```powershell
 go test ./... -count=1
-python -B scripts/package_release.py --tag v0.2.2
+python -B scripts/package_release.py --tag v0.2.3
 go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 ```
 
@@ -327,7 +327,7 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 
 ## 更新
 
-[升级与回退指南](docs/distribution.md#升级和回退) · [版本说明](docs/release-0.2.2.md)
+[升级与回退指南](docs/distribution.md#升级和回退) · [版本说明](docs/release-0.2.3.md)
 
 `orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（先改名为 `orbit.exe.old`，下次启动时清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
 

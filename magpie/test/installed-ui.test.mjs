@@ -44,7 +44,10 @@ const fixture = (plugin, title, run, initialDock={}) => test((plugin?'Magpie':'W
       if (response) return response
       return {ok:true,json:async()=>url==='/api/state'?snapshot:url==='/api/hud'?{dock:{...dock},screens:[]}:{}}
     }
-    w.eval(read('bot.js'))
+    for (const el of w.document.querySelectorAll('script[src]')) {
+        const file = el.getAttribute('src').split('/').pop()
+        if (file !== 'app.js') w.eval(read(file))
+      }
     w.eval(read('app.js'))
     $('#hud-toggle').click()
     await wait(15)
@@ -405,7 +408,8 @@ fixture(false,'五个客户端配对后均不能审批、接任务或跳转，�
     assert(!$('.th-send').disabled)
     $('.th-open').click()
   }
-  $('.nav-tab[data-view=tasks]').click()
+  $('#chat-timeline').click()
+  $('#dispatch-show').click()
   await wait(10)
   assert.equal(all('.task-card').length,1)
   assert.match($('.task-open').textContent,/Codex/)
