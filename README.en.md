@@ -1,58 +1,67 @@
-# Orbit
+![Orbit · Many agents. One workbench. Local-first on Windows.](docs/media/overview-en.png)
 
-[中文](README.md) · [Release notes](docs/release-0.2.5.md) · [Magpie recording](docs/media/magpie-0.2.0.mp4)
+<p align="center">
+  <a href="https://github.com/Aiys-explore/orbit/releases/latest/download/orbit-windows-amd64.zip"><strong>Download for Windows</strong></a>　·　<a href="docs/guide.en.md#choose-an-entry-point">Magpie plugin</a>　·　<a href="docs/guide.en.md">User guide</a>　·　<a href="https://github.com/Aiys-explore/orbit/releases">Releases</a>　·　<a href="README.md">中文</a>
+</p>
 
-Orbit gives each coding agent a small animated character on your Windows desktop. Hover to check progress, click a character to return to a session, or review a pending request in the native panel. Connect Claude Code, Codex, ZCode, MiniMax Code or DeepSeek Harness. The workbench also supports cross-agent messaging, MCP, ACP and one-off headless tasks.
+Orbit brings conversations from different agents together around the work they share. Desktop characters show who’s busy. The workbench shows **what needs your decision, what’s blocked and what’s done**.
 
-![Five native HUD modes with demo data](docs/media/orbit-modes-0.2.0.gif)
+## See what needs your attention
 
-### Quiet background tasks in 0.2.5
+Open **My Work** (我的工作) to see your projects side by side. The illustrator is waiting for the client’s colors. The new handbook is ready for your final review.
 
-On Windows, Orbit now suppresses terminal windows when running automatic analysis, starting background tasks or delivering messages to Codex. Existing settings still apply.
+![Board showing work in progress, a blocked illustration, a handbook awaiting review and two completed items](docs/media/work-board.png)
 
-### Desktop avatars in 0.2.4
+### One handbook, two agents, one timeline
 
-The blue Orbit avatar shows the highest-priority status across monitored sessions, even in mini mode. Errors take priority over pending approvals and active work. All ten agent avatars sway gently when idle and follow the pointer with their eyes. The capsule refreshes less often when the pointer moves farther away.
+Codex fixes the links in the table of contents and checks all 24 pages. MiniMax Code tests the mobile layout and spots two outdated images in the appendix. Once Codex replaces them, open the original conversation from **Needs my review** (待我处理) to check the preview.
 
-### Installed clients and status events
+![The handbook timeline combines three replies from two conversations, newest first](docs/media/my-work.png)
 
-The desktop, workbench and Magpie plugin list detected clients, including clients with no active session. Detection checks known commands and configuration locations. Leftover directories can cause false positives. Custom paths can be missed. Restart Orbit after changing the system PATH. Detection alone does not install integrations.
+*These screenshots show the standalone app’s Chinese interface with fictional projects. Drag conversations onto the same work item, or keep a conversation out of the board and receive notifications only.*
 
-Orbit 0.2.0 also accepts status events from Gemini CLI, Cursor, Qwen Code, OpenCode v2 and GitHub Copilot CLI. The first three have opt-in configuration with backups beside existing files. The last two use [manual examples](examples/status-bridges/README.md). Their status hooks forward event names and session IDs only. To exchange messages, merge the MCP fragment from the workbench, run `request_pairing` in the intended chat, then enter its eight-character code for that session within two minutes. A paired assistant can call `list_sessions`, `send_message`, `read_inbox` and `get_replies`. With `read_inbox` and `wait: 20`, an idle client can wait up to 20 seconds for new mail. A gold envelope indicates pending mail. This does not launch a closed client. Pairing expires after eight hours and grants no approval or task tools. These five integrations were tested with synthetic clients. Local Codex and MiniMax Code were also tested with real client processes and a loopback model fixture.
+## From a desktop alert to a handoff
 
-The native WebView2 window now runs in a separate child process that exits when the window closes. Hover near an idle character for a greeting, or use the desktop menu to choose one of two gestures or simple idle motion for each character.
-
-## Choose an entry point
-
-Find the latest version on [GitHub Releases](https://github.com/Aiys-explore/orbit/releases). The Windows x64 builds are unsigned. Compare the ZIP's SHA-256 with a trusted copy of the matching manifest before opening it.
-
-| Download | First launch |
+| Desktop characters | Cross-agent messages |
 | --- | --- |
-| `orbit-windows-amd64.zip` | Extract to a permanent folder and open `orbit.exe`. Under 接入与设置, choose the agents you want to connect. |
-| `orbit-magpie-windows-amd64.zip` | Extract to a writable folder. With Magpie installed, run `Install-Orbit.cmd` and confirm only if you trust the package. The script starts Orbit and installs the plugin locally. For manual installation, run `magpie plugin add "$PWD"` inside the extracted `orbit-desktop-companion` folder in PowerShell. |
+| ![Five ways to display the desktop characters](docs/media/orbit-modes-0.2.0.gif) | ![Simulated mailbox exchange between Codex and Gemini](docs/media/orbit-handoff-rc8.gif) |
+| Hover for progress, click to return to a session and approve or deny supported requests from the panel. | With MCP configured, one agent can message another session and collect its reply. The animation shows paired inboxes in action. |
 
-Both entry points reuse one local instance. If you need Orbit to keep running when Magpie closes, launch the standalone EXE **before** opening Magpie. Windows can terminate processes started by the plugin when the host exits. Finish active tasks before changing launch order or upgrading.
+**Work tracking** · Switch between a focused list and the full board. Trace a decision by work item, conversation or project, then hand the next step to an agent.
 
-## Make it yours
+**Projects and clients** · Link local folders, track parallel work on a project timeline and set reminders for recurring tasks. Choose whether to include approved context in handoffs. [Project walkthrough (Chinese)](docs/standalone-office-preview.md)
 
-Right-click the HUD to choose classic, glass, floating characters, mini or edge mode. Pick a first character, drag across displays, and choose dark, light or warm paper. Pause idle animation for a quieter desktop. Hold Alt to interact through click-through mode. Use the tray to restore a hidden HUD and disable click-through.
+**Project memory** · A client wants a glossary in every handbook, but an orange cover only for this edition. Keep the glossary rule at client level and the color choice in this project. Select excerpts, preview what will be sent and review each suggestion against its sources before saving. [Memory review (Chinese)](docs/standalone-office-preview.md#跨会话语义提炼)
 
-![Ten Orbit characters and their 32 px expressions](docs/media/orbit-characters-rc7.png)
+**Usage and controls** · Check model usage, cost estimates and cached quotas where available. Pause automatic analysis for a project or choose which conversations to include.
 
-The bottom row is a rendering test. The five new integrations support status and optional paired mailboxes. Their approval expressions are previews. [Mail arriving and being picked up](docs/media/orbit-mail-rc9.gif) · [Watch a simulated Codex and Gemini exchange](docs/media/orbit-handoff-rc8.gif) · [OpenCode working and earlier animation](docs/media/orbit-messages.gif) · [See the original character states](docs/media/character-states.png).
+## Get started
 
-## Usage and privacy
+Orbit runs on **Windows 10 and 11 x64**. The binaries are unsigned. Verify your download against a trusted copy of `SHA256SUMS.txt` from the [release page](https://github.com/Aiys-explore/orbit/releases/latest).
 
-The optional Magpie page displays limited status summaries, appearance settings, and today's, 7-day and 30-day usage. Model percentages use the whole period as their denominator. Missing values are shown as a dash. Costs are estimates. Cached quotas can lag behind the provider.
+| Choose an entry point | First launch |
+| --- | --- |
+| [Standalone](https://github.com/Aiys-explore/orbit/releases/latest/download/orbit-windows-amd64.zip) · Full workbench | Extract to a permanent folder and run `orbit.exe`. Connect an agent under 接入与设置, then link a project folder. In Codex, review the hooks you want to trust under `/hooks`. |
+| [Magpie plugin](https://github.com/Aiys-explore/orbit/releases/latest/download/orbit-magpie-windows-amd64.zip) · Status and usage | With Magpie installed, extract the ZIP and run `Install-Orbit.cmd`. Both entry points share one local instance. Open the workbench for full conversations and approvals. |
 
-The plugin service binds to loopback. An independent page ticket keeps the daemon token out of the plugin page. Use the trusted workbench for full conversations and approvals. Keep the data directory, page links and runtime files private. Installing the plugin does not install hooks or MCP integrations.
+### What can your agent do?
 
-## Upgrade, remove or build
+Orbit detects ten clients. You choose which integrations to enable.
 
-Keep a private backup. Disable the plugin and quit Orbit before upgrading. Extract the new version to a separate folder and verify agent paths after moving the EXE. To roll back, exit the new instance and start the previous copy. Removing only the plugin leaves shared data in place. The standalone uninstaller also removes Orbit's agent integrations and asks whether to delete shared data.
+| Integration | Clients | Capabilities |
+| --- | --- | --- |
+| Sessions | Claude Code, Codex, ZCode, MiniMax Code, DeepSeek Harness | Session and messaging support varies. Claude Code, Codex and ZCode support panel approvals. |
+| Status hooks | Gemini CLI, Cursor, Qwen Code | Configure status events from the setup page. Cursor supports a subset of events. |
+| Manual status bridges | OpenCode v2, GitHub Copilot CLI | Follow the [bridge examples](examples/status-bridges/README.md) to forward status events. |
 
-Build on Windows x64 with Go, Python 3.11+ and npm. Run `python -B scripts/package_release.py` for a new, isolated output directory. See [packaging and checks](docs/distribution.md) and [verification scope](docs/verification.md).
+The last two groups share status only by default. Messaging requires separate MCP and inbox pairing. Handle native MiniMax Code approvals in the client. ACP-managed sessions support panel approvals. [Integration details](docs/guide.en.md#installed-clients-and-status-events)
 
-## License
+## Where does your data go?
 
-Copyright (c) 2026 Aiys Explore. The code is licensed under [MIT](LICENSE). Rights in Orbit branding, logos and original character artwork are [reserved separately](BRANDING.md). Third-party materials retain their respective licenses.
+Orbit listens only on `127.0.0.1` and stores data in `%LOCALAPPDATA%\Orbit` by default. Keep your data folder and token-bearing panel links private.
+
+**Check what you share with a model.** When you enable automatic analysis or confirm a memory extraction request, your agent may send excerpts and summaries to its provider and incur charges. Check important decisions against the original conversation.
+
+[Upgrade, remove or build](docs/guide.en.md#upgrade-remove-or-build) · [Verification scope (Chinese)](docs/verification.md) · [Release history](https://github.com/Aiys-explore/orbit/releases)
+
+© 2026 Aiys Explore · Code is [MIT licensed](LICENSE). Orbit branding, logos and original character artwork are [reserved separately](BRANDING.md). Third-party materials retain their own licenses.
