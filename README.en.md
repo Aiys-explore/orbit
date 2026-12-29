@@ -1,10 +1,14 @@
 # Orbit
 
-[中文](README.md) · [Release notes](docs/release-0.2.3.md) · [Magpie recording](docs/media/magpie-0.2.0.mp4)
+[中文](README.md) · [Release notes](docs/release-0.2.4.md) · [Magpie recording](docs/media/magpie-0.2.0.mp4)
 
 Orbit gives each coding agent a small animated character on your Windows desktop. Hover to check progress, click a character to return to a session, or review a pending request in the native panel. Connect Claude Code, Codex, ZCode, MiniMax Code or DeepSeek Harness. The workbench also supports cross-agent messaging, MCP, ACP and one-off headless tasks.
 
 ![Five native HUD modes with demo data](docs/media/orbit-modes-0.2.0.gif)
+
+### Desktop avatars in 0.2.4
+
+The blue Orbit avatar shows the highest-priority status across monitored sessions, even in mini mode. Errors take priority over pending approvals and active work. All ten agent avatars sway gently when idle and follow the pointer with their eyes. The capsule refreshes less often when the pointer moves farther away.
 
 ### Installed clients and status events
 

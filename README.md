@@ -23,7 +23,7 @@
   <a href="magpie/README.md">Magpie 插件安装指南</a>
 </p>
 
-[English guide](README.en.md) · [安装与回退](docs/distribution.md) · [版本说明](docs/release-0.2.3.md)
+[English guide](README.en.md) · [安装与回退](docs/distribution.md) · [版本说明](docs/release-0.2.4.md)
 
 **让桌面上的几个小角色告诉你，谁在工作、谁在等你。** Orbit 把 Claude Code、Codex、ZCode、MiniMax Code 和 DeepSeek Harness 的会话放在一起。移近角色看进度，点角色回到会话，遇到审批可在原生面板处理。保留暗夜、日光和暖纸三套主题。
 
@@ -72,6 +72,10 @@
 
 ![Magpie 插件外观页，使用隔离测试环境](docs/media/magpie-appearance.png)
 
+## [Orbit 0.2.4 · 桌面头像与状态提醒](docs/release-0.2.4.md)
+
+蓝色 Orbit 头像会汇总各个 Agent 的状态。即使只显示迷你胶囊，也能看出有没有任务出错、等待审批或正在运行。空闲时，头像会按各自的节奏轻轻摇摆，眼睛跟随鼠标移动。
+
 ## [Orbit 0.2.3 · 我的工作](docs/release-0.2.3.md)
 
 从「我的工作」查看下一步、等待事项和交付记录。可以把多段会话拖到同一项工作，也可以只接收会话通知。打开工作时间线可追溯原始回复和依赖，切到项目时间线查看并行工作。
@@ -101,7 +105,7 @@
 
 ### 方式一：下载发布版（推荐，无需安装 Go）
 
-前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.3 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
+前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.4 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
 
 - 系统要求：Windows 10 / 11 x64。
 - `orbit.exe` 未做代码签名，首次运行若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
@@ -113,7 +117,7 @@
 需要 Go 1.24 或更高版本（详见下方「构建」）：
 
 ```powershell
-go build -ldflags "-X orbit/internal/version.Version=0.2.3" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
+go build -ldflags "-X orbit/internal/version.Version=0.2.4" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
 .\.orbit-build-c\local\orbit.exe
 ```
 
@@ -161,7 +165,7 @@ go build -ldflags "-X orbit/internal/version.Version=0.2.3" -o .orbit-build-c/lo
 
 - **外观**：圆润胶囊（平涂表面色 + 实心深蓝描边 + 柔和偏移投影）；左侧是 Orbit 气泡崽 Logo（蓝色气泡 + 胶囊眼 + 黄色新消息点），中间是每个已检测到且可见的 Agent 的平涂色块角色（已卸载 Agent 的旧会话、待审批与图标不显示，`state.json` 原始记录保留、重新安装后恢复；把 logo 融合成纯色块、不画身体也不放白色脸盘：Claude 橙色星芒团、Codex 绿色六瓣团、ZCode 紫色圆角 Z、MiniMax 粉橙品牌渐变波浪块、DeepSeek 蓝色鲸鱼块、Gemini 四色星芒、Cursor 黑白切面、OpenCode 像素字母 O、Copilot 护目镜、Qwen 蓝紫交织带），色块上直接画一对参考图里 grokbot 风格的小眼（竖药丸眼、弯弧笑眼，出错时 `× ×`）。胶囊右侧只显示两种状态摘要：有待审批时显示琥珀色 `N 需要审批`，否则有工作中的会话时显示蓝色 `N 工作中`，两者都没有时显示灰色 `⋯` 占位（不显示已完成、出错、会话数或待命）；胶囊宽度按状态文字（或 `⋯` 占位）实际测量，为点击短语预留空间的旧逻辑已移除。竖排停靠且有待审批时，Logo 角上叠加黄底圆形数字徽标。
 - **全局主题**可选跟随系统、暗夜、日光和暖纸。工作台右上角与「外观」页同步保存主题。轻透和全透明模式下，工作台、悬停面板和快捷盘采用玻璃质感，胶囊仍按各自的不透明度显示。
-- **图标动画与消息提示**：Go 原生绘制表情和动作，复用角色底图与缩小缓存。新增五款底图和插件图标由 `scripts/draw_agent_roles.cjs` 从同一套路径生成。表情由眼睛承担：待命竖药丸眼偶尔眨眼；工作中斜眼专注 + 3 个前景圆点依次脉动，OpenCode 使用浅蓝汗珠和深色细边；等待审批瞪大竖眼 + 呼吸的琥珀色圆环 + `!` 徽标；完成弯弧笑眼 + 绿色 `✓`；出错 `× ×` 眼 + 红色 `!`；说话时图标上方弹出白色气泡、气泡里 3 个点依次弹跳。各状态还有轻微呼吸缩放与上下浮动，新消息或会话事件（如 `UserPromptSubmit`、`PermissionRequest`、`Stop`）触发约 1.7 秒的说话气泡。帧率自适应：仅有空闲状态时每 150ms 一帧（约 6.7fps），有工作中/等待审批/说话/面板/快捷盘/演示/跨 Agent 消息时每 100ms 一帧（10fps），点击反应波浪期间每 50ms 一帧（20fps）。气泡与点击反应是对活动与操作的视觉表现；真正的跨 Agent 互发消息（含回复）会播放约 1.5 秒的三段消息交接动画：先从发送方图标拉出一枚带圆尾的彩色消息气泡（气泡随进度放大，发送方图标上拉并留出一条渐隐的牵引线），再沿胶囊内侧的弧线飞向接收方（两枚渐隐拖尾点、气泡随切线轻微倾斜），最后缩小落进接收方图标（接收方图标上跳并扩散一圈 Agent 主色圆环）；动画期间这两端不叠加通用说话气泡，以免遮住消息气泡。
+- **图标动画与消息提示**：Go 原生绘制表情和动作，复用角色底图与缩小缓存。新增五款底图和插件图标由 `scripts/draw_agent_roles.cjs` 从同一套路径生成。表情由眼睛承担：待命竖药丸眼偶尔眨眼；工作中斜眼专注 + 3 个前景圆点依次脉动，OpenCode 使用浅蓝汗珠和深色细边；等待审批瞪大竖眼 + 呼吸的琥珀色圆环 + `!` 徽标；完成弯弧笑眼 + 绿色 `✓`；出错 `× ×` 眼 + 红色 `!`；说话时图标上方弹出白色气泡、气泡里 3 个点依次弹跳。各状态还有轻微呼吸缩放与上下浮动，新消息或会话事件（如 `UserPromptSubmit`、`PermissionRequest`、`Stop`）触发约 1.7 秒的说话气泡。胶囊根据活动调整刷新频率。鼠标在附近移动时每秒最多刷新 20 次，远处移动时通常为 10 次。空闲后逐步降低刷新频率。气泡与点击反应是对活动与操作的视觉表现；真正的跨 Agent 互发消息（含回复）会播放约 1.5 秒的三段消息交接动画：先从发送方图标拉出一枚带圆尾的彩色消息气泡（气泡随进度放大，发送方图标上拉并留出一条渐隐的牵引线），再沿胶囊内侧的弧线飞向接收方（两枚渐隐拖尾点、气泡随切线轻微倾斜），最后缩小落进接收方图标（接收方图标上跳并扩散一圈 Agent 主色圆环）；动画期间这两端不叠加通用说话气泡，以免遮住消息气泡。
 - **悬停展开**：鼠标在胶囊上停留约 140ms 后圆角面板即刻展开（无淡入缩放；移开约 280ms 后收起）。顶部提供任务、用量、扩展和外观入口，右侧显示摘要（同样只显示 `N 需要审批` / `N 工作中`）；审批卡片与会话行是圆角小卡片 + 偏移投影，按钮是绿色「允许」/ 浅红「拒绝」胶囊（带偏移投影、悬停压暗与描边）。面板只显示本机已安装 Agent 的最近 2 条待审批（不可在 HUD 解决的显示琥珀描边「Agent 内审批」胶囊）与最多 4 条会话（显示 Agent、标题与状态，原有五类会话可尝试跳转到对应对话，状态接入仅提示当前进度：Codex 线程用深链，其他 Agent 或深链不可用时前置对应应用窗口；标题优先显示各 Agent 应用内标题，不回退提示词或最近回复，取不到应用内标题时显示会话 ID / 未命名会话），超出部分显示「还有 N 条…」。没有待审批时不渲染审批区（布局自动收紧），没有待审批也没有会话时显示网点 + 蓝灰通用机器人 + 蓝色对话气泡的空状态；底部默认显示操作提示「点会话跳转 · 点图标直达 · 点 Logo 打开面板 · 拖动/滚轮/右键」，操作后改为结果提示（如「已允许」「已拒绝」或跳转失败原因）。
 - **胶囊热区与点击**：胶囊按绘制几何无缝平铺成三段热区（悬停时对应区域有浅色高亮，只有按下与松开落在同一热区且未拖动才触发）：
   - 最左侧 Logo → 打开或聚焦网页面板（同时播放一次点击反应）；
@@ -313,7 +317,7 @@ orbit version
 
 ```powershell
 go test ./... -count=1
-python -B scripts/package_release.py --tag v0.2.3
+python -B scripts/package_release.py --tag v0.2.4
 go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 ```
 
@@ -327,7 +331,7 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 
 ## 更新
 
-[升级与回退指南](docs/distribution.md#升级和回退) · [版本说明](docs/release-0.2.3.md)
+[升级与回退指南](docs/distribution.md#升级和回退) · [版本说明](docs/release-0.2.4.md)
 
 `orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（先改名为 `orbit.exe.old`，下次启动时清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
 
