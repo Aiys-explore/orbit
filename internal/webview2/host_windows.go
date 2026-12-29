@@ -302,9 +302,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	if s != nil {
 		switch message {
 		case wmSize:
-			if wParam != sizeMinimized {
-				s.applyBounds()
-			}
+			s.resize(wParam == sizeMinimized)
 			return 0
 		case wmClose:
 			procDestroyWindow.Call(hwnd)

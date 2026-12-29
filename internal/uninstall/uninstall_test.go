@@ -297,3 +297,24 @@ func TestUninstallLoginOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestBrokenHookFileRetainsUninstallerForRetry(t *testing.T) {
+	root := isolateUninstallEnv(t)
+	calls := stubScheduleSelfDelete(t)
+	path := hooks.CodexConfigPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	self := filepath.Join(root, "orbit-uninstall.exe")
+	if err := os.WriteFile(self, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res := Run(Options{SelfPath: self, KeepData: true, DeleteExe: true})
+	content, _ := os.ReadFile(path)
+	if res.AgentsFailed == 0 || len(*calls) != 0 || string(content) != "{" {
+		t.Fatalf("unsafe cleanup %+v", res)
+	}
+}

@@ -44,6 +44,8 @@ func isTerminalTaskState(state string) bool {
 }
 
 type taskRequest struct {
+	Reasoning  string `json:"-"`
+	Summary    bool
 	Agent      string
 	Prompt     string
 	CWD        string
@@ -758,6 +760,15 @@ func (s *Server) handleAgentTaskCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if args == nil {
 		args = map[string]any{}
+	}
+	if rev := stringArg(args, "briefRevision"); rev != "" {
+		text, err := s.attachBrief(stringArg(args, "prompt"), rev, stringArg(args, "cwd"), "", false)
+		if err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+		args["prompt"] = text
+		delete(args, "briefRevision")
 	}
 	args["wait"] = 0
 	result, errText := s.agentRunTask(r, agentCallerPayload{}, args)

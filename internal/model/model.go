@@ -2,6 +2,9 @@ package model
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -18,10 +21,11 @@ const (
 
 // Session is one agent conversation tracked by the daemon.
 type Session struct {
-	Key       string `json:"key"`
-	Agent     string `json:"agent"`
-	SessionID string `json:"sessionId"`
-	Title     string `json:"title,omitempty"`
+	CodexTurnID string `json:"-"` // Transient correlation for Codex events, never part of the public snapshot.
+	Key         string `json:"key"`
+	Agent       string `json:"agent"`
+	SessionID   string `json:"sessionId"`
+	Title       string `json:"title,omitempty"`
 	// AppTitle is the conversation title shown in the agent's own app. It is
 	// never derived from prompt text, so surfaces that must not reveal
 	// conversation content can show it instead of Title.
@@ -132,7 +136,7 @@ func IsRuntimeNoticeFragment(s string) bool {
 // IsInternal reports whether the session is an agent-internal background
 // thread that should not appear in session lists or be reachable over MCP.
 func (s Session) IsInternal() bool {
-	if s.Internal {
+	if s.Internal || s.isMiniJudge() {
 		return true
 	}
 	if s.Agent != "codex" {
@@ -149,7 +153,7 @@ func (s Session) IsInternal() bool {
 // derived empty ended sessions, which must stay able to become visible again
 // if the same thread is later used for a real conversation.
 func (s Session) IsInternalMarker() bool {
-	if s.Internal {
+	if s.Internal || s.isMiniJudge() {
 		return true
 	}
 	if s.Agent != "codex" {
@@ -295,4 +299,18 @@ func Truncate(s string, max int) string {
 		return s
 	}
 	return string(runes[:max]) + "…"
+}
+
+// MiniMax sends a hook even for the read-only Orbit judge. Restrict the
+// exception to the numeric MkdirTemp workspace in this user's temp root.
+func (s Session) isMiniJudge() bool {
+	if s.Agent != "minimax-code" || !strings.Contains(s.CWD, "orbit-judge-mini-") {
+		return false
+	}
+	suffix, ok := strings.CutPrefix(filepath.Base(s.CWD), "orbit-judge-mini-")
+	if !ok || !strings.EqualFold(filepath.Dir(s.CWD), filepath.Clean(os.TempDir())) {
+		return false
+	}
+	_, err := strconv.ParseUint(suffix, 10, 32)
+	return err == nil
 }

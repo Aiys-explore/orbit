@@ -60,6 +60,12 @@ func Run(agent string) int {
 		DialContext: (&net.Dialer{Timeout: 1500 * time.Millisecond}).DialContext,
 	}
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var event struct {
+		Name string `json:"hook_event_name"`
+	}
+	if agent == "codex" && json.Unmarshal(data, &event) == nil && event.Name == "SessionStart" {
+		client.Timeout = 1800 * time.Millisecond
+	}
 	if statusOnly {
 		client.Timeout = 2 * time.Second
 	}

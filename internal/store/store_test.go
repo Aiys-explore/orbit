@@ -510,3 +510,29 @@ func TestEnsureSessionACPManaged(t *testing.T) {
 		t.Fatalf("snap sessions = %+v", snap.Sessions)
 	}
 }
+
+func TestDispatchMessageRequiresFreeUnchangedSession(t *testing.T) {
+	st := newTestStore(t)
+	ev := model.HookEvent{Agent: "codex", SessionID: "demo", Name: "SessionStart"}
+	key, _ := st.ApplyHookEvent(ev)
+	sess, _ := st.GetSession(key)
+	m := model.Message{SessionKey: key, SessionID: ev.SessionID, Agent: ev.Agent, Text: "review"}
+	if _, ok := st.DispatchMessage(m, sess.UpdatedAt-1); ok {
+		t.Fatal("stale preview accepted")
+	}
+	ev.Name = "UserPromptSubmit"
+	st.ApplyHookEvent(ev)
+	sess, _ = st.GetSession(key)
+	if _, ok := st.DispatchMessage(m, sess.UpdatedAt); ok {
+		t.Fatal("busy session accepted")
+	}
+	ev.Name = "Stop"
+	st.ApplyHookEvent(ev)
+	sess, _ = st.GetSession(key)
+	if _, ok := st.DispatchMessage(m, sess.UpdatedAt); !ok {
+		t.Fatal("available session rejected")
+	}
+	if _, ok := st.DispatchMessage(m, sess.UpdatedAt); ok {
+		t.Fatal("pending delivery accepted")
+	}
+}

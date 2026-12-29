@@ -145,6 +145,7 @@ func runTaskProcess(ctx context.Context, cmd *exec.Cmd) taskProcessResult {
 	assigned.Store(true)
 	close(ready)
 
+	drainJobOnExit(cmd, job)
 	waitErr := cmd.Wait()
 	res := taskProcessResult{stdout: outBuf.Bytes(), stderr: errBuf.Bytes(), err: waitErr}
 	if waitErr == nil {

@@ -1,0 +1,8 @@
+#desk .foundation-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:10px}
+#desk .foundation-grid .desk-box{padding:14px;gap:6px;justify-items:start}
+#desk .foundation-summary{display:grid;gap:8px}
+#desk .foundation-outputs code{flex:1 1 240px;min-width:0;white-space:pre-wrap;user-select:text}
+#desk .foundation-outputs .desk-row{padding:10px 0;border-top:1px solid var(--line-soft)}
+#desk .foundation-editor textarea{width:100%;box-sizing:border-box;line-height:1.6;resize:vertical}
+#desk :is(.foundation-summary,.foundation-outputs,.foundation-editor){overflow-wrap:anywhere}
+#desk #desk-icon{width:auto;min-width:90px}

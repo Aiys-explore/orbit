@@ -15,22 +15,34 @@ import (
 // SupportedAgents is the historical bulk install/uninstall set.
 var SupportedAgents = []string{"claude", "codex", "zcode", "minimax-code", "deepseek"}
 
+// ManagedAgents includes all clients for which Orbit can write notifications.
+// Manual bridges are deliberately excluded from cleanup.
+func ManagedAgents() []string {
+	ids := append([]string(nil), SupportedAgents...)
+	for _, agent := range ExtendedAgents {
+		if ConfigPath(agent) != "" {
+			ids = append(ids, agent)
+		}
+	}
+	return ids
+}
+
 // InstallHint returns the reminder shown after installing an agent, covering
 // hook trust/restart steps and any related plugin or MCP requirements.
 func InstallHint(agent string) string {
 	switch agent {
 	case "gemini", "qwen", "cursor":
-		return "重启 " + DisplayName(agent) + " 并检查 Hook 信任设置。仅上报状态，不接管审批或消息。"
+		return "重启 " + DisplayName(agent) + "，按提示允许 Orbit 同步状态。审批和回复仍在原助手中完成。"
 	case "opencode", "copilot":
 		return "请单独配置状态桥接器。"
 	case "claude":
-		return "重启 Claude Code 后生效；本机尚未真机实测。"
+		return "请重新打开 Claude Code，新建会话核对工作状态。"
 	case "codex":
-		return "请在 Codex 中打开 /hooks 审核并允许 Orbit hooks，然后重启 Codex 以加载 MCP 配置。"
+		return "重启 Codex，输入 /hooks，逐项核对并仅信任 Orbit 的连接。SessionStart 带入背景，UserPromptSubmit 标记开始，Stop 标记完成，SessionEnd 标记关闭，PermissionRequest 转交审批。之后新开会话。"
 	case "zcode":
-		return "重启 ZCode 以加载 hooks 与 MCP 配置。"
+		return "重新打开 ZCode，新会话就能同步状态和接收消息。"
 	case "minimax-code":
-		return "重启 MiniMax Code 以加载 hooks 与 MCP 配置（run_task/get_task 等工具）。"
+		return "重新打开 MiniMax Code，新建会话检查状态。审批仍在 MiniMax Code 中完成。"
 	case "deepseek":
 		return "重启 DeepSeek Harness 以加载 Orbit hooks；如尚未安装桥接插件，请先运行 dsh plugin --profile <profile> add " + dshPluginSpec + " 并重启 DSH。"
 	default:
@@ -107,7 +119,7 @@ var claudeEvents = []eventSpec{
 var codexEvents = []eventSpec{
 	{Name: "PermissionRequest", Timeout: 86400},
 	{Name: "Stop", Timeout: 10},
-	{Name: "SessionStart", Timeout: 5, Async: true},
+	{Name: "SessionStart", Timeout: 5},
 	{Name: "UserPromptSubmit", Timeout: 5, Async: true},
 	// Codex caps SessionEnd at 3 seconds and always runs it synchronously, so
 	// it is registered synchronously with a 3 second timeout.
@@ -221,6 +233,9 @@ func Uninstall(agent string) (string, error) {
 		root, err := readJSONObject(path)
 		if err != nil {
 			return path, err
+		}
+		if !containsOurs(root, agent) {
+			return path, nil
 		}
 		removeOursFromRoot(root, agent, agent == "zcode")
 		if err := writeJSONObject(path, root); err != nil {
@@ -357,7 +372,7 @@ func statusFromConfig(agent, exe string) model.ClientInfo {
 		info.Note = "使用官方文档确认的 exec form 与输出格式；本机未安装 Claude Code，尚未真机实测；安装或修改后需重启 Claude Code"
 	case "codex":
 		info.ConfigPath = CodexConfigPath()
-		info.Note = "需在 Codex 中 Review hooks → Allow all 并重启以加载 MCP 配置；支持审批、Stop 完成态与消息续跑；空闲会话通过 codex queue 投递"
+		info.Note = "打开下方的连接指南，只确认 Orbit 的项目。配置完成后，请在 Codex 新开会话。"
 	case "zcode":
 		info.ConfigPath = ZCodeConfigPath()
 		info.Note = "ZCode 使用 process runner；安装或修改后需重启 ZCode 以加载 hooks 与 MCP；消息在 Stop hook 时注入"

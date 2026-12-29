@@ -11,24 +11,29 @@ import (
 // Values are optional so independent clients can update one setting without
 // overwriting a simultaneous drag, theme change or tray action.
 type Patch struct {
-	Mode           *string  `json:"mode"`
-	Opacity        *int     `json:"opacity"`
-	Outline        *int     `json:"outline"`
-	Icons          *int     `json:"icons"`
-	Text           *int     `json:"text"`
-	Still          *bool    `json:"still"`
-	QuietIdle      *bool    `json:"quietIdle"`
-	FirstAgent     *string  `json:"firstAgent"`
-	AgentOrder     *string  `json:"agentOrder"`
-	HiddenAgents   *string  `json:"hiddenAgents"`
-	HideFullscreen *bool    `json:"hideFullscreen"`
-	Through        *bool    `json:"through"`
-	Hidden         *bool    `json:"hidden"`
-	Monitor        *string  `json:"monitor"`
-	Edge           *string  `json:"edge"`
-	Scale          *float64 `json:"scale"`
-	Theme          *string  `json:"theme"`
-	Offset         *float64 `json:"offset"`
+	Vertical       *bool         `json:"vertical"`
+	Hotkeys        *hotkeyConfig `json:"hotkeys"`
+	IdleActions    *IdleActions  `json:"idleActions"`
+	Placement      *string       `json:"placement"`
+	Mode           *string       `json:"mode"`
+	Opacity        *int          `json:"opacity"`
+	Outline        *int          `json:"outline"`
+	Icons          *int          `json:"icons"`
+	Text           *int          `json:"text"`
+	Still          *bool         `json:"still"`
+	Backdrop       *bool         `json:"backdrop"`
+	QuietIdle      *bool         `json:"quietIdle"`
+	FirstAgent     *string       `json:"firstAgent"`
+	AgentOrder     *string       `json:"agentOrder"`
+	HiddenAgents   *string       `json:"hiddenAgents"`
+	HideFullscreen *bool         `json:"hideFullscreen"`
+	Through        *bool         `json:"through"`
+	Hidden         *bool         `json:"hidden"`
+	Monitor        *string       `json:"monitor"`
+	Edge           *string       `json:"edge"`
+	Scale          *float64      `json:"scale"`
+	Theme          *string       `json:"theme"`
+	Offset         *float64      `json:"offset"`
 }
 
 func assign[T any](dst *T, src *T) {
@@ -38,11 +43,23 @@ func assign[T any](dst *T, src *T) {
 }
 func (p Patch) apply(d Dock) (Dock, error) {
 	assign(&d.Mode, p.Mode)
+	assign(&d.Vertical, p.Vertical)
+	assign(&d.IdleActions, p.IdleActions)
+	if p.Placement != nil && !slices.Contains(placements[:], *p.Placement) {
+		return Dock{}, errors.New("未知的悬浮位置")
+	}
+	assign(&d.Placement, p.Placement)
+	if p.Mode != nil && d.Mode == "edge" {
+		d.Placement = ""
+	} else if d.Mode == "edge" && d.Placement != "" {
+		d.Mode = "mini"
+	}
 	assign(&d.Opacity, p.Opacity)
 	assign(&d.Outline, p.Outline)
 	assign(&d.Icons, p.Icons)
 	assign(&d.Text, p.Text)
 	assign(&d.Still, p.Still)
+	assign(&d.Backdrop, p.Backdrop)
 	assign(&d.QuietIdle, p.QuietIdle)
 	assign(&d.FirstAgent, p.FirstAgent)
 	// Unlike loading an old file, reject malformed edits atomically.
@@ -89,10 +106,18 @@ type Screen struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
+type hotkeyConfig struct {
+	Toggle    string `json:"toggle"`
+	Workbench string `json:"workbench"`
+	Quick     string `json:"quick"`
+}
+
 type Desktop struct {
-	Dock    Dock     `json:"dock"`
-	Screens []Screen `json:"screens"`
-	Active  string   `json:"active"`
+	Gestures map[string][2]string `json:"gestures"`
+	Hotkeys  hotkeyConfig         `json:"hotkeys"`
+	Dock     Dock                 `json:"dock"`
+	Screens  []Screen             `json:"screens"`
+	Active   string               `json:"active"`
 }
 type command struct {
 	restore  bool

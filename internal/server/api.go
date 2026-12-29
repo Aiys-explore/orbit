@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,6 +45,7 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	defer s.refreshConnectedClients()
 	resp := map[string]any{
 		"ok":         true,
 		"agent":      agent,
@@ -69,6 +71,7 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	defer s.refreshConnectedClients()
 	resp := map[string]any{
 		"ok":         true,
 		"agent":      agent,
@@ -89,10 +92,13 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SessionKey string `json:"sessionKey"`
-		Agent      string `json:"agent"`
-		SessionID  string `json:"sessionId"`
-		Text       string `json:"text"`
+		BriefRevision    string
+		First            bool
+		DispatchRevision *int64 `json:"dispatchRevision"`
+		SessionKey       string `json:"sessionKey"`
+		Agent            string `json:"agent"`
+		SessionID        string `json:"sessionId"`
+		Text             string `json:"text"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -104,6 +110,10 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(text) > 20000 {
+		if body.DispatchRevision != nil || body.BriefRevision != "" {
+			writeError(w, 400, "交接材料超过 20000 字节，请精简后重新预览")
+			return
+		}
 		text = text[:20000]
 	}
 	key := strings.TrimSpace(body.SessionKey)
@@ -115,6 +125,14 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "找不到会话，请先选择会话")
 		return
 	}
+	if body.BriefRevision != "" {
+		var err error
+		text, err = s.attachBrief(text, body.BriefRevision, "", key, body.First)
+		if err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+	}
 	delivery := ""
 	if hooks.IsExtended(sess.Agent) {
 		if can, why := s.agentReachability(sess); can != true {
@@ -123,14 +141,22 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		delivery = "mcp-inbox"
 	}
-	msg := s.Store.AddMessage(model.Message{
+	msg := model.Message{
 		Agent:      sess.Agent,
 		SessionKey: sess.Key,
 		SessionID:  sess.SessionID,
 		From:       "user",
 		Delivery:   delivery,
 		Text:       text,
-	})
+	}
+	if body.DispatchRevision != nil {
+		if msg, ok = s.Store.DispatchMessage(msg, *body.DispatchRevision); !ok {
+			writeError(w, http.StatusConflict, "会话状态已变化或仍有消息待处理，请重新检查接收人")
+			return
+		}
+	} else {
+		msg = s.Store.AddMessage(msg)
+	}
 	s.Store.AddTurn(sess.Key, model.TurnRoleUser, text, "panel")
 	if sess.ACPManaged {
 		if err := s.ACP.SendPrompt(sess.Key, msg.ID, text); err != nil {
@@ -185,6 +211,9 @@ func (s *Server) deliverCodexQueueWithTimeout(msg model.Message, timeout time.Du
 			return
 		}
 		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			detail = err.Error() + " · " + detail
+		}
 		if len(detail) > 400 {
 			detail = detail[:400]
 		}
@@ -266,14 +295,20 @@ func (s *Server) handleACPStart(w http.ResponseWriter, r *http.Request) {
 		Cwd             string `json:"cwd"`
 		Command         string `json:"command"`
 		ResumeSessionID string `json:"resumeSessionId"`
+		Temporary       bool   `json:"temporary"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		body = struct {
-			Cwd             string `json:"cwd"`
-			Command         string `json:"command"`
-			ResumeSessionID string `json:"resumeSessionId"`
-		}{}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, 400, "无效的会话请求")
+		return
 	}
+	if body.Temporary {
+		info, err := os.Stat(body.Cwd)
+		if body.Command != "" || body.ResumeSessionID != "" || !filepath.IsAbs(body.Cwd) || err != nil || !info.IsDir() {
+			writeError(w, 400, "请填写已存在的完整工作目录")
+			return
+		}
+	}
+	s.settingsMu.Lock()
 	settings := config.LoadSettings()
 	if strings.TrimSpace(body.Command) != "" {
 		settings.ACPCommand = splitCommandLine(body.Command)
@@ -281,8 +316,13 @@ func (s *Server) handleACPStart(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.Cwd) != "" {
 		settings.ACPCwd = strings.TrimSpace(body.Cwd)
 	}
-	if err := config.SaveSettings(settings); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	var saveErr error
+	if !body.Temporary {
+		saveErr = config.SaveSettings(settings)
+	}
+	s.settingsMu.Unlock()
+	if saveErr != nil {
+		writeError(w, http.StatusInternalServerError, saveErr.Error())
 		return
 	}
 	var (
@@ -298,7 +338,8 @@ func (s *Server) handleACPStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessionKey": key})
+	sess, _ := s.Store.GetSession(key)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessionKey": key, "revision": sess.UpdatedAt})
 }
 
 func (s *Server) handleACPStop(w http.ResponseWriter, r *http.Request) {
@@ -311,14 +352,26 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
-	settings := config.LoadSettings()
 	var body struct {
-		ACPCommand string `json:"acpCommand"`
-		ACPCwd     string `json:"acpCwd"`
+		UsageUnit  *string `json:"usageUnit"`
+		ACPCommand string  `json:"acpCommand"`
+		ACPCwd     string  `json:"acpCwd"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	settings := config.LoadSettings()
+	if body.UsageUnit != nil {
+		switch *body.UsageUnit {
+		case "plain", "cn", "intl":
+			settings.UsageUnit = *body.UsageUnit
+		default:
+			writeError(w, http.StatusBadRequest, "请选择完整数字、中式或西式")
+			return
+		}
 	}
 	if strings.TrimSpace(body.ACPCommand) != "" {
 		settings.ACPCommand = splitCommandLine(body.ACPCommand)
@@ -330,6 +383,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.Glance.SetUnit(settings.UsageUnit)
 	writeJSON(w, http.StatusOK, settings)
 }
 

@@ -166,9 +166,9 @@ func TestStatusHookRoundTrip(t *testing.T) {
 					handler = handler["hooks"].([]any)[0].(map[string]any)
 				}
 				command := handler["command"].(string)
-				timeout := 5.0
+				timeout := json.Number("5")
 				if agent == "gemini" {
-					timeout = 5000
+					timeout = json.Number("5000")
 				}
 				if handler["type"] != "command" || handler["timeout"] != timeout {
 					t.Fatal("incorrect type or timeout")
@@ -220,7 +220,7 @@ func TestStatusFreshAndPartial(t *testing.T) {
 		}
 		checkBackups(t, path)
 		root, _ := readJSONObject(path)
-		if agent == "cursor" && root["version"] != 1.0 {
+		if agent == "cursor" && root["version"] != json.Number("1") {
 			t.Fatal("cursor version")
 		}
 		h := root["hooks"].(map[string]any)

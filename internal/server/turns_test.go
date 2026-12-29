@@ -163,3 +163,25 @@ func TestSessionTurnsPreviewFullAndErrors(t *testing.T) {
 		t.Fatalf("no-token turns API = %d, want 401", resp.StatusCode)
 	}
 }
+
+func TestDispatchPreviewGuardsDelivery(t *testing.T) {
+	e := newTestEnv(t)
+	e.do(t, http.MethodPost, "/api/hooks/zcode", `{"hook_event_name":"SessionStart","session_id":"test"}`)
+	s := e.state(t).Sessions[0]
+	send := func(rev int64, text string, want int) {
+		t.Helper()
+		got, _ := e.do(t, http.MethodPost, "/api/messages", map[string]any{
+			"sessionKey": s.Key, "text": text, "dispatchRevision": rev,
+		})
+		if got != want {
+			t.Fatalf("status %d want %d", got, want)
+		}
+	}
+	send(s.UpdatedAt-1, "stale", 409)
+	send(s.UpdatedAt, strings.Repeat("核", 7000), 400)
+	send(s.UpdatedAt, "review", 200)
+	send(s.UpdatedAt, "duplicate", 409)
+	if messages := e.state(t).Messages; len(messages) != 1 || messages[0].Text != "review" {
+		t.Fatal("unexpected delivery")
+	}
+}

@@ -6,10 +6,11 @@ import "errors"
 
 // Options configures the tray icon.
 type Options struct {
-	Tooltip   string
-	OnOpen    func()
-	OnRestore func()
-	OnExit    func()
+	Tooltip      string
+	OnOpen       func()
+	OnRestore    func()
+	RestoreLabel func() string
+	OnExit       func()
 }
 
 // Run reports that the tray is only available on Windows.
@@ -18,4 +19,5 @@ func Run(o Options) error {
 }
 
 // Quit is a no-op outside Windows.
-func Quit() {}
+func Quit()           {}
+func Remind(int) bool { return false }

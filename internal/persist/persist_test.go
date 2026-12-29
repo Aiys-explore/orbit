@@ -66,3 +66,25 @@ func TestQuarantineCorruptMovesFile(t *testing.T) {
 		t.Fatalf("backup contents = %q", got)
 	}
 }
+
+func TestCompactStateAtomic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	payload := map[string]any{"schema_version": CurrentSchemaVersion, "record": "月报 <draft>\n& ok"}
+	if err := WriteCompactJSON(path, payload); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	var got map[string]any
+	if err != nil || json.Unmarshal(raw, &got) != nil || got["record"] != payload["record"] || SchemaVersion(raw) != CurrentSchemaVersion {
+		t.Fatal("compact roundtrip failed")
+	}
+	if err := WriteCompactJSON(path, make(chan int)); err == nil {
+		t.Fatal("invalid payload published")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(raw) != string(after) {
+		t.Fatal("previous snapshot changed")
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatal("temporary file left behind")
+	}
+}

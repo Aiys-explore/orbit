@@ -71,7 +71,7 @@ func TestQuickLayoutAllEdges(t *testing.T) {
 			if scale != 1 {
 				continue
 			}
-			for _, kind := range []string{"q-open", "q-copy", "q-theme", "q-allow", "q-deny", "q-prev", "q-next"} {
+			for _, kind := range []string{"q-open", "q-copy", "q-appearance", "q-allow", "q-deny", "q-prev", "q-next"} {
 				hit, ok := lay.hitByQuickKey(kind + ":" + quickHitID)
 				if !ok {
 					t.Fatalf("%s: quick hit %q missing", edge, kind)
@@ -211,11 +211,13 @@ func TestQuickToggleAndActions(t *testing.T) {
 		t.Fatalf("quick copy: copied=%q flash=%q bad=%v", copied, h.flash, h.flashBad)
 	}
 
-	h.activateHit(hitArea{kind: "q-theme", id: quickHitID}, now)
-	if h.dock.Theme != ThemeDark || !strings.Contains(h.flash, "暗夜") {
-		t.Fatalf("quick theme: dock=%+v flash=%q", h.dock, h.flash)
+	var page string
+	h.opts.OpenView = func(v string) { page = v }
+	h.activateHit(hitArea{kind: "q-appearance", id: quickHitID}, now)
+	if page != "appearance" {
+		t.Fatal("appearance shortcut")
 	}
-
+	h.opts.OpenView = nil
 	h.activateHit(hitArea{kind: "q-open", id: quickHitID}, now)
 	if !opened || h.quickOn {
 		t.Fatalf("quick open: opened=%v quickOn=%v", opened, h.quickOn)

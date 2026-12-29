@@ -45,6 +45,8 @@ func run(args []string) int {
 		return serve(nil)
 	}
 	switch args[0] {
+	case "__codex-thread":
+		return runThreadChild(args[1:])
 	case "__panel":
 		return runPanelChild()
 	case "serve":
@@ -147,6 +149,8 @@ func installCommand(args []string, uninstall bool) int {
 	var targets []string
 	if v := strings.TrimSpace(*agent); v != "" {
 		targets = []string{v}
+	} else if uninstall {
+		targets = hooks.ManagedAgents()
 	} else {
 		targets = hooks.SupportedAgents
 	}
@@ -435,6 +439,10 @@ func serve(args []string) int {
 	acpMgr.SetMCPExe(exe)
 	acpMgr.SetVersion(version.String())
 	handler := server.New(st, token, exe, version.String(), acpMgr)
+	if runtime.GOOS == "windows" {
+		handler.OpenURL = func(uri string) error { return launchThreadChild(exe, uri) }
+	}
+	defer handler.Gateway.Close()
 	handler.RestartArgs = append([]string{"serve"}, args...)
 	panelHost = &panelSupervisor{exe: exe}
 	handler.OpenPanel = func() { go openPanel(panelURL) }
@@ -466,6 +474,9 @@ func serve(args []string) int {
 	handler.Shutdown = cancel
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(listener) }()
+	go handler.WatchCodexCompletions(ctx)
+	go handler.WatchProjects(ctx)
+	go handler.WatchJudgments(ctx)
 	// Hooks, MCP and panel workers must never clear an in-progress update.
 	// Only a successfully published daemon may clean an old sidecar.
 	if cleanup, err := instance.AcquireUpdate(exe); err == nil {
@@ -510,7 +521,9 @@ func serve(args []string) int {
 				}
 			}
 		}()
+		updates, unsubscribe := st.Subscribe()
 		hudOpts := hud.Options{
+			Changes: updates,
 			Usage:   handler.Glance.Read,
 			Control: hudControl,
 			Snapshot: func() model.Snapshot {
@@ -521,6 +534,7 @@ func serve(args []string) int {
 				return err
 			},
 			OpenPanel: func() { go openPanel(panelURL) },
+			OpenView:  handler.ShowView,
 			OpenSession: func(key string) error {
 				res, found := handler.OpenSession(key)
 				if !found {
@@ -552,6 +566,7 @@ func serve(args []string) int {
 		}
 		go func() {
 			defer close(hudDone)
+			defer unsubscribe()
 			if err := hud.Run(hudOpts); err != nil {
 				fmt.Fprintln(os.Stderr, "悬浮 HUD 不可用，继续在后台运行:", err)
 			}
@@ -562,6 +577,7 @@ func serve(args []string) int {
 	trayStarted := false
 	if !*noTray {
 		trayStarted = true
+		go handler.WatchReminders(ctx, tray.Remind)
 		go func() {
 			defer close(trayDone)
 			var restore func()
@@ -573,6 +589,18 @@ func serve(args []string) int {
 				OnOpen:    func() { go openPanel(panelURL) },
 				OnExit:    cancel,
 				OnRestore: restore,
+				RestoreLabel: func() string {
+					dock := hud.LoadDock(filepath.Join(config.DataDir(), "hud.json"))
+					switch {
+					case dock.Hidden && dock.Through:
+						return "显示胶囊并恢复点击"
+					case dock.Hidden:
+						return "显示胶囊"
+					case dock.Through:
+						return "恢复点击胶囊"
+					}
+					return ""
+				},
 			})
 			if runErr != nil {
 				fmt.Fprintln(os.Stderr, "托盘不可用，继续在后台运行:", runErr)

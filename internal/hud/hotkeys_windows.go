@@ -28,18 +28,12 @@ var hotkeyActions = [...]struct {
 	title string
 	keys  [2]byte
 }{
-	{"显示或隐藏灵动岛", [2]byte{'H', '7'}},
+	{"显示或隐藏胶囊", [2]byte{'H', '7'}},
 	{"打开工作台", [2]byte{'W', '8'}},
 	{"开关快捷盘", [2]byte{'Q', '9'}},
 }
 
 func hotkeyLabel(key byte) string { return "Ctrl+Alt+Shift+" + string(key) }
-
-type hotkeyConfig struct {
-	Toggle    string `json:"toggle"`
-	Workbench string `json:"workbench"`
-	Quick     string `json:"quick"`
-}
 
 func (c *hotkeyConfig) fields() [3]*string { return [3]*string{&c.Toggle, &c.Workbench, &c.Quick} }
 
@@ -169,7 +163,7 @@ func (h *hudWindow) applyHotkeys(cfg hotkeyConfig, persist bool) error {
 	}
 	old, _ := s.active.mask()
 	if next != 0 && (s.api == nil || h.hwnd == 0) {
-		return errors.New("灵动岛窗口尚未就绪")
+		return errors.New("胶囊窗口尚未就绪")
 	}
 	rollback := func(reason error) error {
 		if !s.release(h.hwnd, old) {

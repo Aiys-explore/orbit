@@ -1,7 +1,6 @@
 package hud
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"syscall"
@@ -66,85 +65,37 @@ func subMenu(menu uintptr, title string) uintptr {
 }
 
 const (
-	cmdStill      = 60
-	cmdFull       = 61
-	cmdThrough    = 62
-	cmdHide       = 63
-	cmdQuiet      = 64
-	cmdFirst      = 80
-	cmdMode       = 70
-	cmdAlpha      = 100
-	cmdResetRoles = 200
-	cmdToggleRole = 210
-	cmdRoleUp     = 230
-	cmdRoleDown   = 250
-	cmdIdleAction = 400 // Keep clear of desktop hotkeys (300+) and displays (500+).
-	cmdIdleReset  = 439
-	cmdMonitor    = 500
+	cmdStill       = 60
+	cmdFull        = 61
+	cmdThrough     = 62
+	cmdHide        = 63
+	cmdQuiet       = 64
+	cmdTransparent = 65
+	cmdFirst       = 80
+	cmdMode        = 70
+	cmdAlpha       = 100
+	cmdResetRoles  = 200
+	cmdToggleRole  = 210
+	cmdRoleUp      = 230
+	cmdRoleDown    = 250
+	cmdIdleAction  = 400 // Keep clear of desktop hotkeys (300+) and displays (500+).
+	cmdIdleReset   = 439
+	cmdMonitor     = 500
 )
 
 var alphaStops = []int{0, 10, 20, 24, 30, 35, 40, 50, 60, 70, 80, 90, 100}
 
 func (a *Appearance) alphas() []*int { return []*int{&a.Opacity, &a.Outline, &a.Icons, &a.Text} }
-func (h *hudWindow) appearanceMenu(menu uintptr) {
-	if sub := subMenu(menu, "桌面形态"); sub != 0 {
-		for i, name := range []string{"经典胶囊", "轻透胶囊", "悬浮角色", "迷你气泡", "贴边隐藏"} {
-			menuItem(sub, cmdMode+uintptr(i), name, h.dock.Mode == modes[i])
-		}
-	}
-	if sub := subMenu(menu, "不透明度"); sub != 0 {
-		for i, label := range []string{"轻透底板", "轻透描边", "角色", "经典文字"} {
-			value := *h.dock.alphas()[i]
-			m := subMenu(sub, fmt.Sprintf("%s · %d%%", label, value))
-			if m == 0 {
-				continue
-			}
-			for j, v := range alphaStops {
-				if i == 2 && v < 35 {
-					continue
-				}
-				menuItem(m, cmdAlpha+uintptr(20*i+j), fmt.Sprintf("%d%%", v), value == v)
-			}
-		}
-	}
-	if sub := subMenu(menu, "首位角色"); sub != 0 {
-		menuItem(sub, cmdFirst, "按角色排序", h.dock.FirstAgent == "")
-		for _, agent := range h.installedOrder() {
-			i := slices.Index(catalogOrder, agent)
-			menuItem(sub, cmdFirst+1+uintptr(i), AgentName(agent), h.dock.FirstAgent == agent)
-		}
-	}
-	if sub := subMenu(menu, "角色显示与排序"); sub != 0 {
-		hidden := strings.Split(h.dock.HiddenAgents, ",")
-		roles := h.installedOrder()
-		for i, id := range roles {
-			label := fmt.Sprintf("%d · %s", i+1, AgentName(id))
-			visible := !slices.Contains(hidden, id)
-			if !visible {
-				label += "（仅提醒）"
-			}
-			m := subMenu(sub, label)
-			if m == 0 {
-				continue
-			}
-			menuItem(m, cmdToggleRole+uintptr(i), "显示角色（待审和错误始终显示）", visible)
-			if i > 0 {
-				menuItem(m, cmdRoleUp+uintptr(i), "上移", false)
-			}
-			if i+1 < len(roles) {
-				menuItem(m, cmdRoleDown+uintptr(i), "下移", false)
-			}
-		}
-		menuItem(sub, cmdResetRoles, "恢复默认角色与顺序", false)
-	}
-	h.idleActionMenu(menu)
-	menuItem(menu, cmdQuiet, "安静待机（空闲时暂停）", h.dock.QuietIdle)
-	menuItem(menu, cmdStill, "减少动态效果", h.dock.Still)
-}
 func (h *hudWindow) appearanceCommand(cmd uintptr, now time.Time) bool {
 	switch {
 	case cmd >= cmdMode && cmd < cmdMode+uintptr(len(modes)):
 		h.dock.Mode = modes[cmd-cmdMode]
+	case cmd == cmdTransparent:
+		if h.dock.Mode == "float" {
+			h.dock.Mode = "classic"
+		} else {
+			h.dock.Mode = "float"
+		}
 	case cmd == cmdStill:
 		h.dock.Still = !h.dock.Still
 	case cmd == cmdQuiet:
@@ -194,6 +145,7 @@ func (h *hudWindow) appearanceCommand(cmd uintptr, now time.Time) bool {
 		return false
 	}
 	h.dock = normalizeDock(h.dock)
+	h.refreshWork()
 	h.edgeUntil = now.Add(1200 * time.Millisecond)
 	h.rebuildLayout()
 	if err := SaveDock(h.opts.ConfigPath, h.dock); err != nil {

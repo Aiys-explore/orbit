@@ -37,3 +37,21 @@ func TestGlanceAcrossTwoMidnights(t *testing.T) {
 		}
 	}
 }
+
+func TestGlanceUnitSwitch(t *testing.T) {
+	now := time.Now()
+	in, out, cost := int64(1234500000), int64(500000), 12500.0
+	var store GlanceStore
+	if !store.Publish(GlanceSample{TodayAt: now.UnixMilli(), Input: &in, Output: &out, Cost: &cost}, now) {
+		t.Fatal("rejected sample")
+	}
+	for _, tc := range []struct{ mode, want string }{{"cn", "今日 12.35亿 Token · 约 $1.25万"}, {"intl", "今日 1.24B Token · 约 $12.5K"}, {"plain", "今日 1235000000 Token · 约 $12500.00"}} {
+		store.SetUnit(tc.mode)
+		if g := store.Read(now); g.Primary != tc.want {
+			t.Fatal(tc.mode, g.Primary)
+		}
+	}
+	if formatCount(999999, "intl") != "1M" || formatCount(9999, "cn") != "9999" || formatCount(99999999, "cn") != "1亿" {
+		t.Fatal("threshold")
+	}
+}

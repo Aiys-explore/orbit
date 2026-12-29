@@ -1,6 +1,7 @@
 package server
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -100,11 +101,15 @@ func applyAgentTitles(sessions []model.Session, agent string, names map[string]s
 const TitleRefreshInterval = 5 * time.Second
 
 type externalTitleCache struct {
-	mu      sync.RWMutex
-	at      time.Time
-	codex   map[string]string
-	zcode   map[string]string
-	minimax map[string]string
+	reloadMu   sync.Mutex
+	indexPath  string
+	indexStamp os.FileInfo
+	indexedAt  time.Time
+	mu         sync.RWMutex
+	at         time.Time
+	codex      map[string]string
+	zcode      map[string]string
+	minimax    map[string]string
 }
 
 func (c *externalTitleCache) read() (codex, zcode, minimax map[string]string, fresh bool) {
@@ -117,7 +122,27 @@ func (c *externalTitleCache) read() (codex, zcode, minimax map[string]string, fr
 // reload reads the title stores without holding the lock, then swaps the
 // cached maps in. Blocking sqlite reads therefore never stall readers.
 func (c *externalTitleCache) reload(now time.Time) (codex, zcode, minimax map[string]string) {
-	codex = codexThreadNames()
+	// A panel refresh and the background timer can coincide. Serialize the
+	// slow reads without taking the HUD's read lock.
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+	if !c.at.IsZero() && !now.Before(c.at) && now.Sub(c.at) < time.Second {
+		return c.codex, c.zcode, c.minimax
+	}
+	path := filepath.Join(codexHomeDir(), "session_index.jsonl")
+	index, err := os.Stat(path)
+	// Bound reuse even if a writer preserves the timestamp. SQLite stores
+	// are still queried because changes can reside entirely in the WAL.
+	if err == nil && path == c.indexPath && c.indexStamp != nil && now.Sub(c.indexedAt) < time.Minute && !now.Before(c.indexedAt) &&
+		index.Size() == c.indexStamp.Size() && index.ModTime() == c.indexStamp.ModTime() {
+		codex = c.codex
+	} else {
+		codex = codexThreadNames()
+		c.indexPath, c.indexStamp, c.indexedAt = path, index, now
+		if codex == nil {
+			c.indexStamp = nil
+		}
+	}
 	zcode = zcodeSessionTitles()
 	minimax = minimaxSessionTitles()
 	c.mu.Lock()

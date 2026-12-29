@@ -151,7 +151,7 @@ func uninstallDeepSeek() (string, error) {
 	if err != nil {
 		return path, err
 	}
-	if len(root) > 0 {
+	if containsOurs(root, "deepseek") {
 		removeOursFromRoot(root, "deepseek", false)
 		if err := writeJSONObject(path, root); err != nil {
 			return path, err

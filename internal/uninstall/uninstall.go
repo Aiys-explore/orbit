@@ -110,7 +110,9 @@ func Run(opts Options) Result {
 	}
 
 	if opts.DeleteExe {
-		if stopFailed {
+		if res.AgentsFailed > 0 {
+			log("✗ 连接未清理完成，已保留卸载工具和程序，修复上方问题后可重试。")
+		} else if stopFailed {
 			log("✗ 未删除程序文件（Orbit 仍在运行）")
 			res.Failed++
 		} else {
@@ -300,33 +302,27 @@ func removeAutostart(exe string, remove func(string) (autostart.Status, error), 
 
 func removeAgents(exe string, log func(string)) int {
 	failed := 0
-	agents := append([]string(nil), hooks.SupportedAgents...)
-	for _, id := range hooks.ExtendedAgents {
-		if hooks.ConfigPath(id) != "" {
-			agents = append(agents, id)
-		}
-	}
-	for _, agent := range agents {
+	for _, agent := range hooks.ManagedAgents() {
 		name := hooks.DisplayName(agent)
 		agentOK := true
 		path, err := hooks.Uninstall(agent)
 		if err != nil {
-			log(fmt.Sprintf("✗ %s: 移除 hooks 失败: %v", name, err))
+			log(fmt.Sprintf("✗ %s: 移除状态通知失败: %v", name, err))
 			failed++
 			agentOK = false
 		} else {
-			log(fmt.Sprintf("✓ %s: 已移除 hooks (%s)", name, path))
+			log(fmt.Sprintf("✓ %s: 已清理状态通知 (%s)", name, path))
 		}
 		if mcpconfig.Supported(agent) {
 			mpath, removed, merr := mcpconfig.Uninstall(agent, exe)
 			if merr != nil {
-				log(fmt.Sprintf("✗ %s: 移除 MCP 配置失败: %v", name, merr))
+				log(fmt.Sprintf("✗ %s: 移除助手协作连接失败: %v", name, merr))
 				failed++
 				agentOK = false
 			} else if removed {
-				log(fmt.Sprintf("✓ %s: 已移除 MCP 配置 (%s)", name, mpath))
+				log(fmt.Sprintf("✓ %s: 已移除助手协作连接 (%s)", name, mpath))
 			} else {
-				log(fmt.Sprintf("· %s: 未发现 Orbit MCP 配置 (%s)", name, mpath))
+				log(fmt.Sprintf("· %s: 未发现 Orbit 协作连接 (%s)", name, mpath))
 			}
 		}
 		if agentOK {

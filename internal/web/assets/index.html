@@ -20,6 +20,12 @@
 })();
 </script>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/projects.css">
+<link rel="stylesheet" href="/attention.css">
+<link rel="stylesheet" href="/foundation.css">
+<link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/board.css">
+<link rel="stylesheet" href="/organize.css">
 </head>
 <body>
 <div class="ambient" aria-hidden="true">
@@ -38,16 +44,29 @@
     </span>
     <div class="brand-text">
       <h1>Orbit</h1>
-      <p class="subtitle">本地会话、审批与消息流转</p>
+      <p class="subtitle">本机会话与协作</p>
     </div>
   </div>
   <nav class="view-nav" id="view-nav" aria-label="界面切换">
     <span class="nav-glider" id="nav-glider" aria-hidden="true"></span>
-    <button class="nav-tab is-active" type="button" data-view="workbench">工作台<span class="nav-badge" id="nav-approvals"></span></button>
-    <button class="nav-tab" type="button" data-view="tasks">任务</button>
-    <button class="nav-tab" type="button" data-view="setup">接入与设置</button>
+    <button class="nav-tab" type="button" data-view="home">我的工作</button>
+    <button class="nav-tab" type="button" data-view="workbench">会话<span class="nav-badge" id="nav-approvals"></span></button>
+    <button class="nav-tab" type="button" data-view="calendar">日历</button>
+    <div class="rail-heading"><button type="button" id="chat-timeline" data-view="tasks">项目</button><button type="button" id="rail-new" aria-label="新建项目" title="新建项目">＋</button></div>
+    <div id="rail-projects"></div>
+    <div id="rail-bottom">
+    <button class="nav-tab" type="button" data-view="usage">用量<small id="chat-usage"></small></button>
+    <button class="nav-tab" type="button" data-view="setup">设置</button>
+    <span id="rail-version"></span></div>
   </nav>
+  <div id="settings-nav" hidden>
+    <button class="nav-tab" type="button" data-view="setup">接入</button>
+    <button class="nav-tab" type="button" id="hud-toggle" data-view="appearance">外观</button>
+    <button class="nav-tab" type="button" data-view="extension">扩展</button>
+    <button class="nav-tab" type="button" data-view="preferences">工作偏好</button>
+  </div>
   <div class="topbar-right">
+    <button id="session-sync" type="button" class="btn sm" title="重新读取 Agent 会话归档状态和工作台，不调用模型">刷新</button>
     <div class="theme-picker" id="theme-picker">
       <button class="theme-btn" id="theme-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="切换外观主题">
         <span class="theme-swatch" id="theme-btn-swatch" data-theme-swatch="system" aria-hidden="true"></span>
@@ -95,7 +114,16 @@
   </div>
 
   <div id="dashboard" class="dashboard hidden">
-    <div class="view is-active" id="view-workbench">
+    <section class="view" id="view-home"><div id="home-content"></div></section>
+    <section class="view" id="view-calendar"></section>
+    <section class="view" id="view-preferences"></section>
+    <div class="view" id="view-workbench">
+      <div id="chat-bar">
+        <div id="chat-agents" role="group" aria-label="按 Agent 查看会话"></div>
+        <button id="organize-open" class="btn sm" type="button">批量整理</button>
+        <select id="session-policy" aria-label="会话工作管理" disabled></select>
+        <button type="button" class="btn sm" id="session-work">关联工作</button>
+      </div>
       <div class="workspace" id="workspace">
         <section id="sessions" class="pane list w360" aria-label="会话列表">
           <div class="pane-head" id="wb-list-head">
@@ -123,6 +151,7 @@
               <summary id="local-summary">本机 Agent</summary>
               <div id="local-list"></div>
             </details>
+            <div id="chat-loading" class="skeleton" role="status" aria-label="正在读取会话"><i></i><i></i><i></i><i></i><i></i></div>
             <div id="wb-list" class="srow-list"></div>
             <div class="empty-state wb-empty hidden" id="wb-empty">
               <span class="empty-orb" aria-hidden="true"></span>
@@ -132,10 +161,12 @@
           </div>
         </section>
         <section id="detail-pane" class="pane main" aria-label="会话对话">
+          <div id="thread-loading" class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div>
           <div id="detail-empty" class="detail-empty hidden">
             <button class="capsule wb-capsule" type="button"></button>
             <strong>还没有会话</strong>
-            <p>接入支持会话的 Agent 后，可在这里查看对话。</p>
+            <p>连接常用助手后，新会话会显示在这里。</p>
+            <button type="button" id="first-connect" class="btn primary">查看连接步骤</button>
           </div>
           <div id="detail-body" class="detail-body hidden"></div>
         </section>
@@ -145,19 +176,69 @@
     </div>
 
     <div class="view" id="view-tasks">
-      <section id="tasks" aria-label="run_task 任务">
+      <div class="project-tabs" hidden>
+        <button type="button" id="project-show" aria-pressed="false">客户时间线</button>
+        <button type="button" id="dispatch-show" aria-pressed="true">Agent 分工</button>
+      </div>
+      <section id="project-space" aria-label="客户时间线" hidden></section>
+      <section id="tasks" aria-label="办公协作">
         <div class="section-head">
-          <h2>任务</h2>
+          <h2>交给 Agent</h2>
           <span class="count" id="count-tasks">0 个</span>
-          <span class="desc">发起 headless Agent 任务 · 看阶段、结果与输出 · 自动刷新</span>
+          <span class="desc">分派工作、核对结果与交接</span>
         </div>
+        <article class="ext-box" id="dispatch" aria-labelledby="dispatch-title">
+          <div class="ext-row">
+            <h3 id="dispatch-title">任务草稿</h3>
+            <span class="source-tag">逐步确认</span>
+            <label class="flow-kind">办公场景
+              <select id="flow-kind"><option>账户对账</option><option>报表与底稿核对</option><option>邮件交接</option><option>自定义任务</option></select>
+            </label>
+          </div>
+          <div class="flow-stages" role="group" aria-label="当前分工">
+            <button type="button" aria-pressed="true"><small>01</small>整理材料</button>
+            <button type="button" aria-pressed="false"><small>02</small>独立复核</button>
+            <button type="button" aria-pressed="false"><small>03</small>汇总交接</button>
+          </div>
+          <p id="flow-instruction"></p>
+          <div class="flow-grid">
+            <label class="field">事项与范围<input id="flow-goal" type="text" maxlength="240" placeholder="例如 6 月托管对账，核对现金与持仓" autocomplete="off"></label>
+            <label class="field">接手的 Agent 或会话<select id="flow-target"></select></label>
+          </div>
+          <label class="field" id="flow-dir-field" hidden>工作目录<input type="text" id="flow-dir" placeholder="填写本机已存在的目录" autocomplete="off"></label>
+          <div id="office-planner"></div>
+          <div class="flow-source">
+            <label for="flow-material">材料与交接摘要</label>
+            <select id="flow-result" aria-label="选择任务结果或已完成会话的回复"></select>
+            <button class="btn sm" type="button" id="flow-import" disabled>追加结果</button>
+          </div>
+          <textarea id="flow-material" rows="3" placeholder="填写文件位置、核对口径或上一位 Agent 的结果。只会传递预览中的文字，不会自动附上整个对话。"></textarea>
+          <div id="office-actions"></div>
+          <p class="meta-line" id="flow-hint"></p>
+          <div class="ext-row">
+            <button type="button" id="flow-preview" class="btn primary">预览分派</button>
+            <button type="button" id="flow-copy" class="btn">复制任务说明</button>
+            <span id="flow-feedback" role="status"></span>
+          </div>
+          <section id="flow-review" hidden>
+            <strong id="flow-recipient"></strong>
+            <pre id="flow-text"></pre>
+            <p>仅发送本步。已有会话沿用原权限，文字要求无法限制工具权限。模型调用可能产生费用。</p>
+            <div class="ext-row">
+              <button type="button" class="btn primary" id="flow-send">确认分派</button>
+              <button type="button" class="btn" id="flow-cancel">返回编辑</button>
+            </div>
+          </section>
+          <div id="flow-log" aria-label="本次分派记录"></div>
+        </article>
+        <details id="task-archive"><summary>后台任务与记录</summary>
         <div class="task-toolbar">
           <button class="btn primary" id="task-new-toggle" type="button" aria-expanded="false" aria-controls="task-new-form" disabled>+ 新建任务</button>
           <div class="task-stats" id="task-stats"></div>
         </div>
         <form id="task-new-form" class="card task-new-form hidden" novalidate>
           <div class="task-form-head">
-            <strong class="title">新建 headless 任务</strong>
+            <strong class="title">新建后台任务</strong>
             <span class="meta-line">选择本机可执行后台任务的 Agent，指定工作目录后提交。</span>
           </div>
           <label class="field task-field-wide">
@@ -196,18 +277,105 @@
           </div>
         </form>
         <div id="tasks-list" class="stack task-groups"></div>
+        </details>
+      </section>
+    </div>
+
+    <div class="view" id="view-usage">
+      <section aria-labelledby="usage-title">
+        <div class="section-head">
+          <h2 id="usage-title">账户用量</h2>
+          <select class="btn sm" id="usage-period" aria-label="用量周期">
+            <option value="today">今天</option>
+            <option value="7d">近 7 天</option>
+            <option value="30d">近 30 天</option>
+          </select>
+          <label class="usage-private">数字单位
+            <select class="btn sm" id="usage-unit" aria-label="数字单位">
+              <option value="plain">完整数字</option>
+              <option value="cn">中式 · 万 / 亿</option>
+              <option value="intl">西式 · K / M / B</option>
+            </select>
+          </label>
+          <button type="button" class="btn sm" id="usage-refresh">刷新</button>
+          <button class="btn sm" type="button" id="usage-extension">管理扩展</button>
+          <label class="usage-private"><input type="checkbox" id="usage-emails" autocomplete="off"> 显示完整邮箱 30 秒</label>
+          <span id="usage-info" class="meta-line" role="status"></span>
+        </div>
+        <div id="usage-output"></div>
+      </section>
+    </div>
+
+    <div class="view" id="view-extension">
+      <section aria-labelledby="ext-title">
+        <div class="section-head"><h2 id="ext-title">扩展管理</h2>
+          <button type="button" class="btn sm" id="ext-refresh">重新检测</button>
+        </div>
+        <div id="ext-loading" class="skeleton" hidden role="status" aria-label="正在检测本机扩展"><i></i><i></i><i></i></div>
+        <article class="ext-box">
+          <div class="ext-row"><h3>Magpie 本机网关</h3><span id="gateway-source" class="source-tag"></span><span id="ext-status" class="pill">检测中</span></div>
+          <p id="ext-description"></p>
+          <p id="ext-health"></p>
+          <div class="ext-row">
+            <button class="btn primary" type="button" id="ext-start" hidden>下载并启动</button>
+            <button class="btn" type="button" id="ext-usage" hidden>查看账户用量</button>
+            <button class="btn" type="button" id="ext-stop" hidden>停止组件</button>
+          </div>
+          <p class="meta-line" id="ext-feedback" role="status"></p>
+        </article>
+        <article class="ext-box" id="ext-routing" hidden>
+          <div class="ext-row"><h3>路由选择</h3><span id="ext-count" class="meta-line"></span></div>
+          <div class="ext-grid">
+            <label class="field">目标 Agent<select id="route-agent"></select></label>
+            <div class="field">当前模型<strong id="route-current"></strong></div>
+          </div>
+          <div class="route-filter">
+            <label class="field">来源<select id="route-source"></select></label>
+            <label class="field">搜索<input type="search" placeholder="模型名称或 ID" id="route-search" autocomplete="off"></label>
+            <label class="field"><span>模型或路由组 <small id="route-found"></small></span><select id="route-model"></select></label>
+          </div>
+          <div id="route-limits" class="ext-row">
+            <label><input type="checkbox" id="route-tools">工具调用</label>
+            <label><input type="checkbox" id="route-reason">推理</label>
+            <label><input type="checkbox" id="route-long">上下文 ≥ 128K</label>
+            <label><input type="checkbox" id="route-match">保留当前已知能力</label>
+            <button class="btn sm" type="button" id="route-reset">清除筛选</button>
+          </div>
+          <div id="route-facts" class="ext-row" hidden></div>
+          <p id="route-hint" role="status"></p>
+          <p id="route-note" class="meta-line"></p>
+          <div class="ext-row">
+            <button type="button" class="btn primary" id="route-apply">预览更改</button>
+            <button type="button" class="btn" id="route-disconnect">断开接管</button>
+            <button type="button" class="btn" id="route-copy">复制连接信息</button>
+          </div>
+          <div id="route-review" hidden>
+            <p id="route-detail"></p>
+            <div class="ext-row">
+              <button type="button" id="route-confirm" class="btn primary">确认应用</button>
+              <button type="button" id="route-cancel" class="btn">取消</button>
+            </div>
+          </div>
+        </article>
       </section>
     </div>
 
     <div class="view" id="view-setup">
+      <section aria-label="常用操作" class="ext-row">
+        <button type="button" class="btn" id="panel-appearance">胶囊外观与快捷键</button>
+        <button type="button" class="btn" id="panel-extension">扩展管理</button>
+        <button type="button" class="btn" id="panel-copy">复制最近回复</button>
+        <button type="button" class="btn" id="panel-quit">退出 Orbit</button>
+      </section>
       <section id="agents" aria-label="Agent 接入">
         <div class="section-head">
-          <h2>Agent 接入</h2>
+          <h2>连接工作助手</h2>
           <span class="count" id="count-agents">正在检测…</span>
           <button class="btn sm" id="hooks-guide-open" type="button">接入图解</button>
           <button class="btn sm" id="detect-agents" type="button">重新检测</button>
           <span class="desc">点击查看接入方式、配置状态与可用操作</span>
         </div>
+        <p class="connect-intro">选择你常用的助手，点「连接」。如果助手询问是否允许通知，请先核对来源是 Orbit。连接后重新打开助手，新建一次会话，查看胶囊是否显示工作状态。</p>
         <div id="agents-list" class="client-list"></div>
         <p id="no-agents" class="meta-line hidden">未检测到已安装的 Agent。安装并首次运行客户端后，请重新检测。</p>
         <dialog id="hooks-guide" aria-label="接入图解">
@@ -235,7 +403,7 @@
             <div class="acp-explain">
               <p><strong>ACP</strong> 是 <strong>Agent Client Protocol</strong>（Agent 客户端协议）：外部客户端可以按这套协议启动并驱动一个代码 Agent，接管它的对话和工具调用审批。</p>
               <p>启动后由 Orbit 托管新会话，消息和审批显示在这里。留空时优先使用 <code>mcode acp</code>，也可检测 MiniMax 桌面版的本地 ACP 运行程序。</p>
-              <p class="acp-vs">和上面的「安装 hooks」不冲突：<strong>hooks</strong> 是旁观你在 MiniMax Code 应用里已有的会话；<strong>ACP 托管</strong>是让 Orbit 自己新开一个会话。平时在 MiniMax Code 应用里聊天，不需要启动这里。</p>
+              <p class="acp-vs">平时在 MiniMax Code 里聊天，连接后就能看到工作状态。需要 Orbit 帮你新开会话时，再启动这里。</p>
             </div>
             <div class="meta mono" id="acp-command"></div>
             <div class="notice error hidden" id="acp-error"></div>
@@ -257,45 +425,54 @@
           </div>
         </article>
       </section>
-      <section id="hud" aria-label="桌面灵动岛">
+    </div>
+
+    <div class="view" id="view-appearance">
+      <section id="hud" aria-label="桌面胶囊">
         <div class="section-head">
-          <h2>桌面灵动岛</h2>
-          <span class="desc">调整后自动保存 · 灵动岛与工作台可单独设置主题</span>
+          <h2>桌面胶囊</h2>
+          <span class="pill" id="hud-status" role="status">读取中…</span>
+          <span class="desc" id="hud-summary">外观调整将自动保存</span>
         </div>
         <article class="card hud-card" id="hud-card">
-          <button class="client-head" id="hud-toggle" type="button" aria-expanded="false" aria-controls="hud-body">
-            <svg width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
-              <rect x="2" y="9" width="34" height="20" rx="10" fill="var(--brand)" stroke="var(--ink)" stroke-width="2"/>
-              <path d="M14 16v5m8-5v5" stroke="var(--on-brand)" stroke-width="3" stroke-linecap="round"/>
-              <circle cx="31" cy="10" r="4" fill="var(--yellow)" stroke="var(--ink)" stroke-width="2"/>
-            </svg>
-            <span class="client-title">
-              <strong class="title">外观与行为</strong>
-              <span class="client-sub" id="hud-summary">形态、透明度、停靠位置与鼠标交互</span>
-            </span>
-            <span class="pill" id="hud-status" role="status">读取中…</span>
-            <span class="client-chevron" aria-hidden="true">›</span>
-          </button>
-          <div class="client-body hidden" id="hud-body">
+          <div id="hud-body">
             <div class="actions hud-feedback hidden" id="hud-feedback">
               <span class="meta-line" id="hud-message" role="status"></span>
               <button class="btn sm" type="button" id="hud-retry">重新读取</button>
             </div>
             <div class="hud-controls hidden" id="hud-controls">
+              <div id="hud-preview" aria-label="胶囊样式预览">
+                <div class="hud-sample"><span id="hud-preview-bots"></span><strong id="hud-preview-label">待机</strong></div>
+              </div>
               <div class="hud-modes" role="radiogroup" aria-label="桌面形态">
                 <label><input type="radio" name="mode" value="classic"><strong>经典</strong><small>带状态文字</small></label>
                 <label><input type="radio" name="mode" value="glass"><strong>轻透</strong><small>半透明底板</small></label>
-                <label><input type="radio" name="mode" value="float"><strong>悬浮</strong><small>只留角色</small></label>
+                <label><input type="radio" name="mode" value="float"><strong>全透明</strong><small>只留角色</small></label>
                 <label><input type="radio" name="mode" value="mini"><strong>迷你</strong><small>紧凑气泡</small></label>
                 <label><input type="radio" name="mode" value="edge"><strong>贴边隐藏</strong><small>离开 1.2 秒后收起</small></label>
               </div>
+              <p id="hud-mode-hint" class="meta-line"></p>
+              <div class="placement-row">
+                <strong>悬浮位置</strong>
+                <div class="placement-options" role="radiogroup" aria-label="悬浮位置">
+                  <label><input type="radio" name="placement" value="">贴边停靠</label>
+                  <label><input type="radio" name="placement" value="free">自由悬浮</label>
+                </div>
+                <div id="hud-direction" class="placement-options" role="radiogroup" aria-label="排列方向">
+                  <label><input type="radio" name="vertical" value="false">横向</label>
+                  <label><input type="radio" name="vertical" value="true">纵向</label>
+                </div>
+                <button type="button" class="btn sm" id="hud-reset-position">重置位置与大小</button>
+                <span id="placement-hint" role="status"></span>
+              </div>
+              <div class="hud-grid hud-ranges" id="hud-ranges"></div>
               <div class="hud-grid">
                 <label class="field"><span class="field-label">首位角色</span>
                   <select id="hud-firstAgent" name="firstAgent">
                     <option value="">按列表顺序</option>
                   </select>
                 </label>
-                <label class="field"><span class="field-label">灵动岛主题</span><select id="hud-theme" name="theme"></select></label>
+                <label class="field"><span class="field-label">全局主题</span><select id="hud-theme" name="theme"></select></label>
                 <label class="field"><span class="field-label">显示器</span><select id="hud-monitor" name="monitor"></select></label>
                 <label class="field"><span class="field-label">停靠边缘</span>
                   <select id="hud-edge" name="edge">
@@ -304,19 +481,24 @@
                   </select>
                 </label>
               </div>
-              <div class="hud-grid hud-ranges" id="hud-ranges"></div>
               <div id="roleSettings" hidden>
                 <div class="hud-role-head"><strong>桌面角色</strong><button id="resetRoles" class="btn sm" type="button">恢复默认</button></div>
+                <small id="role-pause" hidden>待机动画已暂停。关闭「减少动效」和「空闲时暂停动画」即可播放。</small>
                 <div id="roleList"></div>
                 <small id="roleHint" role="status"></small>
               </div>
+              <details id="key-settings"><summary>全局快捷键</summary>
+                <div class="hud-grid" id="key-grid"></div>
+                <button type="button" class="btn sm" id="keys-apply">保存快捷键</button>
+              </details>
               <div class="hud-behavior">
+                <label><input type="checkbox" id="hud-backdrop" name="backdrop">实时玻璃背景<small>轻透胶囊和悬停面板模糊后方窗口。全透明仅作用于面板，减少动效时暂停。</small></label>
                 <label><input type="checkbox" id="hud-still" name="still">减少动效</label>
                 <label><input type="checkbox" id="hud-quietIdle" name="quietIdle">空闲时暂停动画</label>
                 <label><input type="checkbox" id="hud-hideFullscreen" name="hideFullscreen">全屏时自动隐藏</label>
-                <label><input type="checkbox" id="hud-through" name="through">点击穿透<small>按住 Alt 临时操作</small></label>
-                <label><input type="checkbox" id="hud-hidden" name="hidden">仅隐藏灵动岛</label>
-                <button class="btn" id="hud-restore" type="button" title="显示灵动岛并关闭点击穿透">恢复显示并可点击</button>
+                <label><input type="checkbox" id="hud-through" name="through">点击胶囊后面的窗口<small>开启后，鼠标会点到下方窗口。按住 Alt 可临时操作胶囊</small></label>
+                <label><input type="checkbox" id="hud-hidden" name="hidden">仅隐藏胶囊</label>
+                <button class="btn" id="hud-restore" type="button" title="显示胶囊并恢复点击">恢复显示并可点击</button>
               </div>
             </div>
           </div>
@@ -327,6 +509,18 @@
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/bot.js"></script>
+<script src="/distill.js"></script>
+<script src="/workgraph.js"></script>
+<script src="/workjudge.js"></script>
+<script src="/board.js"></script>
+<script src="/workactions.js"></script>
+<script src="/attention.js"></script>
+<script src="/foundation.js"></script>
+<script src="/workspaces.js"></script>
+<script src="/projects.js"></script>
+<script src="/office.js"></script>
+<script src="/organize.js"></script>
+<script src="/shell.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

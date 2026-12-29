@@ -64,16 +64,17 @@ func (p *process) finish(err error) {
 
 // Manager owns one MiniMax Code ACP process and its sessions.
 type Manager struct {
-	store    *store.Store
-	startMu  sync.Mutex
-	mu       sync.Mutex
-	proc     *process
-	sessions map[string]*acpSession
-	command  string
-	mcpExe   string
-	appVer   string
-	lastErr  string
-	stderr   *ringBuffer
+	store      *store.Store
+	startMu    sync.Mutex
+	mu         sync.Mutex
+	proc       *process
+	sessions   map[string]*acpSession
+	command    string
+	mcpExe     string
+	summaryDir string
+	appVer     string
+	lastErr    string
+	stderr     *ringBuffer
 }
 
 // NewManager creates an ACP manager bound to the store.
@@ -84,6 +85,9 @@ func NewManager(st *store.Store) *Manager {
 		stderr:   newRingBuffer(4096),
 	}
 }
+
+// IsolateSummary is set before starting a private, one-shot manager.
+func (m *Manager) IsolateSummary(dir string) { m.summaryDir = dir }
 
 // SetMCPExe sets the Orbit executable that ACP sessions receive as their
 // cross-agent MCP server (mcp --client=minimax-code). An empty exe disables
@@ -360,6 +364,9 @@ func (m *Manager) spawn(fields []string, cwd string) (*process, error) {
 	if err != nil {
 		return nil, err
 	}
+	if m.summaryDir != "" {
+		cmd.Env = append(cmd.Environ(), "ORBIT_DATA_DIR="+m.summaryDir)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -392,7 +399,11 @@ func (m *Manager) spawn(fields []string, cwd string) (*process, error) {
 		}
 	})
 	p.conn.Start(stdout)
-	go m.readStderr(stderr)
+	if m.summaryDir != "" {
+		go io.Copy(io.Discard, stderr)
+	} else {
+		go m.readStderr(stderr)
+	}
 	go func() {
 		waitErr := cmd.Wait()
 		if waitErr != nil && !p.expectedStop.Load() {

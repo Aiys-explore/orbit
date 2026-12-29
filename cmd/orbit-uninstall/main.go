@@ -109,7 +109,7 @@ func confirmText(dataDir string) string {
 	return "确定要卸载 Orbit 吗？\n\n" +
 		"将执行：\n" +
 		"• 停止正在运行的 Orbit（状态胶囊、托盘、面板与服务）\n" +
-		"• 移除 Claude Code / Codex / ZCode / MiniMax Code / DeepSeek Harness 的 hooks 与 MCP 配置\n" +
+		"• 移除 Orbit 自动添加的状态通知和协作连接，保留其他工具的设置\n" +
 		"• 删除数据目录：" + dataDir + "\n" +
 		"• 删除同目录的 orbit.exe（如存在）与本卸载工具\n\n" +
 		"「是」：全部卸载（包含本地数据）\n" +
@@ -125,7 +125,7 @@ func resultText(res uninstall.Result, lines []string) string {
 		fmt.Fprintf(&b, "Orbit 卸载未全部完成（%d 项失败），请查看下面的提示：\n\n", res.Failed)
 	}
 	b.WriteString(strings.Join(lines, "\n"))
-	b.WriteString("\n\n请重启 Claude Code / Codex / ZCode / MiniMax Code / DeepSeek Harness 使卸载生效。")
+	b.WriteString("\n\n请重新打开用过的助手，让旧连接退出。使用 Codex 时，可输入 /hooks 核对 Orbit 的通知已移除。手动添加的独立桥接器需另行处理。")
 	if len(res.DeleteScheduled) > 0 {
 		b.WriteString("\n程序文件将在本窗口关闭后自动删除。")
 	}

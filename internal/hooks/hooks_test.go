@@ -121,7 +121,7 @@ func TestClaudeInstallUninstallPreservesOtherSettings(t *testing.T) {
 		}
 	}
 	h := findHandler(t, hooks["PermissionRequest"], "claude")
-	if h["timeout"].(float64) != 86400 || h["command"] != exe {
+	if h["timeout"] != json.Number("86400") || h["command"] != exe {
 		t.Fatalf("handler = %+v", h)
 	}
 	info := Status("claude", exe)
@@ -186,7 +186,7 @@ func TestCodexInstallUninstall(t *testing.T) {
 	if h == nil {
 		t.Fatal("our codex handler missing")
 	}
-	if h["async"] != true || h["timeout"].(float64) != 5 {
+	if h["async"] != nil || h["timeout"] != json.Number("5") {
 		t.Fatalf("SessionStart handler = %+v", h)
 	}
 	ps := h["commandWindows"].(string)
@@ -195,15 +195,15 @@ func TestCodexInstallUninstall(t *testing.T) {
 		t.Fatalf("decoded command = %q", decoded)
 	}
 	perm := findHandler(t, hooks["PermissionRequest"], "codex")
-	if perm == nil || perm["timeout"].(float64) != 86400 || perm["async"] != nil {
+	if perm == nil || perm["timeout"] != json.Number("86400") || perm["async"] != nil {
 		t.Fatalf("PermissionRequest handler = %+v", perm)
 	}
 	stop := findHandler(t, hooks["Stop"], "codex")
-	if stop == nil || stop["timeout"].(float64) != 10 || stop["async"] != nil {
+	if stop == nil || stop["timeout"] != json.Number("10") || stop["async"] != nil {
 		t.Fatalf("Stop handler = %+v", stop)
 	}
 	end := findHandler(t, hooks["SessionEnd"], "codex")
-	if end == nil || end["timeout"].(float64) != 3 || end["async"] != nil {
+	if end == nil || end["timeout"] != json.Number("3") || end["async"] != nil {
 		t.Fatalf("SessionEnd handler = %+v", end)
 	}
 	if Status("codex", exe).HooksInstalled != true {
@@ -320,7 +320,7 @@ func TestZCodeInstallUninstall(t *testing.T) {
 		t.Fatalf("PostToolUse groups = %d", len(groupsAsSlice(events["PostToolUse"])))
 	}
 	h := findHandler(t, events["PermissionRequest"], "zcode")
-	if h == nil || h["type"] != "process" || h["command"] != exe || h["timeout"].(float64) != 86400 {
+	if h == nil || h["type"] != "process" || h["command"] != exe || h["timeout"] != json.Number("86400") {
 		t.Fatalf("handler = %+v", h)
 	}
 	args, _ := h["args"].([]any)
@@ -380,7 +380,7 @@ func TestMiniMaxInstallUninstall(t *testing.T) {
 		t.Fatalf("Stop groups = %d", len(groupsAsSlice(hooks["Stop"])))
 	}
 	h := findHandler(t, hooks["PermissionRequest"], "minimax-code")
-	if h == nil || h["name"] != "Orbit" || h["timeout"].(float64) != 5 {
+	if h == nil || h["name"] != "Orbit" || h["timeout"] != json.Number("5") {
 		t.Fatalf("PermissionRequest handler = %+v", h)
 	}
 	decoded := decodePS(h["commandWindows"].(string))
@@ -392,8 +392,8 @@ func TestMiniMaxInstallUninstall(t *testing.T) {
 		if hh == nil {
 			t.Fatalf("missing handler for %s", ev)
 		}
-		timeout := hh["timeout"].(float64)
-		if timeout < 1 || timeout > 10 {
+		timeout, err := hh["timeout"].(json.Number).Int64()
+		if err != nil || timeout < 1 || timeout > 10 {
 			t.Fatalf("%s timeout = %v", ev, timeout)
 		}
 	}
@@ -606,5 +606,40 @@ func TestUninstallRemovesEmptyHooksContainer(t *testing.T) {
 		if _, hasEvents := hooks["events"]; hasEvents {
 			t.Fatalf("zcode left empty events container: %+v", hooks)
 		}
+	}
+}
+
+func TestUninstallMixedNotifications(t *testing.T) {
+	isolateAgentConfigs(t)
+	path := CodexConfigPath()
+	other := map[string]any{"command": "C:/tools/other-orbit.exe hook --agent codex"}
+	win := map[string]any{"commandWindows": powershellEncoded("C:/old/orbit.exe", "hook", "--agent", "codex")}
+	group := map[string]any{"hooks": []any{other, win}}
+	root := map[string]any{"hooks": map[string]any{"Stop": []any{group}, "flags": true, "unused": []any{}}, "other": json.Number("9007199254740993")}
+	if err := writeJSONObject(path, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install("codex", "C:/new/orbit.exe"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall("codex"); err != nil {
+		t.Fatal(err)
+	}
+	group["hooks"] = []any{other}
+	want, _ := json.Marshal(root)
+	got, e := readJSONObject(path)
+	actual, _ := json.Marshal(got)
+	if e != nil || string(actual) != string(want) {
+		t.Fatalf("unexpected changes %s vs %s", actual, want)
+	}
+	if err := os.WriteFile(path, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall("codex"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if string(b) != string(want) {
+		t.Fatal("rewrote unrelated config")
 	}
 }

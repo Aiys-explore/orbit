@@ -30,8 +30,10 @@ type Options struct {
 	Usage       func(time.Time) Glance
 	Control     *Controller
 	Snapshot    func() model.Snapshot
+	Changes     <-chan struct{} // optional, coalesced store notifications
 	Resolve     func(id, decision string) error
 	OpenPanel   func()
+	OpenView    func(string)
 	OpenSession func(key string) error
 	OpenAgent   func(agent string) error
 	CopyText    func(string) error
@@ -48,12 +50,18 @@ type Rect struct {
 // capsule is and which appearance it uses.
 type Dock struct {
 	Appearance
-	Monitor string  `json:"monitor,omitempty"`
-	Edge    string  `json:"edge"`
-	Offset  float64 `json:"offset"`
-	Scale   float64 `json:"scale,omitempty"`
-	Theme   string  `json:"theme,omitempty"`
+	Vertical  bool    `json:"vertical"`
+	Placement string  `json:"placement"`
+	FreeX     float64 `json:"freeX,omitempty"`
+	FreeY     float64 `json:"freeY,omitempty"`
+	Monitor   string  `json:"monitor,omitempty"`
+	Edge      string  `json:"edge"`
+	Offset    float64 `json:"offset"`
+	Scale     float64 `json:"scale,omitempty"`
+	Theme     string  `json:"theme,omitempty"`
 }
+
+var placements = [...]string{"", "free"}
 
 // DefaultDock places the island at the top center of the work area and
 // follows the Windows light/dark setting.
@@ -85,6 +93,12 @@ func normalizeDock(d Dock) Dock {
 	}
 	if d.Offset > 0.95 {
 		d.Offset = 0.95
+	}
+	if d.Placement != "free" || d.Mode == "edge" {
+		d.Placement = ""
+	}
+	if d.FreeX < 0 || d.FreeX > 1 || d.FreeY < 0 || d.FreeY > 1 || math.IsNaN(d.FreeX) || math.IsNaN(d.FreeY) {
+		d.FreeX, d.FreeY = 0, 0
 	}
 	d.Appearance = d.Appearance.normalized()
 	d.Scale = normalizeScale(d.Scale)

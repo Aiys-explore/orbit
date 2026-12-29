@@ -91,6 +91,7 @@ func covers(r, b rect) bool {
 // Keep external input separate from window operations. Tests can supply a
 // private desktop's windows without changing global focus or keyboard state.
 type desktopInputs struct {
+	cursor  func() (point, bool)
 	screens func() []monitor
 	front   func() uintptr
 	alt     func() bool
@@ -153,6 +154,13 @@ func (h *hudWindow) controlTick(now time.Time) bool {
 		if c.patch.Monitor != nil && *c.patch.Monitor != "" && selectMonitor(h.displays, *c.patch.Monitor).ID != *c.patch.Monitor {
 			err = errors.New("显示器已断开")
 		}
+		if err == nil && c.patch.Hotkeys != nil {
+			if d != h.dock {
+				err = errors.New("请单独保存快捷键")
+			} else {
+				err = h.applyHotkeys(*c.patch.Hotkeys, true)
+			}
+		}
 		// A temporary peek does not change Dock. Respect an explicit hide
 		// even if the saved preference already says hidden.
 		if err == nil && (c.restore || (c.patch.Hidden != nil && d.Hidden)) {
@@ -175,7 +183,7 @@ func (h *hudWindow) controlTick(now time.Time) bool {
 				h.rebuildLayout()
 			}
 		}
-		state := Desktop{Dock: h.dock, Active: selectMonitor(h.displays, h.dock.Monitor).ID}
+		state := Desktop{Gestures: actionNames, Hotkeys: h.hotkeys.active, Dock: h.dock, Active: selectMonitor(h.displays, h.dock.Monitor).ID}
 		for _, m := range h.displays {
 			state.Screens = append(state.Screens, m.Screen)
 		}
@@ -235,15 +243,18 @@ func (h *hudWindow) desktopTick(now time.Time) bool {
 		h.invisible = hide
 		h.renderDirty = true
 		if hide {
+			h.glass.hide()
 			procShowWindow.Call(h.hwnd, 0)
 			procSetTimer.Call(h.hwnd, hudTimerID, 200, 0)
 		} else {
 			h.lastSnapTick = time.Time{}
+			h.lastFullSnapshot = time.Time{}
 			procSetTimer.Call(h.hwnd, hudTimerID, hudTimerMS, 0)
 			procShowWindow.Call(h.hwnd, swShowNoActivate)
 		}
 	}
 	if hide || through {
+		h.glass.hide()
 		h.setWheelCapture(false, now)
 		h.overCapsule = false
 		h.hoverStart = time.Time{}
@@ -263,9 +274,9 @@ func (h *hudWindow) desktopMenu(menu uintptr) {
 		}
 	}
 	menuItem(menu, cmdFull, "全屏时自动隐藏", h.dock.HideFullscreen)
-	menuItem(menu, cmdThrough, "点击穿透（按住 Alt 交互）", h.dock.Through)
+	menuItem(menu, cmdThrough, "点击下方窗口（按住 Alt 操作胶囊）", h.dock.Through)
 	if h.opts.Control != nil {
-		menuItem(menu, cmdHide, "隐藏灵动岛（从托盘或工作台恢复）", false)
+		menuItem(menu, cmdHide, "隐藏胶囊（从托盘或工作台恢复）", false)
 	}
 }
 func (h *hudWindow) desktopCommand(cmd uintptr, choices []monitor) bool {

@@ -25,6 +25,15 @@ func (processTaskRunner) Run(ctx context.Context, req taskRequest) (taskOutcome,
 			return taskOutcome{}, err
 		}
 		args := []string{"exec"}
+		if req.Summary {
+			if req.Reasoning != "" {
+				args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", req.Reasoning))
+			}
+			args = append(args, "--ephemeral", "-c", "project_doc_max_bytes=0", "-c", "web_search=\"disabled\"")
+			for _, feature := range []string{"hooks", "memories", "shell_tool", "plugins", "apps", "multi_agent"} {
+				args = append(args, "-c", "features."+feature+"=false")
+			}
+		}
 		if req.Resume != "" {
 			args = append(args, "resume", "--json", "--skip-git-repo-check")
 			if req.Model != "" {
@@ -166,6 +175,9 @@ func runAndParseCodex(ctx context.Context, cmd *exec.Cmd) (taskOutcome, error) {
 	}
 	if res.err != nil {
 		detail := taskProcessDetail(res.stderr, res.stdout, res.err)
+		if detail != res.err.Error() {
+			detail = res.err.Error() + " · " + detail
+		}
 		if parseErr != nil {
 			return outcome, fmt.Errorf("%s；%s", parseErr.Error(), detail)
 		}

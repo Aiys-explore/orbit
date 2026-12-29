@@ -140,6 +140,20 @@ func terminateJob(job syscall.Handle) error {
 	return nil
 }
 
+// An inherited output pipe can keep cmd.Wait blocked after a successful
+// exit. Reap residual descendants of this job once the leader exits, before
+// waiting for pipe EOF. os/exec's context watcher remains active throughout.
+func drainJobOnExit(cmd *exec.Cmd, job syscall.Handle) {
+	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		return
+	}
+	defer syscall.CloseHandle(h)
+	if result, e := syscall.WaitForSingleObject(h, syscall.INFINITE); e == nil && result == syscall.WAIT_OBJECT_0 {
+		_ = terminateJob(job)
+	}
+}
+
 // runCodexQueueCommand runs cmd inside a Job Object with kill-on-close so a
 // timeout terminates the whole cmd/powershell/codex process tree, not just the
 // direct child. Closing the job after Wait also reaps any remaining descendants.
@@ -178,6 +192,9 @@ func runCodexQueueCommand(_ context.Context, cmd *exec.Cmd) ([]byte, error) {
 		assigned.Store(true)
 	}
 	close(ready)
+	if assigned.Load() {
+		drainJobOnExit(cmd, job)
+	}
 	err = cmd.Wait()
 	return out.Bytes(), err
 }

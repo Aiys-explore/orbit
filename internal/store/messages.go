@@ -63,6 +63,17 @@ func (s *Store) FailQueuedMessage(id, delivery, errText string) bool {
 
 // AddMessage queues a message for a session.
 func (s *Store) AddMessage(m model.Message) model.Message {
+	out, _ := s.enqueueMessage(m, nil)
+	return out
+}
+
+// DispatchMessage reserves a free session against the revision shown in a
+// handoff preview. Normal chat messages may still queue behind a busy turn.
+func (s *Store) DispatchMessage(m model.Message, revision int64) (model.Message, bool) {
+	return s.enqueueMessage(m, &revision)
+}
+
+func (s *Store) enqueueMessage(m model.Message, revision *int64) (model.Message, bool) {
 	if m.ID == "" {
 		m.ID = NewID("msg")
 	}
@@ -76,17 +87,35 @@ func (s *Store) AddMessage(m model.Message) model.Message {
 		m.Status = "queued"
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if revision != nil {
+		x := s.sessions[m.SessionKey]
+		if x == nil || x.IsInternal() || x.Agent != m.Agent || x.SessionID != m.SessionID || x.UpdatedAt != *revision || x.ExternalWait || (x.Status != model.StatusIdle && x.Status != model.StatusDone) || s.hasPendingApprovalLocked(m.SessionKey, "") {
+			return model.Message{}, false
+		}
+		for _, old := range s.messages {
+			if old.SessionKey == m.SessionKey && (old.Status == "queued" || old.Status == "delivering") {
+				return model.Message{}, false
+			}
+		}
+	}
 	s.appendMessageLocked(m)
 	s.changedLocked()
-	s.mu.Unlock()
 	// A waiting reader may already be updating the stored copy. Return the original enqueue snapshot.
-	return m
+	return m, true
 }
 
 func (s *Store) appendMessageLocked(m model.Message) {
 	s.messages = append(s.messages, &m)
 	if len(s.messages) > 500 {
-		s.messages = s.messages[len(s.messages)-500:]
+		drop := len(s.messages) - 500
+		for _, old := range s.messages[:drop] {
+			if old != nil {
+				delete(s.claimedUserMsg, old.ID)
+			}
+		}
+		clear(s.messages[:drop])
+		s.messages = s.messages[drop:]
 	}
 }
 

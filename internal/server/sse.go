@@ -38,6 +38,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		if _, err := fmt.Fprintf(w, "event: state\ndata: %s\n\n", data); err != nil {
 			return false
 		}
+		if target := s.pendingView.Load(); target != nil && time.Now().Before(target.until) {
+			if _, err := fmt.Fprint(w, "event: panel-target\ndata: ready\n\n"); err != nil {
+				return false
+			}
+		}
 		flusher.Flush()
 		return true
 	}

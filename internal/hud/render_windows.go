@@ -165,10 +165,21 @@ func drawCapsule(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	default:
 		c.fillRoundRect(cap.x+1.5*s, cap.y+3.2*s, cap.w, cap.h, r, th.shadow, th.shadowAlpha)
 	}
-	c.fillRoundRect(cap.x, cap.y, cap.w, cap.h, r, body, fill)
+	if dock.Mode == "glass" {
+		glassFill(c, cap, r, body, th, fill)
+		if dock.Backdrop {
+			lensEdge(c, cap, r, body, fill)
+		}
+		glassRim(c, cap, r, th, border)
+	} else {
+		c.fillRoundRect(cap.x, cap.y, cap.w, cap.h, r, body, fill)
+	}
 
 	outline := th.outline
 	outlineA := th.outlineAlpha
+	if dock.Mode == "glass" {
+		outlineA *= .4
+	}
 	thick := 2.4 * s
 	poke := sc.pokeElapsed()
 	switch {

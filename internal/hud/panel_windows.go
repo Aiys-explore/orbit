@@ -94,10 +94,7 @@ func sessionTitle(s model.Session) string {
 func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	lay := sc.lay
 	p := lay.panel
-	c.fillRoundRect(p.x+4, p.y+4, p.w, p.h, 22, th.shadow, th.shadowAlpha)
-	body, _ := sampleStops(th.panelBody, 0.5)
-	c.fillRoundRect(p.x, p.y, p.w, p.h, 22, body, 1)
-	c.strokeRoundRect(p.x, p.y, p.w, p.h, 22, 2.4, th.outline, th.outlineAlpha)
+	drawSurface(c, p, lay.dock, th)
 
 	pad := panelPad
 	x0 := p.x + pad
@@ -105,7 +102,30 @@ func drawPanel(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	headerCY := p.y + pad + headerH/2
 	drawLogo(c, x0, headerCY-12, 24, th)
 	drawHeadingPill(c, te, "Orbit", x0+24+7, headerCY, 14, th)
-	te.drawRight(c, headerSummary(sc.view.sum), p.x+p.w-pad, int(math.Round(headerCY)), 13, 400, th.muted, 1)
+	for _, item := range hoverLinks {
+		hit, ok := lay.hitByKey("view:" + item.view)
+		if !ok {
+			continue
+		}
+		bg, fg, a := th.accentSoft, th.text, .65
+		if sc.hoverKey == hit.key() || sc.pressKey == hit.key() {
+			bg, fg, a = th.accent, th.onAccent, 1
+		}
+		if glassMode(sc.lay.dock) {
+			c.fillRoundRect(hit.x, hit.y, hit.w, hit.h, 13, bg, a)
+			c.strokeRoundRect(hit.x, hit.y, hit.w, hit.h, 13, 1, rgb(255, 255, 255), .45)
+		} else {
+			c.fillRoundRect(hit.x, hit.y, hit.w, hit.h, 12, bg, a)
+		}
+		te.drawCentered(c, item.label, hit.x+hit.w/2, int(math.Round(headerCY)), 13, 500, fg, 1)
+	}
+	summary := headerSummary(sc.view.sum)
+	if te.measure(summary, 12, 400) > 121 {
+		summary = fmt.Sprintf("待审 %d · 工作 %d", sc.view.sum.Pending, sc.view.sum.Working)
+	}
+	if innerW >= 294+float64(te.measure(summary, 12, 400)) {
+		te.drawRight(c, summary, p.x+p.w-pad, int(math.Round(headerCY)), 12, 400, th.muted, 1)
+	}
 
 	spec := lay.spec
 	if !spec.hasBody {
@@ -167,10 +187,17 @@ func drawApprovalRow(c *canvas, te *textEngine, sc *scene, idx int, rowX, rowY, 
 // click quick-actions panel; allowKey/denyKey select the hover/press highlight.
 func drawApprovalCard(c *canvas, te *textEngine, sc *scene, a model.Approval, rowX, rowY, rowW float64, th *hudPalette, allowKey, denyKey string) {
 	x, y, w, h := rowX+2, rowY+2, rowW-4, rowApprovalH-4
-	c.fillRoundRect(x+2.5, y+2.5, w, h, 14, th.shadow, th.shadowAlpha)
 	card, _ := sampleStops(th.cardBody, 0.5)
-	c.fillRoundRect(x, y, w, h, 14, card, 1)
-	c.strokeRoundRect(x, y, w, h, 14, 1.8, th.outline, th.outlineAlpha)
+	if glassMode(sc.lay.dock) {
+		c.fillRoundRect(x, y+1, w, h, 14, th.shadow, .07)
+		c.fillRoundRect(x, y, w, h, 14, card, .68)
+		c.strokeRoundRect(x, y, w, h, 14, 1.2, th.outline, .28)
+		c.strokeRoundRect(x+1, y+1, w-2, h-2, 13, 1, rgb(255, 255, 255), .25)
+	} else {
+		c.fillRoundRect(x+2.5, y+2.5, w, h, 14, th.shadow, th.shadowAlpha)
+		c.fillRoundRect(x, y, w, h, 14, card, 1)
+		c.strokeRoundRect(x, y, w, h, 14, 1.8, th.outline, th.outlineAlpha)
+	}
 
 	cy := rowY + rowApprovalH/2
 	drawBot(c, a.Agent, model.StatusWaitingApproval, rowX+28, cy, 32, sc.elapsed(), botAnim{})

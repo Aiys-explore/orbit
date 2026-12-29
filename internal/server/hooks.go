@@ -60,8 +60,23 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionKey, approvalID := s.Store.ApplyHookEvent(ev)
+	if sessionKey != "" && (ev.Name == "UserPromptSubmit" || ev.Name == "Stop") {
+		if session, ok := s.Store.GetSession(sessionKey); ok {
+			s.recordWorkSignal(session)
+		}
+	}
 
 	switch ev.Name {
+	case "SessionStart":
+		// Only new interactive sessions. Orbit's own headless tasks have a
+		// separate ORBIT_DATA_DIR and already include their reviewed brief.
+		if agent == "codex" && ev.Source == "startup" && ev.SessionID != "" && ev.CWD != "" && ev.Raw["agent_type"] == nil && ev.Raw["parent_thread_id"] == nil {
+			if b, e := s.deskBriefFor("", sessionKey, true); e == nil && b.Text != "" {
+				writeJSON(w, 200, map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": b.Text}})
+				return
+			}
+		}
+		writeRawJSON(w, hooks.EmptyResponse())
 	case "PermissionRequest":
 		if approvalID != "" {
 			if approval, ok := s.Store.GetApproval(approvalID); ok && approval.Resolvable {

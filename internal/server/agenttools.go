@@ -57,6 +57,8 @@ func (s *Server) handleAgentTool(w http.ResponseWriter, r *http.Request) {
 		errText string
 	)
 	switch name {
+	case "project_work":
+		result, errText = s.agentProject(req.Caller, req.Arguments)
 	case "list_sessions":
 		result = s.agentListSessions(req.Caller)
 	case "send_message":

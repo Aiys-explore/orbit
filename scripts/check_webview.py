@@ -124,7 +124,7 @@ def verify_private_desktop(name, desktop, window):
 
 
 def run(exe, cycles, out, home, *, profile_handles=False, idle=(), owner_mode="auto",
-        rapid=False, crash_parent=False, refocus=True):
+        rapid=False, crash_parent=False, refocus=True, minimize=False):
     exe_hash = hashlib.sha256(exe.read_bytes()).hexdigest()
     name = "OrbitWV" + uuid.uuid4().hex
     desktop = win32service.CreateDesktop(name, 0, 0x1ff, None)
@@ -266,6 +266,17 @@ def run(exe, cycles, out, home, *, profile_handles=False, idle=(), owner_mode="a
             names = child_names(job, pid)
             require("msedgewebview2.exe" in names and "msedge.exe" not in names, "no native WebView2")
             require(any(udf.iterdir()) and not (data / "panel-edge").exists(), "unexpected profile")
+            if minimize:
+                verify_private_desktop(name, desktop, w)
+                # The native host may still be handling the initial focus
+                # request after the window is visible. Minimize only once
+                # startup has settled, on this verified private desktop.
+                time.sleep(.55)
+                win32gui.SendMessageTimeout(w, 0x112, 0xF020, 0, 3, 5000)  # SC_MINIMIZE
+                wait_for(lambda: win32gui.IsIconic(w), "panel did not minimize")
+                time.sleep(.25)
+                post("panel/open")
+                wait_for(lambda: not win32gui.IsIconic(w) and ready() == w, "panel did not restore")
             if refocus and (rapid or i in (1, cycles)):
                 post("panel/open")
                 time.sleep(.025 if rapid else .15)
@@ -396,6 +407,7 @@ if __name__ == "__main__":
     parser.add_argument("--rapid", action="store_true", help="reopen immediately after destroying each HWND")
     parser.add_argument("--no-refocus", action="store_true", help="omit the extra open while the window is visible")
     parser.add_argument("--crash-parent", action="store_true", help="abruptly stop only the new test parent")
+    parser.add_argument("--minimize", action="store_true", help="minimize and restore the same panel before closing")
     args = parser.parse_args()
     require(args.cycles > 0 and C.sizeof(C.c_void_p) == 8, "requires positive cycles and x64")
     require(not args.crash_parent or args.owner != "daemon", "crash test requires child ownership")
@@ -405,4 +417,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="profile-", dir=out) as temp:
         run(args.exe.resolve(strict=True), args.cycles, out, Path(temp),
             profile_handles=args.handles, idle=args.idle, owner_mode=args.owner,
-            rapid=args.rapid, crash_parent=args.crash_parent, refocus=not args.no_refocus)
+            rapid=args.rapid, crash_parent=args.crash_parent, refocus=not args.no_refocus, minimize=args.minimize)

@@ -24,9 +24,22 @@ func WriteJSON(path string, v any) error {
 	return WriteAtomic(path, data)
 }
 
+// WriteCompactJSON encodes the frequently rewritten session history without
+// making a copy for indentation. The destination changes only on success.
+func WriteCompactJSON(path string, v any) error {
+	return writeAtomic(path, func(f *os.File) error { return json.NewEncoder(f).Encode(v) })
+}
+
 // WriteAtomic writes data to a sibling temp file, fsyncs it, then renames
 // over path so a crash cannot leave a truncated JSON document.
 func WriteAtomic(path string, data []byte) error {
+	return writeAtomic(path, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+func writeAtomic(path string, write func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -36,7 +49,7 @@ func WriteAtomic(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	_, writeErr := f.Write(data)
+	writeErr := write(f)
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if writeErr != nil {

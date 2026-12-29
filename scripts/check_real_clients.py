@@ -27,6 +27,10 @@ def log(*args):
 class Model(BaseHTTPRequestHandler):
     seen: ClassVar[set[str]] = set()
     target = None
+    office_seen: ClassVar[set[str]] = set()
+    reuse_seen: ClassVar[set[str]] = set()
+    memory_seen: ClassVar[set[str]] = set()
+    barrier = threading.Barrier(2)
 
     def log_message(self, *args):
         pass
@@ -38,6 +42,32 @@ class Model(BaseHTTPRequestHandler):
             for t in body.get("tools", [])
         ]
         data = json.dumps(body.get("messages", body.get("input", "")))
+        memory = "memory-case-020" in data
+        if memory:
+            assert "do-not-forward-020" not in data and "memory-source-020" not in data
+            if self.path.endswith(("/responses", "/chat/completions")):
+                self.memory_seen.add("codex" if self.path.endswith("/responses") else "minimax")
+            ideas = json.dumps({"ideas":[
+                {"scope":"project","title":"六月外币核对","body":"六月报表单独核实汇率。","reason":"仅限本期。","evidence":[1]},
+                {"scope":"client","title":"交付格式","body":"各项目交付时附来源清单。","reason":"跨项目长期适用。","evidence":[1,2]},
+                {"scope":"uncertain","title":"复核日期","body":"下月时间待确认。","reason":"未确定具体日期。","evidence":[2]}
+            ]}, ensure_ascii=False)
+        if "fresh-session-021" in data and self.path.endswith("/responses"):
+            assert "progress-021" in data
+            self.reuse_seen.add("fresh")
+        probe = "office-fixture-018" in data
+        if probe and self.path.endswith(("/responses", "/chat/completions")):
+            role = "codex" if self.path.endswith("/responses") else "minimax"
+            own, other = ("audit-a", "audit-b") if role == "codex" else ("audit-b", "audit-a")
+            assert own in data and other not in data
+            if "reuse-fixture-021" in data:
+                decoded=json.dumps(body.get("messages",body.get("input","")),ensure_ascii=False)
+                assert "各项目交付时附来源清单" in decoded and "progress-021" in decoded
+                assert "仅六月" not in decoded and "do-not-forward-020" not in decoded
+                self.reuse_seen.add(role)
+            if role not in self.office_seen:
+                self.office_seen.add(role)
+                self.barrier.wait(timeout=40)
         if self.path.endswith("/responses"):
             for token in ("orbit-pong-9", "orbit-hello-9"):
                 if token in data:
@@ -57,12 +87,15 @@ class Model(BaseHTTPRequestHandler):
                 "output": [],
                 "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
             }
+            answer = "cash | USD 100 | Bank A2\nunits | 50 | Register B2" if probe else "ready"
+            if memory:
+                answer=ideas
             item = {
                 "id": "msg_01",
                 "type": "message",
                 "role": "assistant",
                 "content": [
-                    {"type": "output_text", "text": "ready", "annotations": []}
+                    {"type": "output_text", "text": answer, "annotations": []}
                 ],
                 "status": "completed",
             }
@@ -81,7 +114,7 @@ class Model(BaseHTTPRequestHandler):
                     "item_id": "msg_01",
                     "output_index": 0,
                     "content_index": 0,
-                    "delta": "ready",
+                    "delta": answer,
                 },
                 {"type": "response.output_item.done", "output_index": 0, "item": item},
                 {"type": "response.completed", "response": dict(resp, output=[item])},
@@ -92,10 +125,27 @@ class Model(BaseHTTPRequestHandler):
         base = {"id": "test", "model": body["model"], "created": int(time.time())}
         msg = {"role": "assistant", "content": "OK"}
         finish = "stop"
-        if "mcp__orbit__send_message" in tools:
+        if memory:
+            msg["content"]=ideas
+        elif probe:
+            msg["content"] = "cash | USD 110 | Ledger C5\nunits | 50 | Register B2"
+        elif "mcp__orbit__send_message" in tools:
             actual = json.dumps(body["messages"], ensure_ascii=False)
             hit = re.search(r"reply_to: ([A-Za-z0-9_-]+)", actual)
-            if "orbit-ack-9" in actual:
+            if "orbit-desk-19" in actual and "call_project" not in actual:
+                assert "mcp__orbit__project_work" in tools
+                ev = self.project_task
+                msg = {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0, "id": "call_project", "type": "function",
+                        "function": {"name": "mcp__orbit__project_work", "arguments": json.dumps({
+                            "action": "claim", "task": ev["Task"], "revision": ev["ID"], "body": "started review"
+                        })},
+                    }],
+                }
+                finish = "tool_calls"
+            elif "orbit-ack-9" in actual:
                 self.seen.add("orbit-ack-9")
             elif "orbit-probe-start" in actual and "orbit-hello-9" not in actual:
                 msg = {
@@ -403,6 +453,20 @@ ORBIT_DATA_DIR = {json.dumps(env["ORBIT_DATA_DIR"])}
         second = api("acp/start", {"cwd": str(cwd)})["sessionKey"]
         assert mini != second and second.startswith("minimax-code:")
         log("PASS two MiniMax ACP sessions")
+        if len(sys.argv) == 6 and sys.argv[5] == "--office":
+            # Launch the browser test outside the CLI profile. The descriptor
+            # belongs to this temporary daemon and is never passed in the URL log.
+            test = P(__file__).with_name("check_office.cjs")
+            ui=sp.run([node, str(test), str(desc), str(cwd), str(daemon.pid)],
+                   timeout=120, capture_output=True, creationflags=sp.CREATE_NO_WINDOW)
+            log((ui.stdout+ui.stderr).decode("utf-8","replace")[:1400])
+            ui.check_returncode()
+            assert Model.office_seen == {"codex", "minimax"}
+            assert Model.memory_seen == {"codex", "minimax"}
+            assert Model.reuse_seen == {"codex", "minimax", "fresh"}
+            log("PASS cross-project shared note plus destination progress in both client requests")
+            log("PASS independent requests; Codex and MiniMax semantic review; no unselected input")
+            return
         proc = spawn(
             [c, "app-server"],
             stdin=sp.PIPE,
@@ -458,6 +522,60 @@ ORBIT_DATA_DIR = {json.dumps(env["ORBIT_DATA_DIR"])}
             if ev.get("method") == "turn/completed":
                 assert ev["params"]["turn"]["status"] == "completed"
                 break
+        # Attach the real test thread through a synthetic hook in the isolated profile.
+        api("hooks/codex", {"session_id": tid, "hook_event_name": "SessionStart", "cwd": str(cwd)})
+        if sys.argv[5:]==["--stress"]:
+            from collections import Counter
+            stats=Counter()
+            for n in range(16):
+                jobs=[api("agent-tasks",dict(agent="codex",cwd=str(cwd),mode="read-only",prompt=f"stress {n} {j}"))['id'] for j in range(2)]
+                ids=[api("messages",dict(sessionKey=Model.target,text=f"probe-{n}-{j}"))['id'] for j in range(6)]
+                for k in range(240):
+                    ts=[t for t in api('agent-tasks')['tasks'] if t['id'] in jobs]
+                    ms=[m for m in api('state')['messages'] if m['id'] in ids]
+                    if len(ts)==2 and len(ms)==6 and all(t['state'] in ['succeeded','failed','timeout'] for t in ts) and all(m['status'] in ['failed','delivered'] for m in ms):break
+                    time.sleep(.12)
+                else:raise RuntimeError('stress timeout')
+                for x in ts+ms:
+                    status=x.get("state",x.get("status"))
+                    stats[("task " if x in ts else "queue ")+status]+=1
+                    if status not in ("delivered","succeeded"):
+                        log("FAIL",n,x.get("exitCode"),x.get("durationMs"),x.get("error","")[:260])
+                log("round",n,stats)
+            assert stats=={"task succeeded":32,"queue delivered":96}
+            return
+        customer = api("projects", {"Kind": "client", "Title": "Desk test"})["Client"]
+        project = api("workspaces", {"Action":"save", "Client":customer, "Name":"test", "Folders":[str(cwd)], "Agents":True})["project"]
+        def desk(action, **fields):
+            return api("workspaces", dict(Action=action, Client=customer, ID=project["ID"], **fields))
+        desk("save",Name="test",Folders=[str(cwd)],Agents=True,Carry=True,Revision=project["Revision"])
+        desk("offer",Title="test reconciliation",Body="claim-marker-021")
+        view=tool("project_work", {"action":"list"})
+        assert "claim-marker-021" in view["context"]
+        task = view["tasks"][0]
+        for action in ("claim", "progress", "handoff"):
+            args = dict(action=action, task=task["Task"], revision=task["ID"], body="check fixture")
+            if action=="handoff":
+                args["target"]="minimax-code"
+            task = tool("project_work", args)
+            assert task["Session"] == Model.target
+            if action=="claim":
+                assert "claim-marker-021" in task["context"]
+        Model.project_task = task
+        api("messages", {"sessionKey": mini, "text":"orbit-desk-19"})
+        for _ in range(90):
+            current = desk("read")
+            if current["tasks"][0]["Session"] == mini and current["tasks"][0]["Kind"]=="claim":
+                break
+            time.sleep(.15)
+        else:
+            raise RuntimeError("MiniMax claim timeout")
+        assert [e["Kind"] for e in current["events"]] == ["offer","claim","progress","handoff","claim"]
+        context=api("workspaces/brief",{"CWD":str(cwd)})["Text"]
+        assert "check fixture" in context and "started review" in context
+        assert len(api("projects?client="+customer)["Notes"])==1
+        log("PASS real project_work Codex claim, progress, handoff and MiniMax ACP claim, no merge")
+        time.sleep(.7)
         out = tool("send_message", {"to": mini, "text": "orbit-ping-9"})
 
         def wait_queue(count):
@@ -471,7 +589,7 @@ ORBIT_DATA_DIR = {json.dumps(env["ORBIT_DATA_DIR"])}
                 if len(rows) == count and all(a["status"] == "delivered" for a in rows):
                     return
                 time.sleep(0.15)
-            raise RuntimeError("queue", count, [a["status"] for a in rows])
+            raise RuntimeError("queue", count, [(a["status"],a.get("error","")[:350]) for a in rows])
 
         # A successful queue process is not proof of receipt. Reopen the
         # same thread; do not supply any extra prompt. Check its next model input.
@@ -533,9 +651,10 @@ ORBIT_DATA_DIR = {json.dumps(env["ORBIT_DATA_DIR"])}
         state = api("state")
         assert not state.get("approvals")
         assert len(state["agentMessages"]) == 2
+        assert sum(a.get("text")=="orbit-desk-19" and a["delivery"]=="acp:prompt" for a in state["messages"])==1
         assert (
             sorted(a["delivery"] for a in state["messages"])
-            == ["acp:prompt"] * 3 + ["codex-queue"] * 2
+            == ["acp:prompt"] * 4 + ["codex-queue"] * 2
         )
         assert all(a["status"] == "delivered" for a in state["messages"])
         assert "orbit-acp:" not in json.dumps(state)
@@ -558,9 +677,9 @@ ORBIT_DATA_DIR = {json.dumps(env["ORBIT_DATA_DIR"])}
 
 
 if __name__ == "__main__":
-    if os.name != "nt" or not __debug__ or len(sys.argv) != 5:
+    if os.name != "nt" or not __debug__ or (len(sys.argv) != 5 and not (len(sys.argv) == 6 and sys.argv[5] in ("--office","--stress"))):
         raise SystemExit(
-            "python scripts/check_real_clients.py ORBIT.EXE CODEX.EXE NODE.EXE MCODE_CLI.JS"
+            "python scripts/check_real_clients.py ORBIT.EXE CODEX.EXE NODE.EXE MCODE_CLI.JS [--office|--stress]"
         )
     with (
         tempfile.TemporaryDirectory(prefix="orbit-clients-") as tmp,

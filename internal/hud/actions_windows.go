@@ -18,6 +18,8 @@ func (h *hudWindow) onLButtonDown(pt point) {
 	px, py := h.pointer(pt)
 	if h.lay.capsule.contains(px, py) {
 		h.beforeDrag = h.dock
+		c := h.lay.capsule
+		h.gripX, h.gripY = px-c.x-c.w/2, py-c.y-c.h/2
 		h.lmbDown = true
 		h.lmbDownOnCapsule = true
 		h.downX, h.downY = pt.X, pt.Y
@@ -70,7 +72,13 @@ func (h *hudWindow) updateDrag(pt point) {
 	}
 	prev := h.dock
 	h.dragMonitor(pt)
-	h.dock = h.dock.repositioned(DockFromPoint(float64(pt.X), float64(pt.Y), h.work))
+	if h.dock.Placement != "" && h.work.W > 0 && h.work.H > 0 {
+		h.dock.Placement = "free"
+		h.dock.FreeX = clampRange((float64(pt.X)-h.gripX-h.work.X)/h.work.W, .001, .999)
+		h.dock.FreeY = clampRange((float64(pt.Y)-h.gripY-h.work.Y)/h.work.H, .001, .999)
+	} else {
+		h.dock = h.dock.repositioned(DockFromPoint(float64(pt.X), float64(pt.Y), h.work))
+	}
 	if prev != h.dock {
 		h.rebuildLayout()
 	}
@@ -111,6 +119,10 @@ func (h *hudWindow) onLButtonUp(pt point) {
 		if err := SaveDock(h.opts.ConfigPath, h.dock); err != nil {
 			h.setFlash("本次位置未能保存", true, now)
 		} else {
+			if h.dock.Placement == "free" {
+				h.setFlash("已固定悬浮位置", false, now)
+				return
+			}
 			h.setFlash("已停靠在"+edgeName(h.dock.Edge)+"边缘", false, now)
 		}
 	case onCapsule:
@@ -331,6 +343,8 @@ func edgeName(edge string) string {
 
 func (h *hudWindow) activateHit(hit hitArea, now time.Time) {
 	switch hit.kind {
+	case "view":
+		h.openView(hit.id)
 	case "glance":
 		if h.glance.Detail != "" && (h.flash == "" || !now.Before(h.flashUntil)) {
 			h.showQuota = !h.showQuota
@@ -387,8 +401,8 @@ func (h *hudWindow) activateHit(hit hitArea, now time.Time) {
 			return
 		}
 		h.setFlash("已复制最近回复", false, now)
-	case "q-theme":
-		h.setThemeChoice(nextThemeChoice(h.dock.Theme), now)
+	case "q-appearance":
+		h.openView("appearance")
 	case "q-prev":
 		h.cycleQuickApproval(-1)
 	case "q-next":

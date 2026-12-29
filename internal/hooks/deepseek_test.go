@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +58,7 @@ func TestDeepSeekInstallUninstall(t *testing.T) {
 		t.Fatalf("Stop groups = %d", len(groupsAsSlice(hooks["Stop"])))
 	}
 	h := findHandler(t, hooks["Stop"], "deepseek")
-	if h == nil || h["type"] != "command" || h["name"] != "Orbit" || h["timeout"].(float64) != 10 {
+	if h == nil || h["type"] != "command" || h["name"] != "Orbit" || h["timeout"] != json.Number("10") {
 		t.Fatalf("Stop handler = %+v", h)
 	}
 	if _, hasArgs := h["args"]; hasArgs {

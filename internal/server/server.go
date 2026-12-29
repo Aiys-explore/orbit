@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"orbit/docs"
@@ -18,6 +20,7 @@ import (
 	"orbit/internal/config"
 	"orbit/internal/hooks"
 	"orbit/internal/hud"
+	"orbit/internal/insights"
 	"orbit/internal/mcpconfig"
 	"orbit/internal/model"
 	"orbit/internal/openapp"
@@ -28,28 +31,48 @@ import (
 
 // Server exposes the local HTTP API and web UI.
 type Server struct {
-	Glance          hud.GlanceStore
-	Store           *store.Store
-	Token           string
-	Exe             string
-	ACP             *acp.Manager
-	Version         string
-	OpenURL         func(string) error
-	FocusApp        func(string) openapp.FocusResult
-	OpenPanel       func()
-	Desktop         http.HandlerFunc
-	Shutdown        func()
-	RestartArgs     []string
-	UpdateClient    *update.Client
-	tasks           *taskManager
-	mux             *http.ServeMux
-	titles          externalTitleCache
-	transcripts     transcriptCache
-	hudClientsCache hudClientCache
-	mailboxes       mailboxRegistry
-	pidAlive        func(int) bool
-	sendMu          sync.Mutex
-	taskIdemMu      sync.Mutex
+	settingsMu       sync.Mutex
+	insightsBusy     atomic.Bool
+	usageCache       recentReports
+	usageReader      insights.UsageReader
+	readerGeneration uint64
+	distilling       atomic.Bool
+	board            boardState
+	patrol           patrolCache
+	history          historyIndex
+	archives         archiveCache
+	routing          routingState
+	routeRunner      func(context.Context, autoReport, routeRequest) ([]routeAnswer, error)
+	autoJudge        autoJudgeState
+	judgeRunner      func(context.Context, string, []judgeLine) (string, error)
+	Gateway          insights.Gateway
+	pendingView      atomic.Pointer[panelTarget]
+	Glance           hud.GlanceStore
+	Store            *store.Store
+	Token            string
+	Exe              string
+	ACP              *acp.Manager
+	Version          string
+	OpenURL          func(string) error
+	MiniJump         func(string) bool
+	miniBusy         atomic.Bool
+	FocusApp         func(string) openapp.FocusResult
+	OpenPanel        func()
+	Desktop          http.HandlerFunc
+	Shutdown         func()
+	RestartArgs      []string
+	UpdateClient     *update.Client
+	tasks            *taskManager
+	mux              *http.ServeMux
+	titles           externalTitleCache
+	transcripts      transcriptCache
+	hudClientsCache  hudClientCache
+	mailboxes        mailboxRegistry
+	pidAlive         func(int) bool
+	sendMu           sync.Mutex
+	taskIdemMu       sync.Mutex
+	projectMu        sync.Mutex
+	desks            map[string]*deskData
 }
 
 // New builds the HTTP handler.
@@ -62,9 +85,11 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 		Version:  version,
 		OpenURL:  openapp.OpenURL,
 		FocusApp: openapp.FocusAgent,
+		MiniJump: jumpMiniMax,
 		tasks:    newTaskManager(config.TasksFile(), agentTaskMaxConcurrent),
 		pidAlive: defaultPIDAlive,
 	}
+	s.Glance.SetUnit(config.LoadSettings().UsageUnit)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /hooks-harness.html", func(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +98,35 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 		_, _ = w.Write([]byte(docs.HooksHarness))
 	})
+	mux.HandleFunc("POST /api/work-judge/settings", s.auth(s.handleAutoJudge))
+	mux.HandleFunc("GET /api/work-judge", s.auth(s.handleJudge))
+	mux.HandleFunc("POST /api/work-judge", s.auth(s.handleJudge))
+	mux.HandleFunc("POST /api/history-review", s.auth(s.handleRouting))
+	mux.HandleFunc("POST /api/history", s.auth(s.handleHistory))
+	mux.HandleFunc("GET /api/session-library", s.auth(s.handleLibrary))
+	mux.HandleFunc("POST /api/work-board", s.auth(s.handleBoard))
+	mux.HandleFunc("POST /api/session-sync", s.auth(s.syncSessions))
+	mux.HandleFunc("GET /api/work-signals", s.auth(s.handleWorkSignals))
+	for _, name := range []string{"workactions.js", "attention.js", "workjudge.js", "workgraph.js", "attention.css", "foundation.js", "foundation.css", "shell.js", "shell.css", "board.js", "board.css", "organize.js", "organize.css"} {
+		kind := "text/javascript; charset=utf-8"
+		if strings.HasSuffix(name, ".css") {
+			kind = "text/css; charset=utf-8"
+		}
+		mux.HandleFunc("GET /"+name, s.handleAsset(name, kind))
+	}
+	mux.HandleFunc("GET /api/workspaces/due", s.auth(s.handleDue))
+	mux.HandleFunc("POST /api/workspaces/brief", s.auth(s.handleBrief))
+	mux.HandleFunc("POST /api/workspaces/memory", s.auth(s.handleDistill))
+	mux.HandleFunc("POST /api/workspaces", s.auth(s.handleDesk))
+	mux.HandleFunc("GET /distill.js", s.handleAsset("distill.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /workspaces.js", s.handleAsset("workspaces.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /projects.js", s.handleAsset("projects.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /projects.css", s.handleAsset("projects.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /api/office-templates", s.auth(s.handleOfficeTemplates))
+	mux.HandleFunc("POST /api/office-templates", s.auth(s.handleOfficeTemplates))
+	mux.HandleFunc("GET /api/projects", s.auth(s.handleProjects))
+	mux.HandleFunc("POST /api/projects", s.auth(s.handleProjects))
+	mux.HandleFunc("GET /office.js", s.handleAsset("office.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.handleAsset("app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /bot.js", s.handleAsset("bot.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", s.handleAsset("style.css", "text/css; charset=utf-8"))
@@ -80,6 +134,10 @@ func New(st *store.Store, token, exe, version string, acpMgr *acp.Manager) *Serv
 	mux.HandleFunc("GET /brand-icon.png", s.handleBrandIcon)
 	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/insights", s.auth(s.handleInsights))
+	mux.HandleFunc("GET /api/extension", s.auth(s.handleExtension))
+	mux.HandleFunc("POST /api/extension", s.auth(s.handleExtension))
+	mux.HandleFunc("POST /api/panel/target", s.auth(s.panelTarget))
 	mux.HandleFunc("GET /api/companion", s.auth(s.handleCompanion))
 	mux.HandleFunc("POST /api/companion/usage", s.auth(s.handleUsage))
 	mux.HandleFunc("GET /api/state", s.auth(s.handleState))
@@ -233,6 +291,7 @@ func (s *Server) snapshotWithClients(discovered []model.ClientInfo) model.Snapsh
 	}
 	acpStatus := s.ACP.Status(settings.ACPCommand)
 	snap := s.Store.Snapshot(clients, acpStatus)
+	s.filterArchived(&snap)
 	s.ApplyTitles(snap.Sessions)
 	s.mailboxSnapshot(&snap)
 	return snap
@@ -249,6 +308,25 @@ type hudClientCache struct {
 	at         time.Time
 	clients    []model.ClientInfo
 	refreshing bool
+	generation uint64
+}
+
+// A status event can arrive right after connecting an assistant. Publish a
+// fresh installation list before returning instead of waiting for discovery.
+func (s *Server) refreshConnectedClients() {
+	c := &s.hudClientsCache
+	c.mu.Lock()
+	c.generation++
+	gen := c.generation
+	c.mu.Unlock()
+	clients := hooks.AllStatus(s.Exe)
+	c.mu.Lock()
+	if gen == c.generation {
+		c.clients, c.at = clients, time.Now()
+		c.generation++
+	}
+	c.mu.Unlock()
+	s.Store.NotifyViews()
 }
 
 func (s *Server) hudClients(now time.Time) []model.ClientInfo {
@@ -262,10 +340,14 @@ func (s *Server) hudClients(now time.Time) []model.ClientInfo {
 		// Never scan a large PATH on a Win32 render tick. Readers can safely
 		// use the previous immutable discovery rows until this pass finishes.
 		c.refreshing = true
+		gen := c.generation
 		go func() {
 			next := hooks.AllStatus(s.Exe)
 			c.mu.Lock()
-			c.clients, c.at, c.refreshing = next, now, false
+			if c.generation == gen {
+				c.clients, c.at = next, now
+			}
+			c.refreshing = false
 			c.mu.Unlock()
 		}()
 	}
@@ -284,6 +366,7 @@ func (s *Server) HudSnapshot() model.Snapshot {
 	}
 	snap.Sessions = slices.DeleteFunc(snap.Sessions, func(v model.Session) bool { return !present(v.Agent) })
 	snap.Approvals = slices.DeleteFunc(snap.Approvals, func(a model.Approval) bool { return !present(a.Agent) })
+	s.filterArchived(&snap)
 	s.ApplyCachedTitles(snap.Sessions)
 	return snap
 }

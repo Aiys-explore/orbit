@@ -42,7 +42,7 @@ func TestWorkbenchTwoStateListAssets(t *testing.T) {
 				`id="detail-pane"`,
 				`id="detail-empty"`,
 				`id="detail-body"`,
-				"接入支持会话的 Agent 后，可在这里查看对话。",
+				"连接常用助手后，新会话会显示在这里。",
 			},
 			[]string{
 				`id="wb-bar"`,

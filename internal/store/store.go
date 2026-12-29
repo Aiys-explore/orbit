@@ -167,7 +167,7 @@ func (s *Store) saveLocked() {
 		TurnsRev:      s.turnsRev,
 		Timeline:      s.timeline,
 	}
-	_ = persist.WriteJSON(s.path, p)
+	_ = persist.WriteCompactJSON(s.path, p)
 }
 
 func (s *Store) notifyLocked() {
@@ -245,6 +245,9 @@ func (s *Store) ApplyHookEvent(ev model.HookEvent) (string, string) {
 	}
 	if ev.Name == "UserPromptSubmit" && model.IsCodexInternalPrompt(ev.Agent, ev.Prompt) {
 		sess.Internal = true
+	}
+	if ev.Agent == "codex" && (ev.Name == "UserPromptSubmit" || ev.TurnID != "") {
+		sess.CodexTurnID = ev.TurnID
 	}
 	sess.LastEvent = ev.Name
 	sess.LastEventAt = now

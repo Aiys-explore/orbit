@@ -58,7 +58,15 @@ func TestNativeDesktop(t *testing.T) {
 	c := NewController()
 	done := make(chan error, 1)
 	var reads atomic.Int32
+	var cursor atomic.Pointer[point]
+	opened := make(chan string, 10)
 	inputs := desktopInputs{
+		cursor: func() (point, bool) {
+			if p := cursor.Load(); p != nil {
+				return *p, true
+			}
+			return point{}, false
+		},
 		screens: func() []monitor {
 			reads.Add(1)
 			return screens.Load().([]monitor)
@@ -67,7 +75,7 @@ func TestNativeDesktop(t *testing.T) {
 		alt:   alt.Load,
 	}
 	var clicks atomic.Int32
-	opts := Options{ConfigPath: path, Control: c, OpenPanel: func() { clicks.Add(1) }}
+	opts := Options{OpenView: func(view string) { opened <- view }, ConfigPath: path, Control: c, OpenPanel: func() { clicks.Add(1) }}
 	go func() { done <- runWindow(opts, inputs) }()
 	update := func(p Patch) Desktop {
 		t.Helper()
@@ -202,4 +210,155 @@ func TestNativeDesktop(t *testing.T) {
 	if saved := LoadDock(path); saved.Monitor != side.ID || saved.Scale != d.Scale || saved.Offset != d.Offset {
 		t.Fatal("dock preference changed")
 	}
+	screens.Store(real)
+	send.Call(hwnd, wmDisplayChange, 32, 0)
+	exerciseNativeFloat(t, hwnd, real, path, update, &cursor, opened)
+}
+
+// Pointer samples are supplied on the private desktop. Monitor enumeration,
+// Win32 capture, the layered HWND, timer, mouse dispatch and disk are real.
+func exerciseNativeFloat(t *testing.T, hwnd uintptr, real []monitor, path string,
+	update func(Patch) Desktop, cursor *atomic.Pointer[point], opened chan string) {
+	t.Helper()
+	if len(real) < 2 {
+		t.Log("single monitor: physical crossing unavailable")
+		return
+	}
+	te, err := newTextEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer te.close()
+	main := selectMonitor(real, "")
+	var side monitor
+	for _, m := range real {
+		if m.ID != main.ID {
+			side = m
+			break
+		}
+	}
+	send := user32DLL.NewProc("SendMessageW")
+	tick := func() { send.Call(hwnd, wmTimer, hudTimerID, 0) }
+	move := func(p point) { cursor.Store(&p); tick() }
+	bounds := func() rect {
+		var r rect
+		if ok, _, _ := windowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+			t.Fatal("window gone")
+		}
+		return r
+	}
+	button := func(msg uintptr, p point) {
+		box := bounds()
+		lp := uintptr(uint16(p.X-box.L)) | uintptr(uint16(p.Y-box.T))<<16
+		var down uintptr
+		if msg == wmLButtonDown {
+			down = 1
+		}
+		send.Call(hwnd, msg, down, lp)
+	}
+	center := func(l hudLayout, r rectF) point {
+		return point{int32(math.Round(l.originX + r.x + r.w/2)), int32(math.Round(l.originY + r.y + r.h/2))}
+	}
+	check := func(m monitor, vertical bool) hudLayout {
+		t.Helper()
+		state := update(Patch{})
+		lay := computeLayout(te, hudView{}, state.Dock, m.work)
+		tick()
+		b := bounds()
+		if state.Active != m.ID || state.Dock.Vertical != vertical || lay.horizontal == vertical || int32(lay.originX) != b.L || int32(lay.originY) != b.T || LoadDock(path) != state.Dock {
+			t.Fatalf("placement mismatch active=%v vertical=%v saved=%v origin=(%.0f %.0f) actual=%v", state.Active == m.ID, vertical, LoadDock(path) == state.Dock, lay.originX, lay.originY, b)
+		}
+		for _, r := range []rectF{lay.capsule, lay.panel, lay.quick} {
+			x, y := r.x+float64(b.L), r.y+float64(b.T)
+			if x < m.work.X || y < m.work.Y || x+r.w > m.work.X+m.work.W || y+r.h > m.work.Y+m.work.H {
+				t.Fatalf("clipped %v %v", m.work, r)
+			}
+		}
+		return lay
+	}
+	away := point{-30000, -30000}
+	mode, place, off := "float", "free", false
+	move(away)
+	on := true
+	update(Patch{Monitor: &main.ID, Mode: &mode, Placement: &place, Through: &off, HideFullscreen: &off, Backdrop: &on, Still: &off})
+	findGlass := func() uintptr {
+		name, _ := syscall.UTF16PtrFromString("OrbitGlassBackdrop")
+		hwnd, _, _ := user32DLL.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(name)), 0)
+		return hwnd
+	}
+	var blurred int
+	var crossings, links int
+	for _, vertical := range []bool{false, true} {
+		update(Patch{Vertical: &vertical})
+		l := check(main, vertical)
+		for idx, m := range []monitor{side, main, side, main} {
+			start := center(l, l.capsule)
+			move(start)
+			button(wmLButtonDown, start)
+			frac := []float64{.84, .25, .18, .78}[idx]
+			end := point{int32(m.work.X + m.work.W*frac), int32(m.work.Y + m.work.H*(1-frac))}
+			for i := int32(1); i <= 10; i++ {
+				move(point{start.X + (end.X-start.X)*i/10, start.Y + (end.Y-start.Y)*i/10})
+			}
+			button(wmLButtonUp, end)
+			l = check(m, vertical)
+			cap := center(l, l.capsule)
+			if math.Abs(float64(end.X-cap.X)) > 2 || math.Abs(float64(end.Y-cap.Y)) > 2 {
+				t.Fatalf("missed drag %v vs %v", cap, end)
+			}
+			crossings++
+			move(away)
+			time.Sleep(closeDelay + 50*time.Millisecond)
+			tick()
+			item := hoverLinks[idx]
+			hit, ok := l.hitByKey("view:" + item.view)
+			if !ok {
+				t.Fatal("no link")
+			}
+			target := center(l, rectF{hit.x, hit.y, hit.w, hit.h})
+			move(target)
+			button(wmLButtonDown, target)
+			button(wmLButtonUp, target)
+			select {
+			case <-opened:
+				t.Fatal("closed panel clickable")
+			default:
+			}
+			move(cap)
+			time.Sleep(hoverDelay + 80*time.Millisecond)
+			tick()
+			if layer := findGlass(); layer != 0 {
+				var box rect
+				shown, _, _ := isVisible.Call(layer)
+				windowRect.Call(layer, uintptr(unsafe.Pointer(&box)))
+				if shown == 0 || box != (glassGeometry{panel: l.panel, origin: point{bounds().L, bounds().T}}).bounds()[5] {
+					t.Fatal("misplaced hover backdrop", box, bounds())
+				}
+				blurred++
+			}
+			move(target)
+			button(wmLButtonDown, target)
+			button(wmLButtonUp, target)
+			select {
+			case got := <-opened:
+				if got != item.view {
+					t.Fatal("link", got, item.view)
+				}
+				links++
+			case <-time.After(250 * time.Millisecond):
+				t.Fatalf("hover link %s did not activate at %v in %v", item.view, target, bounds())
+			}
+			move(away)
+		}
+	}
+	update(Patch{Backdrop: &off})
+	tick()
+	if findGlass() != 0 {
+		t.Fatal("backdrop still present after switch off")
+	}
+	if blurred != 0 && blurred != links {
+		t.Fatal("inconsistent blur coverage", blurred)
+	}
+	t.Logf("aligned native hover backdrops: %d; layer released on disable", blurred)
+	t.Logf("physical work areas %v and %v: %d cross-screen drags, %d hover clicks, both orientations and all saved positions verified", main.work, side.work, crossings, links)
 }

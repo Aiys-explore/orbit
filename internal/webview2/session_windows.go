@@ -19,13 +19,14 @@ type session struct {
 	dataDir     string
 	browserArgs []string
 
-	mu       sync.Mutex
-	hwnd     uintptr
-	closed   bool
-	pumping  bool // STA only
-	ready    chan struct{}
-	readyErr error
-	done     chan struct{}
+	mu        sync.Mutex
+	hwnd      uintptr
+	closed    bool
+	pumping   bool // STA only
+	minimized bool // STA only
+	ready     chan struct{}
+	readyErr  error
+	done      chan struct{}
 
 	readyOnce   sync.Once
 	cleanupOnce sync.Once
@@ -254,6 +255,25 @@ func (s *session) handleController(hr int32, ctl unsafe.Pointer) {
 		s.moveFocus()
 	}
 	s.markReady(nil)
+}
+
+// Keep the document and its drafts, but let the browser stop painting and
+// notify the page that it is hidden. Resizing a visible window is a no-op
+// for visibility, including repeated WM_SIZE messages during a drag.
+func (s *session) resize(minimized bool) {
+	if !minimized {
+		s.applyBounds()
+	}
+	if s.ctl == nil || minimized == s.minimized {
+		return
+	}
+	visible := uintptr(1)
+	if minimized {
+		visible = 0
+	}
+	if !hresultFailed(comCall(s.ctl, 4, visible)) {
+		s.minimized = minimized
+	}
 }
 
 func (s *session) applyBounds() {

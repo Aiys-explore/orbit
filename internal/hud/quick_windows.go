@@ -35,10 +35,7 @@ func latestReplyText(sessions []model.Session) string {
 func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	lay := sc.lay
 	p := lay.quick
-	c.fillRoundRect(p.x+4, p.y+4, p.w, p.h, 22, th.shadow, th.shadowAlpha)
-	body, _ := sampleStops(th.panelBody, 0.5)
-	c.fillRoundRect(p.x, p.y, p.w, p.h, 22, body, 1)
-	c.strokeRoundRect(p.x, p.y, p.w, p.h, 22, 2.4, th.outline, th.outlineAlpha)
+	drawSurface(c, p, lay.dock, th)
 
 	rowX := p.x + quickPad
 	rowW := p.w - 2*quickPad
@@ -71,13 +68,13 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 		te.drawLine(c, fmt.Sprintf("工作中 %d", len(works)), int(math.Round(rowX+2)),
 			int(math.Round(headCY)), 12, 400, th.cyanText, 1, 0)
 		y += quickCardHeadH
-		n := quickWorkRows(len(works))
+		n := sc.lay.quickRows
 		for i := 0; i < n; i++ {
 			drawQuickWorkRow(c, te, sc, works[i], rowX, y, rowW, th)
 			y += quickRowH
 		}
-		if len(works) > maxQuickWorks {
-			te.drawLine(c, fmt.Sprintf("还有 %d 个工作中会话", len(works)-maxQuickWorks),
+		if len(works) > n {
+			te.drawLine(c, fmt.Sprintf("还有 %d 个工作中会话", len(works)-n),
 				int(math.Round(rowX+10)), int(math.Round(y+extraLineH/2)), 12, 400, th.muted, 1, 0)
 			y += extraLineH
 		}
@@ -92,7 +89,7 @@ func drawQuick(c *canvas, te *textEngine, sc *scene, th *hudPalette) {
 	rows := []struct{ key, label, hint string }{
 		{"q-open:" + quickHitID, "打开面板", "↗"},
 		{"q-copy:" + quickHitID, "复制最近回复", copyHint},
-		{"q-theme:" + quickHitID, "切换外观", themeLabel(sc.themeChoice) + " ›"},
+		{"q-appearance:" + quickHitID, "外观设置", "↗"},
 	}
 	for _, r := range rows {
 		drawQuickRow(c, te, sc, r.key, r.label, r.hint, rowX, y, rowW, th)

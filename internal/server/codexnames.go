@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -43,12 +44,12 @@ func codexThreadNames() map[string]string {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var entry codexThreadNameEntry
-		if json.Unmarshal([]byte(line), &entry) != nil {
+		if json.Unmarshal(line, &entry) != nil {
 			continue
 		}
 		id := strings.TrimSpace(entry.ID)

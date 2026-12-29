@@ -15,46 +15,41 @@ import (
 // hook subcommand for agent. Handlers that launch other executables (including
 // separately installed legacy builds) are left untouched.
 func isOurs(v any, agent string) bool {
-	raw, err := json.Marshal(v)
-	if err != nil {
+	h, ok := v.(map[string]any)
+	if !ok {
 		return false
 	}
-	lower := strings.ToLower(string(raw))
-	target := strings.ToLower(agent)
-	hasHook := strings.Contains(lower, `"hook"`) && strings.Contains(lower, `"--agent"`) &&
-		strings.Contains(lower, `"`+target+`"`)
-	if !hasHook && !strings.Contains(lower, "hook --agent "+target) {
+	// Match the executable and the complete arguments, never text in a
+	// description, wrapper command, or a similarly named executable.
+	orbit := func(path string) bool {
+		path = strings.ReplaceAll(path, "\\", "/")
+		return strings.EqualFold(path, "orbit.exe") || (strings.HasSuffix(strings.ToLower(path), "/orbit.exe") &&
+			(strings.HasPrefix(path, "/") || (len(path) >= 3 && path[1:3] == ":/")))
+	}
+	cmd, _ := h["command"].(string)
+	cmd = strings.TrimSpace(cmd)
+	if args, ok := h["args"].([]any); ok {
+		return orbit(cmd) && len(args) == 3 && args[0] == "hook" && args[1] == "--agent" && args[2] == agent
+	}
+	if path, ok := strings.CutSuffix(cmd, " hook --agent "+agent); ok {
+		if len(path) >= 2 && (path[0] == '\'' || path[0] == '"') && path[len(path)-1] == path[0] {
+			path = path[1 : len(path)-1]
+		}
+		return orbit(path)
+	}
+	if cmd != "" {
 		return false
 	}
-	return handlerRunsOrbitExe(v)
-}
-
-// handlerRunsOrbitExe reports whether any string in a handler (including
-// decoded PowerShell -EncodedCommand payloads) invokes orbit.exe.
-func handlerRunsOrbitExe(v any) bool {
-	hit := false
-	var walk func(any)
-	walk = func(x any) {
-		if hit {
-			return
-		}
-		switch t := x.(type) {
-		case string:
-			if strings.Contains(strings.ToLower(decodePowerShellText(t)), "orbit.exe") {
-				hit = true
-			}
-		case map[string]any:
-			for _, v := range t {
-				walk(v)
-			}
-		case []any:
-			for _, v := range t {
-				walk(v)
-			}
-		}
+	// Some clients keep only the Windows command. Require Orbit's exact
+	// encoding, including the agent name, before removing such a handler.
+	win, _ := h["commandWindows"].(string)
+	_, tail, ok := strings.Cut(decodePowerShellText(win), "; & '")
+	if !ok {
+		return false
 	}
-	walk(v)
-	return hit
+	path, ok := strings.CutSuffix(tail, "' 'hook' '--agent' '"+agent+"'")
+	path = strings.ReplaceAll(path, "''", "'")
+	return ok && orbit(path) && win == powershellEncoded(path, "hook", "--agent", agent)
 }
 
 // decodePowerShellText decodes a PowerShell -EncodedCommand payload embedded
@@ -90,7 +85,12 @@ func readJSONObject(path string) (map[string]any, error) {
 	if trimmed == "" {
 		return root, nil
 	}
-	if err := json.Unmarshal(data, &root); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.UseNumber()
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("%s 不是有效的 JSON", path)
+	}
+	if err := decoder.Decode(&root); err != nil {
 		return nil, fmt.Errorf("%s 不是有效的 JSON: %w", path, err)
 	}
 	if root == nil {
@@ -194,7 +194,10 @@ func removeOursFromRoot(root map[string]any, agent string, nested bool) {
 		}
 	}
 	for event, v := range target {
-		groups := groupsAsSlice(v)
+		groups, ok := v.([]any)
+		if !ok || len(groups) == 0 {
+			continue
+		}
 		cleaned := removeOursFromGroups(groups, agent)
 		if len(cleaned) == 0 {
 			delete(target, event)

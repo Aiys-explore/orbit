@@ -78,17 +78,39 @@ func zcodeTranscript(sessionID string) transcriptResult {
 
 // minimaxTranscript streams the session's messages.jsonl file under MiniMax
 // Code's data directory.
-func minimaxTranscript(sessionID string) transcriptResult {
+func miniReviewPath(sessionID string) string {
 	base := filepath.Join(filepath.Dir(hooks.MiniMaxConfigPath()), "v2", "sessions")
 	enc := base64.RawURLEncoding.EncodeToString([]byte(sessionID))
 	matches, err := filepath.Glob(filepath.Join(base, "*", "*", "*", "*session_"+enc, "messages.jsonl"))
 	if err != nil || len(matches) == 0 {
-		return transcriptUnavailable("找不到 MiniMax Code 的本地会话记录")
+		return ""
 	}
 	sort.Slice(matches, func(i, j int) bool {
 		return fileModTime(matches[i]).After(fileModTime(matches[j]))
 	})
-	f, err := os.Open(matches[0])
+	return matches[0]
+}
+func miniReviewGoal(id string) string {
+	f, err := os.Open(miniReviewPath(id))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	r := bufio.NewScanner(io.LimitReader(f, 1<<20))
+	r.Buffer(make([]byte, 65536), 1<<20)
+	for r.Scan() {
+		if bytes.Contains(r.Bytes(), []byte("compactionSummary")) {
+			return compactGoal(r.Bytes())
+		}
+	}
+	return ""
+}
+func minimaxTranscript(sessionID string) transcriptResult {
+	path := miniReviewPath(sessionID)
+	if path == "" {
+		return transcriptUnavailable("找不到 MiniMax Code 的本地会话记录")
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return transcriptReadFailure("MiniMax Code", err)
 	}

@@ -16,6 +16,7 @@ type Appearance struct {
 	Icons      int    `json:"icons"`
 	Text       int    `json:"text"`
 	Still      bool   `json:"still"`
+	Backdrop   bool   `json:"backdrop,omitempty"`
 	QuietIdle  bool   `json:"quietIdle"`
 	FirstAgent string `json:"firstAgent"`
 	// Comma-separated stable IDs keep Dock comparable across snapshots.

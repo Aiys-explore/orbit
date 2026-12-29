@@ -23,7 +23,13 @@ type glanceReceipt struct {
 	GlanceSample
 	received time.Time
 }
-type GlanceStore struct{ latest atomic.Pointer[glanceReceipt] }
+type GlanceStore struct {
+	latest atomic.Pointer[glanceReceipt]
+	unit   atomic.Pointer[string]
+}
+
+func (g *GlanceStore) SetUnit(mode string) { g.unit.Store(&mode) }
+
 type Glance struct {
 	Primary, Detail string
 	Level           int
@@ -47,38 +53,78 @@ func (g *GlanceStore) Publish(s GlanceSample, now time.Time) bool {
 	g.latest.Store(&glanceReceipt{s, now})
 	return true
 }
-func compactCount(n int64) string {
-	for _, unit := range []struct {
-		factor int64
-		name   string
-	}{{1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"}} {
-		if n >= unit.factor {
-			return fmt.Sprintf("%.1f%s", float64(n)/float64(unit.factor), unit.name)
+
+type scale struct {
+	factor float64
+	suffix string
+}
+
+var cnScales = []scale{{1e8, "亿"}, {1e4, "万"}}
+var intlScales = []scale{{1e9, "B"}, {1e6, "M"}, {1e3, "K"}}
+
+func scaledValue(n float64, mode string) string {
+	var scales []scale
+	switch mode {
+	case "cn":
+		scales = cnScales
+	case "intl":
+		scales = intlScales
+	}
+	for i, unit := range scales {
+		if n < unit.factor {
+			continue
 		}
+		value := math.Round(n/unit.factor*100) / 100
+		if i > 0 && value >= scales[i-1].factor/unit.factor {
+			return "1" + scales[i-1].suffix
+		}
+		return fmt.Sprintf("%s%s", strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", value), "0"), "."), unit.suffix)
+	}
+	return ""
+}
+
+func formatCount(n int64, mode string) string {
+	// Preserve the original narrow capsule format until a preference is set.
+	if mode == "" {
+		for _, u := range intlScales {
+			if float64(n) >= u.factor {
+				return fmt.Sprintf("%.1f%s", float64(n)/u.factor, u.suffix)
+			}
+		}
+	}
+	if v := scaledValue(float64(n), mode); v != "" {
+		return v
 	}
 	return fmt.Sprint(n)
 }
+
 func (g *GlanceStore) Read(now time.Time) Glance {
 	r := g.latest.Load()
 	if r == nil || now.Before(r.received) || now.Sub(r.received) >= 90*time.Second {
 		return Glance{}
+	}
+	mode := ""
+	if u := g.unit.Load(); u != nil {
+		mode = *u
 	}
 	var primary, detail []string
 	var out Glance
 	at := time.UnixMilli(r.TodayAt).In(now.Location())
 	if r.TodayAt > 0 && !at.After(now) && now.Sub(at) < 90*time.Second && at.Year() == now.Year() && at.YearDay() == now.YearDay() {
 		if r.Input != nil && r.Output != nil {
-			primary = append(primary, compactCount(*r.Input+*r.Output)+" Token")
+			primary = append(primary, formatCount(*r.Input+*r.Output, mode)+" Token")
 		}
 		if r.Cost != nil {
 			cost := fmt.Sprintf("约 $%.2f", *r.Cost)
-			if *r.Cost > 0 && *r.Cost < 0.01 {
+			if scaled := scaledValue(*r.Cost, mode); scaled != "" {
+				cost = "约 $" + scaled
+			} else if *r.Cost > 0 && *r.Cost < 0.01 {
 				cost = "<$0.01"
 			}
 			primary = append(primary, cost)
 		}
 		if r.Calls != nil {
-			primary = append(primary, compactCount(*r.Calls)+" 次")
+			primary = append(primary, formatCount(*r.Calls, mode)+" 次")
 		}
 		if len(primary) > 0 {
 			primary[0] = "今日 " + primary[0]

@@ -85,7 +85,7 @@ const (
 	cmdReset      = 2
 	cmdQuit       = 3
 	cmdResetScale = 4
-	cmdDemo       = 5
+	cmdAppearance = 5
 
 	cmdThemeSystem = 10
 	cmdThemeDark   = 11
@@ -163,6 +163,7 @@ func Quit() {
 }
 
 type hudWindow struct {
+	glass                              backdrop
 	hotkeys                            hotkeyState
 	glance                             Glance
 	showQuota                          bool
@@ -182,12 +183,13 @@ type hudWindow struct {
 	memDC, dib, dibOld uintptr
 	bits               unsafe.Pointer
 
-	view         hudView
-	haveSnap     bool
-	lastSnapTick time.Time
-	tracker      talkTracker
-	talkUntil    map[string]time.Time
-	flights      []hudFlight
+	view             hudView
+	haveSnap         bool
+	lastSnapTick     time.Time
+	lastFullSnapshot time.Time
+	tracker          talkTracker
+	talkUntil        map[string]time.Time
+	flights          []hudFlight
 
 	lay        hudLayout
 	haveLayout bool
@@ -203,15 +205,17 @@ type hudWindow struct {
 	lmbDown          bool
 	lmbDownOnCapsule bool
 	beforeDrag       Dock
-	pressCapZone     hitArea
-	hasPressCapZone  bool
-	downX, downY     int32
-	pressHit         hitArea
-	hasPressHit      bool
-	hoverStart       time.Time
-	lastInside       time.Time
-	hoverKey         string
-	pressKey         string
+	gripX, gripY     float64
+
+	pressCapZone    hitArea
+	hasPressCapZone bool
+	downX, downY    int32
+	pressHit        hitArea
+	hasPressHit     bool
+	hoverStart      time.Time
+	lastInside      time.Time
+	hoverKey        string
+	pressKey        string
 
 	// On-demand redraw state: the scene is only repainted when its visual
 	// signature changes (or the layout is rebuilt).
@@ -315,6 +319,7 @@ func runWindow(o Options, inputs desktopInputs) error {
 		talkUntil: make(map[string]time.Time),
 	}
 	cleanup := func() {
+		h.glass.close()
 		te.close()
 		destroyDIBSection(memDC, dib, dibOld)
 		h.te = nil
@@ -433,6 +438,7 @@ func hudWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		if h != nil && hwnd == h.hwnd {
+			h.glass.close()
 			h.hotkeys.release(hwnd, 0)
 		}
 		procKillTimer.Call(hwnd, hudTimerID)

@@ -96,13 +96,16 @@ func quickWorkRows(works int) int {
 // quickHeight returns the click quick-action panel height for the current
 // number of pending approvals and working sessions.
 func quickHeight(approvals, works int) float64 {
+	return quickHeightFor(approvals, works, quickWorkRows(works))
+}
+func quickHeightFor(approvals, works, visible int) float64 {
 	h := quickPad + quickHeaderH
 	if approvals > 0 {
 		h += quickCardHeadH + rowApprovalH + quickGap
 	}
 	if works > 0 {
-		h += quickCardHeadH + float64(quickWorkRows(works))*quickRowH
-		if works > maxQuickWorks {
+		h += quickCardHeadH + float64(visible)*quickRowH
+		if works > visible {
 			h += extraLineH
 		}
 		h += quickGap
@@ -112,6 +115,9 @@ func quickHeight(approvals, works int) float64 {
 }
 
 func computePanelSpec(approvals, sessions int) panelSpec {
+	return limitedPanel(approvals, sessions, maxApprovals, maxSessions)
+}
+func limitedPanel(approvals, sessions, approvalLimit, sessionLimit int) panelSpec {
 	spec := panelSpec{sectionDividerRel: -1}
 	y := panelPad + headerH
 	if approvals == 0 && sessions == 0 {
@@ -122,8 +128,8 @@ func computePanelSpec(approvals, sessions int) panelSpec {
 		if approvals > 0 {
 			y += 8
 			n := approvals
-			if n > maxApprovals {
-				n = maxApprovals
+			if n > approvalLimit {
+				n = approvalLimit
 			}
 			for i := 0; i < n; i++ {
 				spec.approvalRel = append(spec.approvalRel, y)
@@ -132,7 +138,7 @@ func computePanelSpec(approvals, sessions int) panelSpec {
 					y += rowApprovalG
 				}
 			}
-			if approvals > maxApprovals {
+			if approvals > approvalLimit {
 				y += 4
 				spec.extraApprovalsRel = y
 				spec.hasExtraApprovals = true
@@ -148,14 +154,14 @@ func computePanelSpec(approvals, sessions int) panelSpec {
 			spec.sessionsHeaderRel = y
 			y += 20
 			n := sessions
-			if n > maxSessions {
-				n = maxSessions
+			if n > sessionLimit {
+				n = sessionLimit
 			}
 			for i := 0; i < n; i++ {
 				spec.sessionRel = append(spec.sessionRel, y)
 				y += rowSessionH
 			}
-			if sessions > maxSessions {
+			if sessions > sessionLimit {
 				y += 2
 				spec.extraSessionsRel = y
 				spec.hasExtraSessions = true
@@ -202,6 +208,7 @@ type hudLayout struct {
 	quick     rectF
 	quickW    float64
 	quickH    float64
+	quickRows int
 	quickHits []hitArea
 }
 
@@ -313,6 +320,23 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	if s <= 0 {
 		s = DefaultScale
 	}
+	if dock.Placement != "" {
+		if dock.FreeX == 0 && dock.FreeY == 0 {
+			dock.FreeX, dock.FreeY = .5, .5
+		}
+		dock.Edge = "top"
+		if dock.FreeY > .5 {
+			dock.Edge = "bottom"
+		}
+		dock.Offset = dock.FreeX
+		if dock.Vertical {
+			dock.Edge = "left"
+			if dock.FreeX > .5 {
+				dock.Edge = "right"
+			}
+			dock.Offset = dock.FreeY
+		}
+	}
 	lay := hudLayout{dock: dock, work: work, scale: s}
 	lay.horizontal = dock.Edge == "top" || dock.Edge == "bottom"
 	lay.marks = dock.orderedMarks(view.marks, view.approvals)
@@ -352,8 +376,30 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	} else if lay.horizontal && !dock.showStatus() {
 		lay.capsuleSize.w = (2*capsulePad + capsuleLogo + 8 + float64(slots)*botSlot) * s
 	}
-	lay.spec = computePanelSpec(len(view.approvals), len(view.sessions))
+	// Floating at mid-screen can leave less than a full panel above or below.
+	// Trim rows before hit testing, retaining approval and overflow controls.
+	available := float64(CanvasH)
+	if dock.Placement != "" {
+		if lay.horizontal {
+			available = math.Min(available-lay.capsuleSize.h-22, work.H*math.Max(dock.FreeY, 1-dock.FreeY)-lay.capsuleSize.h/2-18)
+		} else {
+			available = math.Min(available, work.H) - 16
+		}
+	}
+	approvals, sessions := len(view.approvals), len(view.sessions)
+	lay.spec = computePanelSpec(approvals, sessions)
+	for n := maxSessions - 1; n >= 1 && lay.spec.height > available; n-- {
+		lay.spec = limitedPanel(approvals, sessions, maxApprovals, n)
+	}
+	if lay.spec.height > available {
+		lay.spec = limitedPanel(approvals, sessions, 1, 1)
+	}
 	lay.panelW = panelWidth
+	if dock.Placement == "free" && !lay.horizontal {
+		// A portrait monitor may have less than 448 px on either side.
+		room := work.W*math.Max(dock.FreeX, 1-dock.FreeX) - lay.capsuleSize.w/2 - 18
+		lay.panelW = math.Max(300, math.Min(room, panelWidth))
+	}
 	lay.panelH = lay.spec.height
 	lay.originX, lay.originY = windowOrigin(dock, work)
 	lay.originX = math.Round(lay.originX)
@@ -373,6 +419,21 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	default:
 		cx := clampRange(work.X+dock.Offset*work.W-lay.originX, sw/2+8, CanvasW-sw/2-8)
 		lay.capsule = rectF{x: cx - sw/2, y: 8, w: sw, h: sh}
+	}
+	if dock.Placement != "" {
+		// Move the canvas with the anchor. Keep the local panel on the side
+		// with more room and never let the visible capsule cross a work edge.
+		x := clampRange(work.X+work.W*dock.FreeX, work.X+sw/2+8, work.X+work.W-sw/2-8)
+		y := clampRange(work.Y+work.H*dock.FreeY, work.Y+sh/2+8, work.Y+work.H-sh/2-8)
+		if !lay.horizontal {
+			lay.originX = math.Round(x - lay.capsule.x - sw/2)
+			lay.originY = math.Round(alongOrigin(y, CanvasH, work.Y, work.H))
+			lay.capsule.y = y - lay.originY - sh/2
+		} else {
+			lay.originX = math.Round(alongOrigin(x, CanvasW, work.X, work.W))
+			lay.capsule.x = x - lay.originX - sw/2
+			lay.originY = math.Round(y - lay.capsule.y - sh/2)
+		}
 	}
 	if dock.Mode == "edge" {
 		// Clip the bubble against the canvas, never onto the adjacent monitor.
@@ -415,8 +476,14 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	}
 	lay.panel = rectF{x: clampRange(px, 4, CanvasW-pw-4), y: py, w: pw, h: ph}
 
-	lay.quickW = quickWidth
-	lay.quickH = quickHeight(len(view.approvals), len(workingSessions(view.sessions)))
+	lay.quickW = math.Min(quickWidth, lay.panelW)
+	workCount := len(workingSessions(view.sessions))
+	lay.quickRows = quickWorkRows(workCount)
+	lay.quickH = quickHeightFor(approvals, workCount, lay.quickRows)
+	for lay.quickH > available && lay.quickRows > 0 {
+		lay.quickRows--
+		lay.quickH = quickHeightFor(approvals, workCount, lay.quickRows)
+	}
 	qw, qh := lay.quickW, lay.quickH
 	var qx, qy float64
 	switch dock.Edge {
@@ -467,7 +534,7 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 	works := workingSessions(view.sessions)
 	if len(works) > 0 {
 		qyCursor += quickCardHeadH
-		for i := 0; i < quickWorkRows(len(works)); i++ {
+		for i := 0; i < lay.quickRows; i++ {
 			s := works[i]
 			lay.quickHits = append(lay.quickHits, hitArea{
 				kind: "q-work", id: s.Key, sessionKey: s.Key,
@@ -475,12 +542,12 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 			})
 			qyCursor += quickRowH
 		}
-		if len(works) > maxQuickWorks {
+		if len(works) > lay.quickRows {
 			qyCursor += extraLineH
 		}
 		qyCursor += quickGap
 	}
-	for _, kind := range []string{"q-open", "q-copy", "q-theme"} {
+	for _, kind := range []string{"q-open", "q-copy", "q-appearance"} {
 		lay.quickHits = append(lay.quickHits, hitArea{
 			kind: kind, id: quickHitID,
 			x: qRowX, y: qyCursor, w: qRowW, h: quickRowH,
@@ -488,6 +555,10 @@ func computeLayout(te *textEngine, view hudView, dock Dock, work Rect) hudLayout
 		qyCursor += quickRowH
 	}
 
+	step := math.Min(49, (lay.panel.w-2*panelPad-98)/float64(len(hoverLinks)))
+	for i, item := range hoverLinks {
+		lay.hits = append(lay.hits, hitArea{kind: "view", id: item.view, x: lay.panel.x + panelPad + 98 + float64(i)*step, y: lay.panel.y + panelPad + 1, w: step - 3, h: 28})
+	}
 	rowX := lay.panel.x + panelPad
 	rowW := lay.panel.w - 2*panelPad
 	for i, rel := range lay.spec.approvalRel {

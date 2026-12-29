@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -128,8 +127,20 @@ func (h *hudWindow) pollSnapshot(now time.Time) {
 		}
 	}
 	if h.opts.Snapshot != nil {
-		snap := h.opts.Snapshot()
-		h.applySnapshot(now, snap)
+		// Coalesce unchanged polls without slowing input, quota expiry, or
+		// animation. Refresh periodically for external titles and installation
+		// changes, which do not generate a store event.
+		if h.opts.Changes != nil {
+			select {
+			case <-h.opts.Changes:
+			default:
+				if h.haveSnap && now.Sub(h.lastFullSnapshot) < time.Second {
+					return
+				}
+			}
+		}
+		h.lastFullSnapshot = now
+		h.applySnapshot(now, h.opts.Snapshot())
 	} else if !h.haveLayout {
 		h.rebuildLayout()
 	}
@@ -187,6 +198,7 @@ func (h *hudWindow) setDemoMode(on bool, now time.Time) {
 	}
 	h.demoMode = false
 	h.demoPhase = -1
+	h.lastFullSnapshot = time.Time{}
 	if h.opts.Snapshot != nil {
 		h.pollSnapshot(now)
 	} else {
@@ -278,8 +290,14 @@ func (h *hudWindow) tick(now time.Time) {
 	h.pruneFlights(now)
 
 	var pt point
-	ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	if ok != 0 {
+	var valid bool
+	if h.inputs.cursor != nil {
+		pt, valid = h.inputs.cursor()
+	} else {
+		ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		valid = ok != 0
+	}
+	if valid {
 		h.mouseX, h.mouseY = pt.X, pt.Y
 		h.updateDrag(pt)
 	} else {
@@ -372,7 +390,7 @@ func (h *hudWindow) tick(now time.Time) {
 			h.pressKey = hit.key()
 		}
 	}
-	h.updateGreeting(now, px, py, ok != 0)
+	h.updateGreeting(now, px, py, valid)
 	h.refreshTheme(now)
 	key := h.sceneKey(now)
 	if key != h.lastKey || h.renderDirty {
@@ -584,6 +602,13 @@ func (h *hudWindow) render(now time.Time, px, py float64) {
 		pointerX:     px,
 		pointerY:     py,
 	}
+	if h.dock.Backdrop {
+		layout := h.lay
+		layout.dock.Backdrop = h.syncBackdrop()
+		sc.lay = &layout
+	} else if h.glass.layers != [6]uintptr{} || h.glass.failed {
+		h.glass.close()
+	}
 	drawScene(h.cv, h.te, &sc)
 	h.present()
 }
@@ -623,74 +648,36 @@ func (h *hudWindow) onRButtonUp() {
 	if menu == 0 {
 		return
 	}
-	openText, _ := syscall.UTF16PtrFromString("打开面板")
-	resetText, _ := syscall.UTF16PtrFromString("重置位置")
-	resetScaleText, _ := syscall.UTF16PtrFromString(fmt.Sprintf("重置大小（当前 %d%%）",
-		int(math.Round(h.dock.Scale*100))))
-	quitText, _ := syscall.UTF16PtrFromString("退出 Orbit")
-	procAppendMenuW.Call(menu, 0x0000, cmdOpen, uintptr(unsafe.Pointer(openText)))
-	procAppendMenuW.Call(menu, 0x0000, cmdReset, uintptr(unsafe.Pointer(resetText)))
-	procAppendMenuW.Call(menu, 0x0000, cmdResetScale, uintptr(unsafe.Pointer(resetScaleText)))
+	menuItem(menu, cmdOpen, "打开工作台", false)
+	menuItem(menu, cmdAppearance, "外观设置", false)
+	menuItem(menu, cmdHide, "隐藏胶囊", false)
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-	if sub, _, _ := procCreatePopupMenu.Call(); sub != 0 {
-		appearanceText, _ := syscall.UTF16PtrFromString("外观")
-		current := normalizeTheme(h.dock.Theme)
-		for _, opt := range themeChoices() {
-			flags := uintptr(0)
-			if opt.Key == current {
-				flags = mfChecked
-			}
-			label, _ := syscall.UTF16PtrFromString(opt.Label)
-			procAppendMenuW.Call(sub, flags, themeCommand(opt.Key), uintptr(unsafe.Pointer(label)))
-		}
-		procAppendMenuW.Call(menu, mfPopup, sub, uintptr(unsafe.Pointer(appearanceText)))
-	}
-	h.appearanceMenu(menu)
-	choices := h.displays
-	h.desktopMenu(menu)
-	demoText, _ := syscall.UTF16PtrFromString("演示模式")
-	demoFlags := uintptr(0)
-	if h.demoMode {
-		demoFlags = mfChecked
-	}
-	procAppendMenuW.Call(menu, demoFlags, cmdDemo, uintptr(unsafe.Pointer(demoText)))
-	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-	procAppendMenuW.Call(menu, 0x0000, cmdQuit, uintptr(unsafe.Pointer(quitText)))
+	menuItem(menu, cmdQuit, "退出 Orbit", false)
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	procSetForegroundWindow.Call(h.hwnd)
 	cmd, _, _ := procTrackPopupMenu.Call(menu, 0x0100|0x0002, uintptr(pt.X), uintptr(pt.Y), 0, h.hwnd, 0)
 	procPostMessageW.Call(h.hwnd, wmNull, 0, 0)
 	procDestroyMenu.Call(menu)
-	now := time.Now()
 	switch cmd {
 	case cmdOpen:
-		if h.opts.OpenPanel != nil {
-			h.opts.OpenPanel()
-		}
-	case cmdReset:
-		h.dock = h.dock.repositioned(Dock{Edge: "top", Offset: 0.5})
-		_ = SaveDock(h.opts.ConfigPath, h.dock)
-		h.rebuildLayout()
-		h.setFlash("已重置到顶部居中", false, now)
-	case cmdResetScale:
-		h.dock.Scale = DefaultScale
-		_ = SaveDock(h.opts.ConfigPath, h.dock)
-		h.rebuildLayout()
-		h.setFlash("已恢复默认大小", false, now)
+		h.openView("workbench")
+	case cmdAppearance:
+		h.openView("appearance")
+	case cmdHide:
+		h.desktopCommand(cmdHide, nil)
 	case cmdQuit:
 		if h.opts.OnQuit != nil {
 			h.opts.OnQuit()
 		}
 		procPostMessageW.Call(h.hwnd, wmClose, 0, 0)
-	case cmdDemo:
-		h.setDemoMode(!h.demoMode, now)
-	default:
-		if h.desktopCommand(cmd, choices) || h.appearanceCommand(cmd, now) {
-			return
-		}
-		if key, ok := themeKeyForCommand(cmd); ok {
-			h.setThemeChoice(key, now)
-		}
+	}
+}
+func (h *hudWindow) openView(view string) {
+	h.dismissForJump()
+	if h.opts.OpenView != nil {
+		h.opts.OpenView(view)
+	} else if h.opts.OpenPanel != nil {
+		h.opts.OpenPanel()
 	}
 }

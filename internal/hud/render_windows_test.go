@@ -157,8 +157,8 @@ func TestLayoutFourEdges(t *testing.T) {
 				continue
 			}
 			// 2 resolvable approvals * 2 buttons + 4 visible session rows.
-			if len(lay.hits) != 8 {
-				t.Fatalf("%s: hits = %d, want 8", edge, len(lay.hits))
+			if len(lay.hits) != 8+len(hoverLinks) {
+				t.Fatalf("%s: hits = %d, want %d", edge, len(lay.hits), 8+len(hoverLinks))
 			}
 			allow1, ok := lay.hitByKey("allow:a1")
 			if !ok || allow1.decision != "allow_once" {

@@ -27,7 +27,7 @@ func postOpenSession(t *testing.T, e *testEnv, key string) (int, map[string]any)
 
 func TestOpenSessionCodexDeepLink(t *testing.T) {
 	e := newTestEnv(t)
-	const id = "01a281d1-f349-73c1-ba2d-ffd009f95bb8"
+	const id = "01890000-0002-7000-8000-000000000008"
 	seedSession(e, "codex", id)
 	var opened string
 	e.srv.OpenURL = func(u string) error { opened = u; return nil }
@@ -68,7 +68,7 @@ func TestOpenSessionCodexFallsBackToForeground(t *testing.T) {
 	}
 
 	// A failing deep link also falls back to foregrounding Codex.
-	const id = "01a281d1-f349-73c1-ba2d-ffd009f95bb8"
+	const id = "01890000-0002-7000-8000-000000000008"
 	seedSession(e, "codex", id)
 	e.srv.OpenURL = func(string) error { return errors.New("boom") }
 	e.srv.FocusApp = func(agent string) openapp.FocusResult {
@@ -207,7 +207,7 @@ func TestOpenSessionMethodSharedByHUDAndHTTP(t *testing.T) {
 
 func TestOpenSessionByIDForUntrackedTaskSession(t *testing.T) {
 	e := newTestEnv(t)
-	const id = "01a2964c-58ae-7f31-a673-4636f7749233"
+	const id = "01890000-0003-7000-8000-000000000003"
 	var opened string
 	e.srv.OpenURL = func(u string) error { opened = u; return nil }
 	e.srv.FocusApp = func(string) openapp.FocusResult {
@@ -266,11 +266,11 @@ func TestOpenSessionByIDForUntrackedTaskSession(t *testing.T) {
 
 func TestIsUUID(t *testing.T) {
 	cases := map[string]bool{
-		"01a281d1-f349-73c1-ba2d-ffd009f95bb8": true,
+		"01890000-0002-7000-8000-000000000008": true,
 		"01A281D1-F349-73C1-BA2D-FFD009F95BB8": true,
-		"01a281d1f34973c1ba2dffd009f95bb8":     false,
-		"01a281d1-f349-73c1-ba2d-ffd009f95bb":  false,
-		"01a281d1-f349-73c1-ba2d-ffd009f95bbz": false,
+		"01890000000270008000000000000008":     false,
+		"01890000-0002-7000-8000-00000000000":  false,
+		"01890000-0002-7000-8000-00000000000z": false,
 		"":                                     false,
 	}
 	for in, want := range cases {

@@ -115,6 +115,7 @@ func RemoveDaemonInfo(port int) {
 
 // Settings stores user preferences for the local app.
 type Settings struct {
+	UsageUnit  string   `json:"usageUnit,omitempty"`
 	ACPCommand []string `json:"acpCommand,omitempty"`
 	ACPCwd     string   `json:"acpCwd,omitempty"`
 	UpdatedAt  int64    `json:"updatedAt,omitempty"`

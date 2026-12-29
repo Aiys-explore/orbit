@@ -19,10 +19,11 @@ import (
 
 // Options configures the tray icon.
 type Options struct {
-	Tooltip   string
-	OnOpen    func()
-	OnRestore func()
-	OnExit    func()
+	Tooltip      string
+	OnOpen       func()
+	OnRestore    func()
+	RestoreLabel func() string
+	OnExit       func()
 }
 
 var (
@@ -203,7 +204,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case wmTrayCallback:
 		switch lParam & 0xFFFF {
-		case wmLButtonUp, wmLButtonDblClk:
+		case wmLButtonUp, wmLButtonDblClk, 0x405: // NIN_BALLOONUSERCLICK
 			callOpen()
 		case wmRButtonUp:
 			showMenu(hwnd)
@@ -220,6 +221,21 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 	r, _, _ := procDefWindowProc.Call(hwnd, uintptr(msg), wParam, lParam)
 	return r
+}
+
+// Only counts appear on the lock screen, never client or project names.
+func Remind(count int) bool {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	if stateNID == nil {
+		return false
+	}
+	n := *stateNID
+	n.uFlags = 0x10 // NIF_INFO
+	n.dwInfoFlags = 1
+	putUTF16(n.szInfoTitle[:], "Orbit · 工作提醒")
+	putUTF16(n.szInfo[:], strconv.Itoa(count)+" 项工作到期，请打开时间线查看。")
+	return notifyIcon(nimModify, &n)
 }
 
 func callOpen() {
@@ -247,14 +263,18 @@ func showMenu(hwnd uintptr) {
 	if menu == 0 {
 		return
 	}
-	openText, _ := syscall.UTF16PtrFromString("打开面板")
+	openText, _ := syscall.UTF16PtrFromString("打开工作台")
 	quitText, _ := syscall.UTF16PtrFromString("退出")
 	procAppendMenu.Call(menu, mfString, cmdOpen, uintptr(unsafe.Pointer(openText)))
 	stateMu.Lock()
-	restore := stateOpts.OnRestore
+	restore, labelFor := stateOpts.OnRestore, stateOpts.RestoreLabel
 	stateMu.Unlock()
-	if restore != nil {
-		label, _ := syscall.UTF16PtrFromString("显示灵动岛并关闭穿透")
+	text := "恢复胶囊显示和点击"
+	if labelFor != nil {
+		text = labelFor()
+	}
+	if restore != nil && text != "" {
+		label, _ := syscall.UTF16PtrFromString(text)
 		procAppendMenu.Call(menu, mfString, cmdRestore, uintptr(unsafe.Pointer(label)))
 	}
 	procAppendMenu.Call(menu, mfSeparator, 0, 0)
