@@ -160,6 +160,7 @@
          const item={...prior,id:prior?.id||id(w.title),title:w.title,projectId:p.ID,project:p.Name,status:manual?prior.status:w.status,
            follow:manual?null:w.follow,change:manual?'':w.change,ready:manual?'':w.ready,
            progress:'Agent 判断 · '+w.progress,waiting:manual?prior.waiting:w.wait,
+           next:w.next||'',updated:w.updated||events.at(-1)?.at||prior?.updated||0,
            depends:manual?prior.depends:w.depends.map(t=>base.find(j=>j.projectId===p.ID&&j.title===t)?.id||id(t)),
            sessions:[...new Set([...events.map(x=>x.session).filter(Boolean),...(w.sessionKeys||[])])],events,deliverables:prior?.deliverables||[],
            importance:prior?.importance||1,due:prior?.due||0,hours:events.length?hours:null,estimate:Math.max(hours,prior?.estimate||0),
@@ -252,7 +253,7 @@
        const local=matches.length===1?matches[0]:null;
        const hours=window.OrbitGraph.effort(events);
        return {title:w.title,id:'judge:'+i,projectId:scope,project:project.Name,status:w.status,
-         progress:w.progress,waiting:w.wait,depends:w.depends.map(n=>ids.get(n)),events,
+         progress:w.progress,waiting:w.wait,next:w.next||'',updated:events.at(-1)?.at||0,depends:w.depends.map(n=>ids.get(n)),events,
          sessions:[...new Set(events.map(e=>e.session))],deliverables:local?.deliverables||[],
          importance:local?.importance||1,due:local?.due||0,hours,estimate:hours,reason:"按该工作引用的用户发言估算"};
      });
@@ -261,7 +262,22 @@
      if(getProjects().length)top.append(button('自动识别',()=>open(scope||(!getProjects().some(p=>p.analysis&&!p.analysis.inherited)?'@default':'')),true));
      if(!snapshot||snapshot.project.ID!==scope){
        const configured=getProjects().filter(p=>p.analysis&&(!scope||p.ID===scope));
-       if(configured.length)top.append(node('span','att-muted',configured.length===1?describe(configured[0].analysis):'后台分析 · 已开启 '+configured.filter(p=>p.analysis.enabled).length+' 个项目'));
+       if(configured.length){
+         const span=node('span','att-muted judge-status');
+         if(configured.length===1)span.textContent=describe(configured[0].analysis);
+         else{
+           const enabled=configured.filter(p=>p.analysis.enabled);
+           const updated=Math.max(0,...configured.map(p=>p.analysis.updated||0));
+           const trouble=configured.map(p=>{
+             const s=p.analysis.state||'';
+             const tag=/上限/.test(s)?'今日额度已用完':/失败/.test(s)?'调用失败':/暂停/.test(s)?'已暂停':'';
+             return tag?p.Name+' '+tag:'';
+           }).filter(Boolean);
+           span.textContent='后台分析 · 已开启 '+enabled.length+' 个项目'+(updated?' · 最近更新 '+stamp(updated):'')+(trouble.length?' · '+trouble.join('、'):'');
+         }
+         span.title=configured.map(p=>p.Name+'：'+describe(p.analysis)).join('\n');
+         top.append(span);
+       }
        return;
      }
      const banner=node('div','judge-info');

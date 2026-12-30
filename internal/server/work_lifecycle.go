@@ -18,6 +18,52 @@ var followIntent = regexp.MustCompile(`告诉我路径|怎么查|在哪里看|�
 var reviseIntent = regexp.MustCompile(`重做|重新出|重新生成|改一下|改成|修改|修正|更正|重写|精简|标注出来|修订|重新定稿|重新导出`)
 var gatePositive = regexp.MustCompile(`已(?:经)?(?:通过|批准|重连|激活|开通|恢复|确认|回复|收到|解除)|通过了|审核通过|认证通过|确认过了|已完成|已全部|完成了|已上线|已生效|已发布|验证通过`)
 var gateNegative = regexp.MustCompile(`仍被|尚未|还未|没有|未通过|未完成|还没|如果|是否|等到|能否|未开通|未收到|仍需|待审核|通过后|确认后|完成后|通过了没|通过了吗|通过了通知`)
+var userActionProgress = regexp.MustCompile(`(?:待|请|需要|等)(?:用户|你|您)(?:发送|确认|核对|审核|审批|回复|操作|决定|处理)|(?:请|需要你|待你|等你)(?:发送|确认|核对|审核|审批|回复|操作|决定|处理)`)
+var waitProgress = regexp.MustCompile(`等待[^，。；\n]{0,40}?(?:回传|回复|反馈|结果|完成|审核|审批|确认|到账|材料|资料|账本|签字|通知|处理)|等[^，。；\n]{0,30}?(?:回传|回复|反馈|结果|完成)|[^，。；\n]{0,20}(?:仍在|还在|尚在)(?:编制|处理|审核|审批|确认|等待|进行)`)
+
+func meaningfulWait(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	switch s {
+	case "无", "暂无", "没有", "无等待", "不等待", "无需等待", "不需要等待", "-":
+		return false
+	}
+	return true
+}
+
+func waitClauseFromProgress(s string) string {
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("，。；;\n", r) }) {
+		part = strings.TrimSpace(part)
+		if waitProgress.MatchString(part) {
+			return part
+		}
+	}
+	return ""
+}
+
+// Keep the public status aligned with the panel: waiting in progress text is
+// blocked, a user action is decision, and only directly actionable work stays active.
+func normalizeWorkStatus(w *judgeWork) {
+	if w.Status != "active" {
+		return
+	}
+	if userActionProgress.MatchString(w.Progress) || userActionProgress.MatchString(w.Wait) {
+		w.Status = "decision"
+		return
+	}
+	if clause := waitClauseFromProgress(w.Progress); clause != "" {
+		w.Status = "blocked"
+		if strings.TrimSpace(w.Wait) == "" {
+			w.Wait = model.Truncate(clause, 100)
+		}
+		return
+	}
+	if meaningfulWait(w.Wait) {
+		w.Status = "blocked"
+	}
+}
 
 // Keep an external hold if a named work completed but a separate wait remains.
 func separateHold(wait string, deps []string) bool {
@@ -59,9 +105,7 @@ func classifyDelivery(w *judgeWork, prev judgeWork, rows []workSignal) {
 	w.Ready = ""
 	kind := w.Change
 	w.Change = ""
-	if w.Status == "active" && strings.HasPrefix(w.Wait, "等待") {
-		w.Status = "blocked"
-	}
+	normalizeWorkStatus(w)
 	if prev.Title == "" {
 		return
 	}

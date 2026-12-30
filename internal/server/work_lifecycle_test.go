@@ -21,6 +21,21 @@ func TestTurnDeliveryBoundary(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+func TestTurnStatusNormalization(t *testing.T) {
+	for _, c := range []struct{ name, progress, wait, want, wantWait string }{
+		{"external wait", "已派发修复，等待 MiniMax 修复结果回传。", "", "blocked", "等待 MiniMax 修复结果回传"},
+		{"user sends", "回复草稿已保存；待用户发送。", "", "decision", ""},
+		{"ledger preparing", "已收到三只基金 Entries，待复核 JE；Linear V 账本仍在编制。", "", "blocked", "Linear V 账本仍在编制"},
+		{"agent can continue", "中文 Teams 草稿尚无交付记录，需补齐。", "", "active", ""},
+		{"explicit wait", "仍在处理", "等待材料", "blocked", "等待材料"},
+	} {
+		w := judgeWork{Title: "核对", Status: "active", Progress: c.progress, Wait: c.wait, Evidence: []int{1}, Depends: []string{}}
+		normalizeWorkStatus(&w)
+		if w.Status != c.want || c.wantWait != "" && w.Wait != c.wantWait {
+			t.Fatalf("%s: %+v", c.name, w)
+		}
+	}
+}
 func TestTurnDependencyReady(t *testing.T) {
 	for _, wait := range []string{"等待验收和复核", "等待验收和复核，还要客户签字"} {
 		r := judgeFile{}

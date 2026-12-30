@@ -231,7 +231,7 @@
      const title=node('strong',(w.parent?'↳ ':'')+w.title);
      item.append(node('small',w.project,'att-muted'),title);
      if(bind)bind(item,w);
-     if(describe&&w.status==='decision')item.append(node('span',describe(w).q,'board-brief'));
+     if(describe&&(w.status==='decision'||w.status==='active'||w.status==='blocked'))item.append(node('span',describe(w).q,'board-brief'));
      if(w.ready)item.append(node('span','可接手 · '+w.ready,'board-brief'));
      if(w.follow)item.append(node('span','跟进 · '+states[w.follow.status]+' · '+w.follow.progress,'board-brief'));
      if(w.change==='rework')item.append(node('span',w.status==='done'?'返工已交付':'返工中','board-brief'));

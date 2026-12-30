@@ -23,6 +23,16 @@ func TestWorkJudgeEvidence(t *testing.T) {
 		}
 	}
 }
+func TestWorkJudgeNextField(t *testing.T) {
+	ok := `{"works":[{"title":"核对","status":"active","progress":"已安排核对","next":"打开付款页核对收款账户","evidence":[1],"depends":[]}]}`
+	r, e := validateJudge(ok, 1)
+	if e != nil || r.Works[0].Next != "打开付款页核对收款账户" {
+		t.Fatal(r, e)
+	}
+	if _, e := validateJudge(strings.Replace(ok, "打开付款页核对收款账户", strings.Repeat("长", 121), 1), 1); e == nil {
+		t.Fatal("oversized next accepted")
+	}
+}
 func TestWorkJudgeRequest(t *testing.T) {
 	s, a, _ := workFixture(t)
 	t.Setenv("CODEX_HOME", a)

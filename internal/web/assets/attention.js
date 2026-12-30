@@ -1,7 +1,7 @@
 // Shared personal and project attention view. All user and agent text stays text.
 (function(){
  'use strict';
- const labels={todo:'待处理',unknown:'待核实',decision:'待我处理',blocked:'等待中',active:'可以推进',done:'已交付'};
+ const labels={todo:'待处理',unknown:'待核实',decision:'待我处理',blocked:'等待中',active:'进行中',done:'已交付'};
  const kinds={working:'进行中',offer:'新建',claim:'认领',user:'提问',assistant:'回复',done:'回合结束',idle:'空闲',error:'出错',handoff:'交接',progress:'进度',finish:'交付',waiting_approval:'等待审批',title:'会话',history:'历史片段'};
  const agentLabel=a=>({'minimax-code':'MiniMax Code',codex:'Codex',zcode:'ZCode',claude:'Claude Code'}[a]||a);
  const stamp=t=>t?new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
@@ -155,17 +155,30 @@
      d.style.left=Math.max(6,Math.min(e.clientX||rect.left,innerWidth-d.offsetWidth-8))+'px';
      d.style.top=Math.max(6,Math.min(e.clientY||rect.bottom,innerHeight-d.offsetHeight-8))+'px';
    }
-   function nextStep(w,main){
+   function stepActions(w,a){
+    const list=actions(w,a);
+    if(finished(w)||w.archived||w.status==='decision')return list;
+    const help=['请助手继续处理',()=>window.OrbitShell.dispatch(w,'single')];
+    if(w.status==='active')return [help,...list];
+    return list.length?[list[0],help,...list.slice(1)]:[help,...list];
+  }
+  function nextStep(w,main){
      const a=describe(w),box=node('div','work-next');
-     box.append(node('strong','',a.q),node('p','',a.how));
+     const label=w.status==='decision'?'需要你处理':w.status==='blocked'?'当前卡点':'下一步建议';
+     box.append(node('small','work-next-label',label),node('strong','',a.q),node('p','',a.how));
      const buttons=node('div','att-tools');
-     const items=actions(w,a);
+     const items=stepActions(w,a);
      for(const [i,[name,fn]] of items.entries())if(i<3&&name!=='转到待整理')buttons.append(button(name,fn,i===0));
      box.append(buttons);
+     const quick=node('div','work-quick');
+     if(w.status!=='decision')quick.append(button('标为待我处理',()=>board.record(w,'转为待我处理','decision')));
+     if(w.status!=='blocked')quick.append(button('标为等待中',()=>board.record(w,'转为等待中','blocked')));
+     if(quick.childNodes.length)box.append(quick);
      const note=node('small','att-muted','仅在这里记录处理结果，发送或发布请在原应用完成。');
      if(['mail','reply','publish'].includes(a.kind))box.append(note);
      const last=w.events.filter(e=>e.clock).at(-1);
      if(last)box.append(node('div','att-muted',[stamp(last.at),agentLabel(last.agent),eventLabel(last)].join(' · ')));
+     if(w.updated)box.append(node('div','att-muted','更新于 '+stamp(w.updated)));
      main.append(box);
      const seen=new Set();
      for(const x of a.evidence){
@@ -240,7 +253,7 @@
      if(home){
        if(preview||archived)bar.append(top);
        else{
-         for(const child of [...top.children])if(child.textContent==='撤销'||child.classList.contains('judge-info'))bar.append(child);
+         for(const child of [...top.children])if(child.textContent==='撤销'||child.classList.contains('judge-info')||child.classList.contains('judge-status'))bar.append(child);
          if(client)bar.append(button('清除客户筛选',()=>{client='';draw()}));
          bar.append(more);
        }
@@ -278,8 +291,10 @@
        item.append(node('strong','',j.title),node('span','att-tag '+j.status,labels[j.status]),meta);
        if(!preview)bindMenu(item,j);
        if(simple){
-         if(j.status==='decision')meta.before(node('span','work-question',describe(j).q));
+         const tip=describe(j);
+         if(j.status==='decision')meta.before(node('span','work-question',tip.q));
          meta.textContent=[j.project,...tags.map(t=>'#'+t),j.ready?'可继续':'',pendingFollow(j)?'后续跟进':'',j.due?stamp(j.due)+' 截止':'',d.length?'影响 '+d.length+' 项':''].filter(Boolean).join(' · ');
+         if(tip.progress&&j.status!=='done'){const brief=node('span','att-brief',tip.progress);brief.title=tip.progress;item.append(brief)}
        }
        list.append(item);
      }
@@ -292,7 +307,7 @@
      }else if(!segments)heading.append(hand);
      if(!simple&&(segments||!preview))heading.append(button('项目标签',()=>window.OrbitOrganize.tagPicker(['work:'+w.id],universe,board.data())));
      main.append(heading);
-     if(simple&&w.status==='decision')nextStep(w,main);
+     if(simple&&w.status!=='done')nextStep(w,main);
      if(simple&&w.locks?.length)main.append(node('small','att-muted','已手动调整 · 可在编辑中恢复自动'));
      const tagNames=projectTags(w).map(id=>universe.find(p=>p.ID===id)?.Name).filter(Boolean);
      if(tagNames.length)main.append(node('small','board-tags',tagNames.map(t=>'#'+t).join('  ')));
@@ -309,7 +324,7 @@
      }
      if(w.pending)main.append(node("small","att-muted","有新对话待同步，当前显示上次复核结果"));
      if(w.progress&&(!simple||!w.locks?.includes('Status')&&(w.status!=='decision'||!describe(w).evidence.length&&describe(w).q!==describe(w).progress)))main.append(node('p','',simple?w.progress.replace(/^(历史归并|Agent 判断) · /,''):w.progress));
-     if(w.waiting&&(!simple||w.status!=='decision'||describe(w).q!==w.waiting)&&(!w.patrol||!w.progress.includes(w.waiting)))main.append(node('p','',w.waiting));
+     if(w.waiting&&(!simple||(w.status==='decision'?describe(w).q!==w.waiting:w.status==='done'))&&(!w.patrol||!w.progress.includes(w.waiting)))main.append(node('p','',w.waiting));
      if(w.checks?.length){
        const checks=node('details','att-checks');checks.open=!simple;
        checks.append(node('summary','','检查点 · '+w.checks.length));

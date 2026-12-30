@@ -21,6 +21,7 @@ type judgeWork struct {
 	Title      string    `json:"title"`
 	Status     string    `json:"status"`
 	Progress   string    `json:"progress"`
+	Next       string    `json:"next,omitempty"`
 	Evidence   []int     `json:"evidence"`
 	Wait       string    `json:"wait"`
 	Depends    []string  `json:"depends"`
@@ -125,7 +126,7 @@ func validateDelta(text string, n int, prior []judgeWork) (judgeResult, error) {
 			w.Checkpoint = false
 			r.Works[idx] = w
 		}
-		if strings.TrimSpace(w.Title) == "" || w.Title != strings.TrimSpace(w.Title) || utf8.RuneCountInString(w.Title) > 100 || byName[w.Title].Title != "" || strings.TrimSpace(w.Progress) == "" || utf8.RuneCountInString(w.Progress) > 240 || utf8.RuneCountInString(w.Wait) > 200 || !slices.Contains([]string{"done", "decision", "active", "blocked", "unknown"}, w.Status) || len(w.Evidence) < 1 || w.Depends == nil || len(w.Depends) > 11 {
+		if strings.TrimSpace(w.Title) == "" || w.Title != strings.TrimSpace(w.Title) || utf8.RuneCountInString(w.Title) > 100 || byName[w.Title].Title != "" || strings.TrimSpace(w.Progress) == "" || utf8.RuneCountInString(w.Progress) > 240 || utf8.RuneCountInString(w.Next) > 120 || utf8.RuneCountInString(w.Wait) > 200 || !slices.Contains([]string{"done", "decision", "active", "blocked", "unknown"}, w.Status) || len(w.Evidence) < 1 || w.Depends == nil || len(w.Depends) > 11 {
 			return judgeResult{}, errBad
 		}
 		if w.Status == "done" && (w.Wait != "" || len(w.Depends) > 0) || len(w.Depends) > 0 && w.Status != "blocked" {
@@ -219,6 +220,9 @@ func (s *Server) handleJudge(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, 422, err.Error())
 		return
+	}
+	for i := range result.Works {
+		normalizeWorkStatus(&result.Works[i])
 	}
 	writeJSON(w, 200, result)
 }

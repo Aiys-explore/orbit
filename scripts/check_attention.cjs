@@ -56,7 +56,7 @@ module.exports=async({page,loc,api,client,ID,first,second,dir,out,info,base})=>{
  assert(await d.locator('.att-lane').count()>=4)
  await api('workspaces',{Action:'finish',Task:a.Task,Revision:a.ID,Client:client,ID,Body:'已核实费率'})
  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/session-sync')&&r.ok()),page.locator('#session-sync').click()])
- await work('回复客户').getByText('可以推进',{exact:true}).waitFor()
+ await work('回复客户').getByText('进行中',{exact:true}).waitFor()
  await more();await d.locator('select[aria-label=排序方式]').selectOption('decision')
  assert.match(await d.locator('.att-row').first().innerText(),/收件人更新/)
  for(const width of [390,820,1240]){

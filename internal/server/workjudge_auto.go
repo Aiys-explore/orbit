@@ -642,8 +642,14 @@ func (s *Server) judgeTick(parent context.Context, now time.Time) {
 		prior = append(prior, v.judgeWork)
 	}
 	result, invalid := validateDelta(out, len(rows), prior)
-	if invalid == nil && !receipts && !recheck {
-		result = guardTurns(result, prior, rows)
+	if invalid == nil && !receipts {
+		if !recheck {
+			result = guardTurns(result, prior, rows)
+		} else {
+			for i := range result.Works {
+				normalizeWorkStatus(&result.Works[i])
+			}
+		}
 		if b, e := json.Marshal(result); e == nil {
 			_, invalid = validateDelta(string(b), len(rows), prior)
 		}
