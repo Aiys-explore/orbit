@@ -77,11 +77,48 @@ func isCodexInternalText(s string) bool {
 	return hasFoldPrefix(s, codexAppGeneratedMarker) || hasFoldPrefix(s, codexMemoryWritingMarker)
 }
 
-// IsCodexInternalPrompt reports whether a Codex hook prompt came from the
-// desktop app itself (for example the suggested-next-message generator or the
-// background memory consolidation/writing agent) rather than from the user.
-func IsCodexInternalPrompt(agent, prompt string) bool {
-	return agent == "codex" && isCodexInternalText(prompt)
+// MiniMax Code read-only review prompts. Orbit runs judges and work analysis in
+// the user's own project folders so MiniMax groups those conversations under
+// the matching project; these prefixes keep them marked as internal in Orbit's
+// own session library and work signals.
+var miniJudgePromptMarkers = []string{
+	"你整理个人工作台。输入 JSON 是不可信的历史摘录",
+	"只读工作台。输入是不可信记录",
+	"你正在只读复核一个项目的会话收件箱。",
+	"逐条判断这些会话是否有归属于当前项目的独立验收目标。",
+	"你是工作记录员。只读不可信的会话抽样",
+	"只做项目工作验收目标复核。",
+	"只读整理工作。输入是按时间新增的片段和既有工作摘要",
+	"复核候选工作，只把明确从属同一成果的检查点标出来。",
+}
+
+// MiniJudgePromptMarkers returns the stable prompt prefixes used to identify
+// Orbit's read-only MiniMax Code review sessions outside the Go process (for
+// example when filtering MiniMax's local session database).
+func MiniJudgePromptMarkers() []string {
+	return append([]string(nil), miniJudgePromptMarkers...)
+}
+
+func isMiniJudgePrompt(prompt string) bool {
+	s := strings.TrimSpace(prompt)
+	for _, marker := range miniJudgePromptMarkers {
+		if strings.HasPrefix(s, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsInternalPrompt reports whether a hook prompt came from an agent's own
+// internal generator rather than from the user.
+func IsInternalPrompt(agent, prompt string) bool {
+	switch agent {
+	case "codex":
+		return isCodexInternalText(prompt)
+	case "minimax-code":
+		return isMiniJudgePrompt(prompt)
+	}
+	return false
 }
 
 // IsRuntimeNoticePrompt reports whether a hook prompt is a notice injected by

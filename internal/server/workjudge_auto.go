@@ -130,12 +130,12 @@ func validEngine(agent, m string) bool {
 	}
 	return (agent == "" || agent == "codex") && (m == "" || slices.Contains(judgeModels(), m))
 }
-func (s *Server) callJudge(ctx context.Context, agent, m, effort string, lines []judgeLine) (string, error) {
+func (s *Server) callJudge(ctx context.Context, folders []string, agent, m, effort string, lines []judgeLine) (string, error) {
 	if s.judgeRunner != nil {
 		return s.judgeRunner(ctx, m, lines)
 	}
 	if agent == "minimax-code" {
-		return runMiniJudge(acp.WithEffort(ctx, effort), m, lines)
+		return runMiniJudge(acp.WithEffort(ctx, effort), folders, m, lines)
 	}
 	return runJudgeAt(ctx, m, effort, lines)
 }
@@ -633,9 +633,9 @@ func (s *Server) judgeTick(parent context.Context, now time.Time) {
 	var out string
 	var err error
 	if adaptive && s.judgeRunner == nil {
-		out, err = callTurn(ctx, r, lines)
+		out, err = callTurn(ctx, p.Folders, r, lines)
 	} else {
-		out, err = s.callJudge(ctx, r.Agent, r.Model, r.Effort, lines)
+		out, err = s.callJudge(ctx, p.Folders, r.Agent, r.Model, r.Effort, lines)
 	}
 	prior := []judgeWork{}
 	for _, v := range history.Works {

@@ -243,7 +243,7 @@ func (s *Store) ApplyHookEvent(ev model.HookEvent) (string, string) {
 	if ev.Model != "" {
 		sess.Model = ev.Model
 	}
-	if ev.Name == "UserPromptSubmit" && model.IsCodexInternalPrompt(ev.Agent, ev.Prompt) {
+	if ev.Name == "UserPromptSubmit" && model.IsInternalPrompt(ev.Agent, ev.Prompt) {
 		sess.Internal = true
 	}
 	if ev.Agent == "codex" && (ev.Name == "UserPromptSubmit" || ev.TurnID != "") {

@@ -123,9 +123,9 @@ func turnPrompt(lines []judgeLine) string {
 	b, _ := json.Marshal(lines)
 	return turnInstruction + "\n" + string(b)
 }
-func callTurn(ctx context.Context, r judgeFile, lines []judgeLine) (string, error) {
+func callTurn(ctx context.Context, folders []string, r judgeFile, lines []judgeLine) (string, error) {
 	if r.Agent == "minimax-code" {
-		raw, _, e := runMiniReview(acp.WithEffort(ctx, r.Effort), r.Model, turnPrompt(lines))
+		raw, _, e := runMiniReview(acp.WithEffort(ctx, r.Effort), folders, r.Model, turnPrompt(lines))
 		return raw, e
 	}
 	return runCodexReview(ctx, r.Model, r.Effort, turnPrompt(lines))

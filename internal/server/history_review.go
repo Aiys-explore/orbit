@@ -378,7 +378,7 @@ func (s *Server) reviewTick(parent context.Context, now time.Time) {
 			}
 			return targets[i].Goal < targets[j].Goal
 		})
-		q := routeRequest{Project: routeText(p.Name), Existing: map[int]string{}}
+		q := routeRequest{Project: routeText(p.Name), Existing: map[int]string{}, folders: p.Folders}
 		filtered := []historyRow{}
 		for _, x := range targets {
 			name := routeText(x.Goal)
@@ -471,7 +471,7 @@ func (s *Server) reviewTick(parent context.Context, now time.Time) {
 		if len(selected) > 0 && segmentMode {
 			iq := identityRequest(p.Name, selected, delta, prior)
 			var result identityReply
-			result, e = runIdentity(ctx, model, iq)
+			result, e = runIdentity(ctx, model, iq, p.Folders)
 			if e == nil {
 				records := applyIdentity(scope, selected, iq, prior, result)
 				units := checkUnits(selected, records)
@@ -483,7 +483,7 @@ func (s *Server) reviewTick(parent context.Context, now time.Time) {
 				}
 				if hasNew && ctx.Err() == nil && s.boardRead() == b {
 					var proposal checkpointPlan
-					proposal, e = planChecks(ctx, model, units)
+					proposal, e = planChecks(ctx, model, units, p.Folders)
 					if e == nil {
 						// Existing identities may have been tagged or linked; only new candidates can be folded.
 						var safe checkpointPlan

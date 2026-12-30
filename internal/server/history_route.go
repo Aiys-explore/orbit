@@ -29,6 +29,7 @@ type routeRequest struct {
 	Project  string         `json:"project"`
 	Existing map[int]string `json:"existing"`
 	Rows     []routeInput   `json:"rows"`
+	folders  []string
 }
 type routeAnswer struct {
 	Evidence   int
@@ -60,7 +61,7 @@ func runRouting(ctx context.Context, a autoReport, req routeRequest) ([]routeAns
 	}
 	prompt := instructions + "\n" + string(body)
 	if a.Agent == "minimax-code" {
-		raw, _, err = runMiniReview(acp.WithEffort(ctx, a.Effort), a.Model, prompt)
+		raw, _, err = runMiniReview(acp.WithEffort(ctx, a.Effort), req.folders, a.Model, prompt)
 	} else {
 		raw, err = runCodexReview(ctx, a.Model, a.Effort, prompt)
 	}

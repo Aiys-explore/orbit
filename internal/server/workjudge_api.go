@@ -195,8 +195,10 @@ func (s *Server) handleJudge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lines []judgeLine
+	var project workProject
 	for _, p := range snapshot.Projects {
 		if p.ID == in.Project {
+			project = p
 			lines, _ = judgeLines(judgeExcerpt(p), in.Signals)
 			applyLinkHints(lines, in.Signals, p)
 			break
@@ -208,7 +210,7 @@ func (s *Server) handleJudge(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 210*time.Second)
 	defer cancel()
-	text, err := s.callJudge(ctx, in.Agent, in.Model, in.Effort, lines)
+	text, err := s.callJudge(ctx, project.Folders, in.Agent, in.Model, in.Effort, lines)
 	if err != nil {
 		writeError(w, 502, "Agent 识别失败，请检查登录、模型权限或超时。未切换模型。")
 		return

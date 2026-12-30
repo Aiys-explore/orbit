@@ -248,7 +248,7 @@ func (s *Store) addTurnLocked(sessionKey, role, text, source string, now int64) 
 	if sess == nil || sess.IsInternal() {
 		return model.Turn{}, false
 	}
-	if role == model.TurnRoleUser && model.IsCodexInternalPrompt(sess.Agent, text) {
+	if role == model.TurnRoleUser && model.IsInternalPrompt(sess.Agent, text) {
 		return model.Turn{}, false
 	}
 	if role == model.TurnRoleUser {

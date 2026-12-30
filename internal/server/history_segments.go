@@ -46,7 +46,7 @@ func runSegments(ctx context.Context, a autoReport, q segmentInput) (segmentOutp
 	var raw string
 	var err error
 	if a.Agent == "minimax-code" {
-		raw, _, err = runMiniReview(acp.WithEffort(ctx, a.Effort), a.Model, prompt)
+		raw, _, err = runMiniReview(acp.WithEffort(ctx, a.Effort), nil, a.Model, prompt)
 	} else {
 		raw, err = runCodexReview(ctx, a.Model, a.Effort, prompt)
 	}

@@ -178,6 +178,21 @@ func classifyNative(project, partition, title string, at int64, prev historyEntr
 	}
 	return x
 }
+
+// MiniMax judge sessions now run in the user's project folder so MiniMax
+// groups them under that project. Exclude those prompts from Orbit's own
+// work-history index; a user conversation merely mentioning a marker later in
+// the text is not matched.
+func minimaxJudgeFilter() string {
+	markers := model.MiniJudgePromptMarkers()
+	conds := make([]string, 0, len(markers))
+	for _, marker := range markers {
+		marker = strings.ReplaceAll(marker, "'", "''")
+		conds = append(conds, `instr(m.data_json,'"msg_content":"`+marker+`')>0`)
+	}
+	return ` AND NOT EXISTS (SELECT 1 FROM local_runtime_message_rows m WHERE m.session_id=s.session_id AND m.role='user' AND (` + strings.Join(conds, " OR ") + `))`
+}
+
 func nativeSources() ([][]string, []string) {
 	var all [][]string
 	var warnings []string
@@ -195,6 +210,10 @@ func nativeSources() ([][]string, []string) {
 		if src.agent == "codex" {
 			sql := strings.Replace(src.sql, "'' FROM threads", "'',CASE WHEN tokens_used=0 AND coalesce(first_user_message,'')='' AND coalesce(title,'')='' AND (attached_thread_parent_id IS NOT NULL OR coalesce(name,'')='') THEN 'empty' ELSE '' END FROM threads", 1)
 			data, e = sqliteRows(src.path, sql, 6)
+		}
+		if src.agent == "minimax-code" {
+			sql := strings.Replace(src.sql, " ORDER BY ", minimaxJudgeFilter()+" ORDER BY ", 1)
+			data, e = sqliteRows(src.path, sql, 5)
 		}
 		if data == nil || e != nil {
 			data, e = sqliteRows(src.path, src.sql, 5)

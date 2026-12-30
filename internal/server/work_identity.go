@@ -42,18 +42,18 @@ const identityPrompt = `只读整理工作。输入是按时间新增的片段�
 kind=new 且 target=0 只用于确有独立交付，必须给出简短稳定标题。同批同一成果只输出一次，零碎步骤写进进展。kind=update 且 target>0 用于整体进度变化。kind=check 且 target>0 用于局部完成（单月分摊、核对、截图、单个功能、配音、封面、审核、排错等），title 填检查点名称，局部完成不关闭或重开主任务。与做账独立交付的学习笔记、专项报告分别记录。排除临时维护、磁盘清理、随口查询和无关项目。无法确认关联的追问、建议、插曲略过。只有明确的独立交付物才新建，不因同会话就强行合并。
 status 取 active/blocked/decision/done/unknown。done 必须有对应成果确已交付或验收的证据，计划、草稿、提示词不代表发布或发出，等待不因单个检查完成解除。以最新证据为准。仅有明确待办才用decision，progress写清请用户做什么、去哪里核对，缺回执本身不算待办，不编造选项。progress 最多32字，title 最多22字。只返回发生变化的工作。`
 
-func runIdentity(ctx context.Context, a autoReport, q identityQuery) (identityReply, error) {
+func runIdentity(ctx context.Context, a autoReport, q identityQuery, folders []string) (identityReply, error) {
 	body, _ := json.Marshal(q)
-	return runIdentityPrompt(ctx, a, identityPrompt+"\n"+string(body))
+	return runIdentityPrompt(ctx, a, identityPrompt+"\n"+string(body), folders)
 }
-func runIdentityPrompt(ctx context.Context, a autoReport, prompt string) (identityReply, error) {
+func runIdentityPrompt(ctx context.Context, a autoReport, prompt string, folders []string) (identityReply, error) {
 	var r identityReply
 	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 	var raw string
 	var e error
 	if a.Agent == "minimax-code" {
-		raw, _, e = runMiniReview(acp.WithEffort(ctx, a.Effort), a.Model, prompt)
+		raw, _, e = runMiniReview(acp.WithEffort(ctx, a.Effort), folders, a.Model, prompt)
 	} else {
 		raw, e = runCodexReview(ctx, a.Model, a.Effort, prompt)
 	}

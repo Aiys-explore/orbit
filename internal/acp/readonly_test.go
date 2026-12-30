@@ -44,7 +44,7 @@ func TestReadOnlySession(t *testing.T) {
 					case "initialize":
 						result["agentInfo"] = map[string]string{"name": "minimax-code"}
 					case "session/new":
-						if servers, ok := req.Params["mcpServers"].([]any); !ok || len(servers) != 0 {
+						if servers, ok := req.Params["mcpServers"].([]any); !ok || len(servers) != 0 || req.Params["cwd"] != "isolated" {
 							return
 						}
 						result["sessionId"] = "fresh"

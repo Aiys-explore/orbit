@@ -40,7 +40,7 @@ func TestWorkQualityLive(t *testing.T) {
 				actual = "gpt-6.3-astra"
 				out, e = runJudgeAt(ctx, actual, "low", input)
 			} else {
-				out, actual, e = miniJudgeReply(acp.WithEffort(ctx, "low"), "custom_provider:magpie/zcode~GLM-5.3-Flash", input)
+				out, actual, e = miniJudgeReply(acp.WithEffort(ctx, "low"), nil, "custom_provider:magpie/zcode~GLM-5.3-Flash", input)
 			}
 			elapsed := time.Since(start).Seconds()
 			if e != nil {
