@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,34 +20,107 @@ const flashJudge = "custom_provider:magpie/zcode~GLM-5.3-Flash"
 
 var miniModels = []string{"minimax/MiniMax-M4", flashJudge, "minimax/DeepSeek-Flash", "minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3#thinking", "minimax/MiniMax-M3#none-thinking"}
 
-func judgeLevels() map[string][]string {
-	levels := map[string][]string{flashJudge: {"low", "medium", "high", "xhigh", "max"}, "minimax/MiniMax-M4": {"low", "medium", "high", "xhigh", "max"}}
+type codexModel struct {
+	Slug       string
+	Visibility string
+	Levels     []struct{ Effort string } `json:"supported_reasoning_levels"`
+}
+
+// codexModelCatalog returns the model entries Codex itself uses. When
+// config.toml sets model_catalog_json, Codex replaces the server-fetched
+// models_cache.json with that catalog (Magpie writes this override).
+func codexModelCatalog() []codexModel {
 	home := codexHomeDir()
 	if home == "" {
-		return levels
+		return nil
 	}
-	f, e := os.Open(filepath.Join(home, "models_cache.json"))
-	if e != nil {
-		return levels
-	}
-	defer f.Close()
-	var cache struct {
-		Models []struct {
-			Slug, Visibility string
-			Levels           []struct{ Effort string } `json:"supported_reasoning_levels"`
+	if path := codexModelCatalogPath(home); path != "" {
+		if models, ok := readCodexCatalog(path); ok {
+			return models
 		}
 	}
-	if json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&cache) != nil {
-		return levels
+	models, _ := readCodexCatalog(filepath.Join(home, "models_cache.json"))
+	return models
+}
+
+func readCodexCatalog(path string) ([]codexModel, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
 	}
-	for _, m := range cache.Models {
+	defer f.Close()
+	var catalog struct{ Models []codexModel }
+	if json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&catalog) != nil || catalog.Models == nil {
+		return nil, false
+	}
+	return catalog.Models, true
+}
+
+// codexModelCatalogPath reads the top-level model_catalog_json value from
+// Codex's config.toml; relative paths resolve against CODEX_HOME.
+func codexModelCatalogPath(home string) string {
+	raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil || len(raw) > 1<<20 {
+		return ""
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			break
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(key) != "model_catalog_json" {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		path := ""
+		if len(value) > 1 && (value[0] == '"' || value[0] == '\'') {
+			quote := value[0]
+			for i := 1; i < len(value); i++ {
+				if quote == '"' && value[i] == '\\' {
+					i++
+					continue
+				}
+				if value[i] != quote {
+					continue
+				}
+				if quote == '"' {
+					if s, err := strconv.Unquote(value[:i+1]); err == nil {
+						path = s
+					}
+				} else {
+					path = value[1:i]
+				}
+				break
+			}
+		}
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return ""
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(home, path)
+		}
+		return filepath.Clean(path)
+	}
+	return ""
+}
+
+func judgeLevels() map[string][]string {
+	levels := map[string][]string{flashJudge: {"low", "medium", "high", "xhigh", "max"}, "minimax/MiniMax-M4": {"low", "medium", "high", "xhigh", "max"}}
+	for _, m := range codexModelCatalog() {
 		if m.Visibility != "list" || !judgeName.MatchString(m.Slug) {
 			continue
 		}
 		for _, v := range m.Levels {
 			switch v.Effort {
 			case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
-				levels[m.Slug] = append(levels[m.Slug], v.Effort)
+				if !slices.Contains(levels[m.Slug], v.Effort) {
+					levels[m.Slug] = append(levels[m.Slug], v.Effort)
+				}
 			}
 		}
 	}
