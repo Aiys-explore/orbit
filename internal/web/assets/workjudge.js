@@ -33,7 +33,7 @@
      const project=select('判断项目',groups.map(x=>[x.ID,x.Name]),p.ID,v=>{p=groups.find(x=>x.ID===v);fill();sync()});
      const menu=select('判断模型',options,model,v=>{model=v;displayEngine();try{localStorage.setItem('orbit.judge.model',v)}catch{}});
      const engine=select('判断助手',[['codex','Codex'],['minimax-code','MiniMax Code']],p.analysis?.agent||'codex',displayEngine);
-     const mini=select('MiniMax 模型',[...(config.miniModels||['minimax/MiniMax-M4']).map(m=>[m,m.split('/').at(-1).split('~').at(-1)]),['','跟随 MiniMax Code 配置']],'minimax/MiniMax-M4',displayEngine);
+     const mini=select('MiniMax 模型',[...(config.miniModels||['minimax/MiniMax-M4']).map(m=>[m,config.miniLabels?.[m]||m.split('/').at(-1).split('~').at(-1)]),['','跟随 MiniMax Code 配置']],'minimax/MiniMax-M4',displayEngine);
      const strength=select('思考强度',[['','默认强度']],'',()=>{});
      const label=node('label','','思考强度 ');label.append(strength);
      const levels={minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高',ultra:'极高'};

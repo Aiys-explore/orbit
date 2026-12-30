@@ -73,6 +73,7 @@ func TestLibraryMoveAndBatch(t *testing.T) {
 func TestJudgeDefaultEffort(t *testing.T) {
 	s, a, _ := workFixture(t)
 	t.Setenv("CODEX_HOME", a)
+	t.Setenv("MINIMAX_DATA_DIR", t.TempDir())
 	os.WriteFile(filepath.Join(a, "models_cache.json"), []byte(`{"models":[{"slug":"demo","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}`), 0600)
 	if !validEffort("codex", "demo", "low") || validEffort("codex", "demo", "xhigh") || !validEffort("minimax-code", miniModels[0], "high") || validEffort("minimax-code", miniModels[0], "ultra") {
 		t.Fatal("bad effort constraints")

@@ -176,7 +176,7 @@ func (s *Server) handleJudge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
-		writeJSON(w, 200, map[string]any{"models": judgeModels(), "efforts": judgeLevels(), "miniModels": miniModels, "defaults": s.judgeDefaults()})
+		writeJSON(w, 200, map[string]any{"models": judgeModels(), "efforts": judgeLevels(), "miniModels": miniModelIDs(), "miniLabels": miniModelLabels(), "defaults": s.judgeDefaults()})
 		return
 	}
 	var in judgeInput

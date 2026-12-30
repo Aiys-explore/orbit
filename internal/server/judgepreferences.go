@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"orbit/internal/hooks"
 	"orbit/internal/persist"
 	"os"
 	"path/filepath"
@@ -18,7 +19,222 @@ const defaultJudgeKey = "@default"
 // Native MiniMax Code models. ACP must echo both model and effort before prompting.
 const flashJudge = "custom_provider:magpie/zcode~GLM-5.3-Flash"
 
+// Built-in fallback when MiniMax Code's config.yaml is missing or unparsable.
 var miniModels = []string{"minimax/MiniMax-M4", flashJudge, "minimax/DeepSeek-Flash", "minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M3#thinking", "minimax/MiniMax-M3#none-thinking"}
+
+var fallbackMiniLevels = map[string][]string{
+	flashJudge:           {"low", "medium", "high", "xhigh", "max"},
+	"minimax/MiniMax-M4": {"low", "medium", "high", "xhigh", "max"},
+}
+
+type miniModel struct {
+	ID     string
+	Label  string
+	Levels []string
+}
+
+func miniConfigPath() string {
+	return filepath.Join(filepath.Dir(hooks.MiniMaxConfigPath()), "config.yaml")
+}
+
+// miniCatalog mirrors the models MiniMax Code itself exposes through ACP. Its
+// config.yaml is what ACP reads for the model picker; the built-in list only
+// fills in when the file is unavailable.
+func miniCatalog() []miniModel {
+	if models := readMiniConfig(miniConfigPath()); len(models) > 0 {
+		return models
+	}
+	out := make([]miniModel, 0, len(miniModels))
+	for _, id := range miniModels {
+		out = append(out, miniModel{ID: id, Levels: slices.Clone(fallbackMiniLevels[id])})
+	}
+	return out
+}
+
+func miniModelIDs() []string {
+	catalog := miniCatalog()
+	ids := make([]string, 0, len(catalog))
+	for _, m := range catalog {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+func miniModelLabels() map[string]string {
+	labels := map[string]string{}
+	for _, m := range miniCatalog() {
+		if m.Label != "" {
+			labels[m.ID] = m.Label
+		}
+	}
+	return labels
+}
+
+func readMiniConfig(path string) []miniModel {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) > 4<<20 {
+		return nil
+	}
+	var out []miniModel
+	section, provider, prefix := "", "", ""
+	inModels, enabled := false, true
+	var cur *miniModel
+	collect, collectIndent := false, 0
+	orders := map[string][]string{}
+	inOrder, orderIndent, orderPrefix := false, 0, ""
+	var orderNames []string
+	flushOrder := func() {
+		if orderPrefix != "" && len(orderNames) > 0 {
+			orders[orderPrefix] = orderNames
+		}
+		inOrder, orderPrefix, orderNames = false, "", nil
+	}
+	flush := func() {
+		if cur != nil && cur.ID != "" {
+			out = append(out, *cur)
+		}
+		cur, collect = nil, false
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		body := strings.TrimSpace(line)
+		if body == "" || strings.HasPrefix(body, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if inOrder && indent <= orderIndent {
+			flushOrder()
+		}
+		if inOrder && strings.HasPrefix(body, "- ") {
+			orderNames = append(orderNames, yamlScalar(body[2:]))
+			continue
+		}
+		if collect && indent <= collectIndent {
+			collect = false
+		}
+		if collect && strings.HasPrefix(body, "- ") {
+			if level := miniLevel(body[2:]); level != "" && cur != nil && !slices.Contains(cur.Levels, level) {
+				cur.Levels = append(cur.Levels, level)
+			}
+			continue
+		}
+		key, value, _ := strings.Cut(body, ":")
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		switch {
+		case indent == 0:
+			flush()
+			section = key
+			if section != "provider" && section != "custom_provider" {
+				section = ""
+			}
+			provider, prefix, inModels, enabled = "", "", false, true
+		case section == "":
+		case indent == 2 && value == "":
+			flush()
+			provider = yamlScalar(key)
+			prefix = provider + "/"
+			if section == "custom_provider" {
+				prefix = "custom_provider:" + provider + "/"
+			}
+			inModels, enabled = false, true
+		case provider == "":
+		case indent == 4:
+			inModels = key == "models" && value == ""
+			if inModels {
+				flush()
+			} else if key == "model_order" && value == "" {
+				inOrder, orderIndent, orderPrefix, orderNames = true, indent, prefix, nil
+			} else if (key == "enabled" && value == "false") || (key == "disabled" && value == "true") {
+				enabled = false
+			}
+		case indent == 6 && inModels && value == "":
+			flush()
+			if enabled {
+				cur = &miniModel{ID: prefix + yamlScalar(key)}
+			}
+		case indent > 6 && cur != nil:
+			if indent == 8 && ((key == "enabled" && value == "false") || (key == "disabled" && value == "true")) {
+				cur.ID = ""
+				continue
+			}
+			if indent == 8 && key == "name" {
+				cur.Label = yamlScalar(value)
+				continue
+			}
+			if key == "effortOptions" {
+				collectIndent = indent
+				if strings.HasPrefix(value, "[") {
+					if end := strings.LastIndex(value, "]"); end > 0 {
+						for _, item := range strings.Split(value[1:end], ",") {
+							if level := miniLevel(item); level != "" && !slices.Contains(cur.Levels, level) {
+								cur.Levels = append(cur.Levels, level)
+							}
+						}
+					}
+				} else {
+					collect = true
+				}
+			}
+		}
+	}
+	flush()
+	flushOrder()
+	for prefix, names := range orders {
+		rank := map[string]int{}
+		for i, name := range names {
+			id := prefix + name
+			if strings.HasPrefix(name, prefix) {
+				id = name
+			}
+			rank[id] = i
+		}
+		slots := []int{}
+		for i, m := range out {
+			if strings.HasPrefix(m.ID, prefix) {
+				slots = append(slots, i)
+			}
+		}
+		group := make([]miniModel, len(slots))
+		for j, i := range slots {
+			group[j] = out[i]
+		}
+		slices.SortStableFunc(group, func(a, b miniModel) int {
+			ra, aok := rank[a.ID]
+			rb, bok := rank[b.ID]
+			if !aok {
+				ra = len(rank)
+			}
+			if !bok {
+				rb = len(rank)
+			}
+			return ra - rb
+		})
+		for j, i := range slots {
+			out[i] = group[j]
+		}
+	}
+	return out
+}
+
+func miniLevel(raw string) string {
+	switch v := strings.ToLower(yamlScalar(raw)); v {
+	case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return v
+	}
+	return ""
+}
+
+func yamlScalar(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 1 && (s[0] == '"' || s[0] == '\'') {
+		if end := strings.IndexByte(s[1:], s[0]); end >= 0 {
+			return s[1 : 1+end]
+		}
+	}
+	if i := strings.Index(s, " #"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	return s
+}
 
 type codexModel struct {
 	Slug       string
@@ -110,7 +326,12 @@ func codexModelCatalogPath(home string) string {
 }
 
 func judgeLevels() map[string][]string {
-	levels := map[string][]string{flashJudge: {"low", "medium", "high", "xhigh", "max"}, "minimax/MiniMax-M4": {"low", "medium", "high", "xhigh", "max"}}
+	levels := map[string][]string{}
+	for _, m := range miniCatalog() {
+		if len(m.Levels) > 0 {
+			levels[m.ID] = slices.Clone(m.Levels)
+		}
+	}
 	for _, m := range codexModelCatalog() {
 		if m.Visibility != "list" || !judgeName.MatchString(m.Slug) {
 			continue
@@ -130,7 +351,12 @@ func validEffort(agent, model, effort string) bool {
 	if effort == "" {
 		return true
 	}
-	if agent == "minimax-code" && model != "minimax/MiniMax-M4" && model != flashJudge {
+	if agent == "minimax-code" {
+		for _, m := range miniCatalog() {
+			if m.ID == model {
+				return slices.Contains(m.Levels, effort)
+			}
+		}
 		return false
 	}
 	return slices.Contains(judgeLevels()[model], effort)

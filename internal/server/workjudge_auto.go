@@ -118,7 +118,15 @@ func (a *autoJudgeState) save(id string, r judgeFile) bool {
 }
 func validEngine(agent, m string) bool {
 	if agent == "minimax-code" {
-		return m == "" || slices.Contains(miniModels, m)
+		if m == "" {
+			return true
+		}
+		for _, x := range miniCatalog() {
+			if x.ID == m {
+				return true
+			}
+		}
+		return false
 	}
 	return (agent == "" || agent == "codex") && (m == "" || slices.Contains(judgeModels(), m))
 }
