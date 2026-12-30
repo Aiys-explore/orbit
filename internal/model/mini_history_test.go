@@ -7,12 +7,18 @@ import (
 )
 
 func TestHideInternalMiniHistory(t *testing.T) {
-	s := Session{Agent: "minimax-code", CWD: filepath.Join(os.TempDir(), "orbit-judge-mini-123456")}
-	if !s.IsInternal() || !s.IsInternalMarker() {
-		t.Fatal("judge surfaced")
+	for _, name := range []string{"orbit-judge-mini", "orbit-judge-mini-123456"} {
+		s := Session{Agent: "minimax-code", CWD: filepath.Join(os.TempDir(), name)}
+		if !s.IsInternal() || !s.IsInternalMarker() {
+			t.Fatalf("%s judge surfaced", name)
+		}
 	}
-	s.CWD = filepath.Join(t.TempDir(), "orbit-judge-mini-123456")
+	s := Session{Agent: "minimax-code", CWD: filepath.Join(t.TempDir(), "orbit-judge-mini-123456")}
 	if s.IsInternal() {
 		t.Fatal("unrelated folder hidden")
+	}
+	s.CWD = filepath.Join(t.TempDir(), "orbit-judge-mini")
+	if s.IsInternal() {
+		t.Fatal("unrelated fixed folder hidden")
 	}
 }

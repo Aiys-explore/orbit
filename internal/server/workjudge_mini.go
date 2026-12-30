@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"time"
+	"path/filepath"
 
 	"orbit/internal/acp"
 	"orbit/internal/config"
@@ -19,19 +19,24 @@ func miniJudgeReply(ctx context.Context, model string, lines []judgeLine) (strin
 	input, _ := json.Marshal(lines)
 	return runMiniReview(ctx, model, judgeInstruction+"\n"+string(input))
 }
+
+// miniJudgeDir returns the single working directory shared by every read-only
+// review. MiniMax Code registers a sidebar project for each distinct session
+// working directory, so a fresh os.MkdirTemp per run leaves a new
+// orbit-judge-mini-* project behind every time a judge call runs. Reusing one
+// directory keeps at most one such workspace around.
+func miniJudgeDir() (string, error) {
+	dir := filepath.Join(os.TempDir(), "orbit-judge-mini")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 func runMiniReview(ctx context.Context, model, prompt string) (string, string, error) {
-	dir, err := os.MkdirTemp("", "orbit-judge-mini-")
+	dir, err := miniJudgeDir()
 	if err != nil {
 		return "", "", err
 	}
-	defer func() {
-		// Windows may briefly retain the working directory while the job exits.
-		for i := 0; i < 10; i++ {
-			if os.RemoveAll(dir) == nil {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
 	return acp.ReadOnlyPrompt(ctx, dir, config.LoadSettings().ACPCommand, model, prompt, isolateMiniJudge)
 }

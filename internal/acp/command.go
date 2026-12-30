@@ -57,5 +57,6 @@ func buildExec(fields []string, dir string) (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(path, fields[1:]...)
 	cmd.Dir = dir
+	hideConsoleWindow(cmd)
 	return cmd, nil
 }

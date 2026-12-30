@@ -57,9 +57,27 @@ func TestBuildExecCmdShimResolvesNPX(t *testing.T) {
 		if paths[0] == first && (cmd.SysProcAttr == nil || !strings.Contains(strings.ToLower(cmd.SysProcAttr.CmdLine), quoted)) {
 			t.Fatalf("raw cmdline = %+v", cmd.SysProcAttr)
 		}
+		if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow || cmd.SysProcAttr.CreationFlags&0x08000000 == 0 {
+			t.Fatalf("console window not hidden: %+v", cmd.SysProcAttr)
+		}
 		out, err := cmd.Output()
 		if err != nil || strings.TrimSpace(string(out)) != filepath.Base(paths[0])+" --version" {
 			t.Fatalf("npx resolved with %q first: %q, err=%v", paths[0], out, err)
 		}
+	}
+}
+
+func TestBuildExecHidesConsoleForDirectExe(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, "agent.exe")
+	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := buildExec([]string{exe, "--acp"}, root)
+	if err != nil {
+		t.Fatalf("buildExec: %v", err)
+	}
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow || cmd.SysProcAttr.CreationFlags&0x08000000 == 0 {
+		t.Fatalf("console window not hidden: %+v", cmd.SysProcAttr)
 	}
 }

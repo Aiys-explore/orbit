@@ -28,7 +28,7 @@ func TestReadOnlySession(t *testing.T) {
 				defer func() { done <- prompts }()
 				dec, enc := json.NewDecoder(b), json.NewEncoder(b)
 				current, permission := "client-default", "bypassPermissions"
-				plan := false
+				switchedMode := false
 				effort := "default"
 				for {
 					var req struct {
@@ -50,7 +50,7 @@ func TestReadOnlySession(t *testing.T) {
 						result["sessionId"] = "fresh"
 						result["models"] = map[string]string{"currentModelId": current}
 					case "session/set_mode":
-						plan = req.Params["modeId"] == "plan"
+						switchedMode = true
 					case "session/set_config_option":
 						switch req.Params["configId"] {
 						case "permissionMode":
@@ -69,7 +69,7 @@ func TestReadOnlySession(t *testing.T) {
 						result["configOptions"] = []map[string]string{{"id": "model", "currentValue": current}, {"id": "permissionMode", "currentValue": permission}, {"id": "thinkingEffort", "currentValue": effort}}
 					case "session/prompt":
 						prompts++
-						if tc.name == "effort" && effort != "medium" || !plan || permission != "default" || req.Params["sessionId"] != "fresh" {
+						if tc.name == "effort" && effort != "medium" || switchedMode || permission != "default" || req.Params["sessionId"] != "fresh" {
 							return
 						}
 						kind := "agent_message_chunk"

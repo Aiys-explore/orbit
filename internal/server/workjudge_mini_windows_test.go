@@ -6,19 +6,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 // Simulate the Windows launcher holding its working directory through a child.
-func TestMiniJudgeCleanup(t *testing.T) {
+func TestMiniJudgeWorkspace(t *testing.T) {
 	if mode := os.Getenv("ORBIT_TEST_MINI_CHILD"); mode != "" {
 		if mode == "leaf" {
 			os.WriteFile("ready", nil, 0600)
 			time.Sleep(15 * time.Second)
 			return
 		}
-		child := exec.Command(os.Args[0], "-test.run=^TestMiniJudgeCleanup$")
+		child := exec.Command(os.Args[0], "-test.run=^TestMiniJudgeWorkspace$")
 		child.Env = append(os.Environ(), "ORBIT_TEST_MINI_CHILD=leaf")
 		if child.Start() != nil {
 			os.Exit(2)
@@ -47,7 +48,7 @@ func TestMiniJudgeCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, _ := json.Marshal(map[string][]string{"acpCommand": {exe, "-test.run=^TestMiniJudgeCleanup$"}})
+	data, _ := json.Marshal(map[string][]string{"acpCommand": {exe, "-test.run=^TestMiniJudgeWorkspace$"}})
 	if err = os.WriteFile(filepath.Join(root, "settings.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,10 +58,23 @@ func TestMiniJudgeCleanup(t *testing.T) {
 		t.Fatal("expected early ACP exit", err)
 	}
 	path, err := os.ReadFile(marker)
-	if err != nil || filepath.Dir(string(path)) != root {
+	if err != nil {
 		t.Fatal("missing isolated child", err)
 	}
-	if _, err = os.Stat(string(path)); !os.IsNotExist(err) {
-		t.Fatal("working directory still held")
+	dir := filepath.Join(root, "orbit-judge-mini")
+	if string(path) != dir {
+		t.Fatalf("judge dir = %q, want %q", path, dir)
+	}
+	if _, err = os.Stat(dir); err != nil {
+		t.Fatalf("shared judge dir removed: %v", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "orbit-judge-mini-") {
+			t.Fatalf("per-run judge dir created: %s", entry.Name())
+		}
 	}
 }

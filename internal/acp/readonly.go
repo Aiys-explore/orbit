@@ -162,9 +162,11 @@ func readOnlySession(ctx context.Context, in io.Writer, out io.Reader, dir, mode
 	if err != nil {
 		return "", "", err
 	}
-	if err = request("session/set_mode", map[string]any{"sessionId": id, "modeId": "plan"}, nil); err != nil {
-		return "", "", err
-	}
+	// Do not switch to Plan Mode: MiniMax Code then injects a "produce a plan
+	// and call ExitPlanMode" reminder, and a model that follows it leaves the
+	// prompt waiting for user approval instead of answering. Read-only is
+	// enforced below by rejecting every agent request and cancelling on any
+	// tool call.
 	if model != current {
 		opts, err = set("model", model)
 		if err != nil {

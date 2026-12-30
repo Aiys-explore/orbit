@@ -302,13 +302,22 @@ func Truncate(s string, max int) string {
 }
 
 // MiniMax sends a hook even for the read-only Orbit judge. Restrict the
-// exception to the numeric MkdirTemp workspace in this user's temp root.
+// exception to the judge workspace in this user's temp root: the shared
+// orbit-judge-mini directory, plus the numeric MkdirTemp workspaces left by
+// older versions.
 func (s Session) isMiniJudge() bool {
-	if s.Agent != "minimax-code" || !strings.Contains(s.CWD, "orbit-judge-mini-") {
+	if s.Agent != "minimax-code" {
 		return false
 	}
-	suffix, ok := strings.CutPrefix(filepath.Base(s.CWD), "orbit-judge-mini-")
-	if !ok || !strings.EqualFold(filepath.Dir(s.CWD), filepath.Clean(os.TempDir())) {
+	base := filepath.Base(s.CWD)
+	if !strings.EqualFold(filepath.Dir(s.CWD), filepath.Clean(os.TempDir())) {
+		return false
+	}
+	if strings.EqualFold(base, "orbit-judge-mini") {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(base, "orbit-judge-mini-")
+	if !ok {
 		return false
 	}
 	_, err := strconv.ParseUint(suffix, 10, 32)
