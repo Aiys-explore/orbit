@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,26 +37,13 @@ type judgeInput struct {
 	Signals []workSignal `json:"signals"`
 }
 
-var judgeName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$")
+// Provider-qualified slugs (zcode/GLM-5.4, grok/grok-4.7@500k) are valid
+// Codex model names; reject leading dashes and shell-significant characters.
+var judgeName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._@/-]{0,79}$")
 
 func judgeModels() []string {
 	models := []string{}
-	home := codexHomeDir()
-	if home == "" {
-		return models
-	}
-	f, err := os.Open(filepath.Join(home, "models_cache.json"))
-	if err != nil {
-		return models
-	}
-	defer f.Close()
-	var cache struct {
-		Models []struct{ Slug, Visibility string }
-	}
-	if json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&cache) != nil {
-		return models
-	}
-	for _, m := range cache.Models {
+	for _, m := range codexModelCatalog() {
 		if m.Visibility == "list" && judgeName.MatchString(m.Slug) && !slices.Contains(models, m.Slug) {
 			models = append(models, m.Slug)
 		}
