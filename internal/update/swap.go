@@ -1,10 +1,13 @@
 package update
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 const oldSuffix = ".old"
@@ -14,67 +17,80 @@ func OldPath(exePath string) string {
 	return exePath + oldSuffix
 }
 
-// CleanupOld removes a leftover previous executable. Failure is ignored by
-// callers that only want a best-effort cleanup on startup.
+// Only remove updater-owned sidecars, never manual backups or staged downloads.
+var backupSuffix = regexp.MustCompile("^" + regexp.QuoteMeta(oldSuffix) + "(-orbit-[0-9a-f]{32})?$")
+
 func CleanupOld(exePath string) error {
 	if exePath == "" {
 		return nil
 	}
-	err := os.Remove(OldPath(exePath))
-	if err != nil && !os.IsNotExist(err) {
+	dir, base := filepath.Dir(exePath), filepath.Base(exePath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return err
 	}
-	return nil
+	var first error
+	for _, entry := range entries {
+		name := entry.Name()
+		suffix, ok := strings.CutPrefix(name, base)
+		if !ok || !entry.Type().IsRegular() || !backupSuffix.MatchString(suffix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
-// Swap replaces exePath with stagedPath. The current file is renamed to
-// exePath+".old" first so a running Windows executable can be upgraded in
-// place. If placing the new file fails, the previous binary is restored.
-func Swap(exePath, stagedPath string) error {
+// Backup refers to this swap only. A stale .old may belong to an MCP
+// process that has survived several updates.
+type Backup struct{ target, path string }
+
+// Swap installs a staged executable and returns its exact rollback handle.
+func Swap(exePath, stagedPath string) (Backup, error) {
 	if exePath == "" || stagedPath == "" {
-		return fmt.Errorf("更新路径为空")
+		return Backup{}, fmt.Errorf("更新路径为空")
 	}
 	exePath = filepath.Clean(exePath)
 	stagedPath = filepath.Clean(stagedPath)
 	if _, err := os.Stat(stagedPath); err != nil {
-		return fmt.Errorf("找不到已校验的新程序: %w", err)
+		return Backup{}, fmt.Errorf("找不到已校验的新程序: %w", err)
 	}
-
-	oldPath := OldPath(exePath)
-	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("无法清理旧的备份 %s: %w", oldPath, err)
-	}
-
-	renamed := false
+	var backup Backup
 	if _, err := os.Stat(exePath); err == nil {
+		oldPath := OldPath(exePath)
+		// Do not require deletion or even renaming of a previous backup.
+		if _, err := os.Lstat(oldPath); !os.IsNotExist(err) {
+			var id [16]byte
+			rand.Read(id[:])
+			oldPath += fmt.Sprintf("-orbit-%x", id)
+		}
 		if err := os.Rename(exePath, oldPath); err != nil {
-			return fmt.Errorf("无法重命名正在使用的程序: %w", err)
+			return Backup{}, fmt.Errorf("无法重命名正在使用的程序: %w", err)
 		}
-		renamed = true
+		backup = Backup{target: exePath, path: oldPath}
 	} else if !os.IsNotExist(err) {
-		return err
+		return Backup{}, err
 	}
-
 	if err := placeFileFn(stagedPath, exePath); err != nil {
-		if renamed {
-			if rbErr := os.Rename(oldPath, exePath); rbErr != nil {
-				return fmt.Errorf("放置新程序失败: %v；回滚也失败: %v", err, rbErr)
-			}
+		if backup.path == "" {
+			return Backup{}, fmt.Errorf("放置新程序失败: %w", err)
 		}
-		return fmt.Errorf("放置新程序失败，已回滚: %w", err)
+		if rbErr := os.Rename(backup.path, exePath); rbErr != nil {
+			return Backup{}, fmt.Errorf("放置新程序失败: %v；回滚也失败: %v", err, rbErr)
+		}
+		return Backup{}, fmt.Errorf("放置新程序失败，已回滚: %w", err)
 	}
 	_ = os.Remove(stagedPath)
-	return nil
+	return backup, nil
 }
 
-// Rollback restores exePath from exePath+".old" after a failed restart.
-func Rollback(exePath string) error {
-	oldPath := OldPath(exePath)
-	if _, err := os.Stat(oldPath); err != nil {
-		return fmt.Errorf("没有可回滚的备份: %w", err)
+func (b Backup) Rollback() error {
+	if b.path == "" {
+		return fmt.Errorf("没有可回滚的备份")
 	}
-	_ = os.Remove(exePath)
-	if err := os.Rename(oldPath, exePath); err != nil {
+	if err := os.Rename(b.path, b.target); err != nil {
 		return fmt.Errorf("回滚失败: %w", err)
 	}
 	return nil

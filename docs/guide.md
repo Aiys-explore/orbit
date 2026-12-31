@@ -303,7 +303,7 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 
 [升级与回退指南](distribution.md#升级和回退) · [版本说明](release-0.2.10.md)
 
-`orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（先改名为 `orbit.exe.old`，下次启动时清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
+`orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（通常备份为 `orbit.exe.old`。若旧备份仍在，更新器会为本次升级另建备份。仍被 MCP 等进程占用的备份会保留到后续启动或更新时再尝试清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
 
 ## 边界与已知限制
 

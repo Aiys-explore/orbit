@@ -143,7 +143,8 @@ func applyUpdate(ctx context.Context, exe string, prerelease, force, restart boo
 		}
 	}
 
-	if err := update.Commit(exe, prepared); err != nil {
+	backup, err := update.Commit(exe, prepared)
+	if err != nil {
 		update.CleanupPrepared(prepared)
 		fmt.Fprintln(os.Stderr, "替换程序失败:", err)
 		return 1
@@ -151,13 +152,14 @@ func applyUpdate(ctx context.Context, exe string, prerelease, force, restart boo
 	fmt.Printf("已将 orbit.exe 原地更新到 %s\n", prepared.Check.Latest)
 	if restart {
 		if err := update.Restart(exe, nil); err != nil {
-			if rbErr := update.Rollback(exe); rbErr != nil {
+			if rbErr := backup.Rollback(); rbErr != nil {
 				fmt.Fprintf(os.Stderr, "重启失败: %v；回滚也失败: %v\n", err, rbErr)
 				return 1
 			}
 			fmt.Fprintln(os.Stderr, "重启失败，已回滚到上一版本:", err)
 			return 1
 		}
+		_ = update.CleanupOld(exe)
 		fmt.Println("已重新启动 Orbit")
 	}
 	return 0

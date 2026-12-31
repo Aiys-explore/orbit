@@ -157,7 +157,7 @@ func main() {
 		check(e)
 		handle, e := syscall.CreateFile(name, syscall.GENERIC_READ, 0, nil, syscall.OPEN_EXISTING, 0, 0)
 		check(e)
-		err = update.Commit(target, p)
+		_, err = update.Commit(target, p)
 		check(syscall.CloseHandle(handle))
 		require(err != nil && strings.Contains(err.Error(), "已回滚"), fmt.Sprintf("no placement rollback: %v", err))
 		fmt.Println(err)
@@ -169,10 +169,11 @@ func main() {
 		require(err != nil && strings.Contains(err.Error(), "无法启动新版本") && strings.Contains(err.Error(), "已回滚"), fmt.Sprintf("no restart rollback: %v", err))
 		fmt.Println(err)
 	case "rollback", "commit":
-		check(update.Commit(target, p))
+		backup, err := update.Commit(target, p)
+		check(err)
 		require(digest(target) == newHash && digest(update.OldPath(target)) == oldHash, "incorrect swap or backup")
 		if mode == "rollback" {
-			check(update.Rollback(target))
+			check(backup.Rollback())
 		}
 		fmt.Println("verified swap", newHash, "backup", oldHash)
 	default:

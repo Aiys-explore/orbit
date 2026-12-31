@@ -112,15 +112,16 @@ func CleanupPrepared(p *Prepared) {
 }
 
 // Commit swaps the verified staged binary into exePath.
-func Commit(exePath string, prepared *Prepared) error {
+func Commit(exePath string, prepared *Prepared) (Backup, error) {
 	if prepared == nil || prepared.Staged == "" {
-		return fmt.Errorf("没有已校验的更新文件")
+		return Backup{}, fmt.Errorf("没有已校验的更新文件")
 	}
-	if err := Swap(exePath, prepared.Staged); err != nil {
-		return err
+	backup, err := Swap(exePath, prepared.Staged)
+	if err != nil {
+		return Backup{}, err
 	}
 	if prepared.SumsPath != "" {
 		_ = os.Remove(prepared.SumsPath)
 	}
-	return nil
+	return backup, nil
 }

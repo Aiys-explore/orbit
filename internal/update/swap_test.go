@@ -16,7 +16,7 @@ func TestSwapReplacesBinaryAndKeepsOld(t *testing.T) {
 	if err := os.WriteFile(staged, []byte("new-bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := Swap(exe, staged); err != nil {
+	if _, err := Swap(exe, staged); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(exe)
@@ -42,7 +42,7 @@ func TestSwapRollsBackWhenPlaceFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(dir, "missing.exe")
-	if err := Swap(exe, missing); err == nil {
+	if _, err := Swap(exe, missing); err == nil {
 		t.Fatal("expected swap to fail")
 	}
 	got, err := os.ReadFile(exe)
@@ -71,7 +71,7 @@ func TestSwapRollsBackWhenDestinationBlocked(t *testing.T) {
 	}
 	t.Cleanup(func() { placeFileFn = origPlace })
 
-	if err := Swap(exe, staged); err == nil {
+	if _, err := Swap(exe, staged); err == nil {
 		t.Fatal("expected place failure")
 	}
 	got, err := os.ReadFile(exe)
@@ -95,7 +95,7 @@ func TestCleanupOldRemovesSidecar(t *testing.T) {
 	if err := os.WriteFile(OldPath(exe), []byte("stale"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{".new", ".new.part"} {
+	for _, suffix := range []string{".new", ".new.part", ".old.manual", ".old-orbit-personal", ".bak-20261231"} {
 		if err := os.WriteFile(exe+suffix, []byte("in progress"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -106,30 +106,31 @@ func TestCleanupOldRemovesSidecar(t *testing.T) {
 	if _, err := os.Stat(OldPath(exe)); !os.IsNotExist(err) {
 		t.Fatalf("stale .old still present: %v", err)
 	}
-	for _, suffix := range []string{".new", ".new.part"} {
+	for _, suffix := range []string{".new", ".new.part", ".old.manual", ".old-orbit-personal", ".bak-20261231"} {
 		if got, err := os.ReadFile(exe + suffix); err != nil || string(got) != "in progress" {
 			t.Fatalf("in-progress %s changed: %v", suffix, err)
 		}
 	}
 }
 
-func TestRollbackRestoresOldBinary(t *testing.T) {
-	dir := t.TempDir()
-	exe := filepath.Join(dir, "orbit.exe")
-	if err := os.WriteFile(exe, []byte("new-bin"), 0o755); err != nil {
-		t.Fatal(err)
+func TestRollbackIgnoresStaleBackup(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "orbit.exe")
+	staged := exe + ".new"
+	for path, body := range map[string]string{exe: "current", staged: "new", OldPath(exe): "stale"} {
+		if err := os.WriteFile(path, []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(OldPath(exe), []byte("old-bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := Rollback(exe); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(exe)
+	backup, err := Swap(exe, staged)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "old-bin" {
-		t.Fatalf("rolled back exe = %q", got)
+	if err := backup.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{exe: "current", OldPath(exe): "stale"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("%s = %q, want %s: %v", path, got, want, err)
+		}
 	}
 }

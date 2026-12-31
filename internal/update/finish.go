@@ -2,9 +2,9 @@ package update
 
 import (
 	"fmt"
-	"orbit/internal/instance"
-	"os"
 	"time"
+
+	"orbit/internal/instance"
 )
 
 // FinishOptions completes an update after the previous process exits.
@@ -32,7 +32,8 @@ func Finish(opts FinishOptions) error {
 		return fmt.Errorf("无法获取更新锁: %w", err)
 	}
 	defer lock.Release()
-	if err := Swap(opts.Target, opts.Staged); err != nil {
+	backup, err := Swap(opts.Target, opts.Staged)
+	if err != nil {
 		return err
 	}
 	if !opts.Restart {
@@ -40,13 +41,13 @@ func Finish(opts FinishOptions) error {
 		return nil
 	}
 	if err := Restart(opts.Target, opts.RestartArgs); err != nil {
-		if rbErr := Rollback(opts.Target); rbErr != nil {
+		if rbErr := backup.Rollback(); rbErr != nil {
 			return fmt.Errorf("%v；回滚失败: %v", err, rbErr)
 		}
 		return fmt.Errorf("%v；已回滚到上一版本", err)
 	}
 	// Best-effort: the previous sidecar is removed now if unlocked, otherwise
 	// the next startup cleans it up.
-	_ = os.Remove(OldPath(opts.Target))
+	_ = CleanupOld(opts.Target)
 	return nil
 }

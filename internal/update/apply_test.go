@@ -64,7 +64,7 @@ func TestPrepareDownloadsAndVerifiesWithoutTouchingExe(t *testing.T) {
 	if string(staged) != "release-bin" {
 		t.Fatalf("staged = %q", staged)
 	}
-	if err := Commit(exe, prepared); err != nil {
+	if _, err := Commit(exe, prepared); err != nil {
 		t.Fatal(err)
 	}
 	got, err = os.ReadFile(exe)
