@@ -14,7 +14,15 @@
    head.append(node('h2','','Agent 判断'),button('关闭',close));
    lab.append(head,content);
    lab.onclose=()=>{abort();lab.remove();content.replaceChildren()};
-   async function open(scope){
+   function eligible(id,keys){
+     const project=getProjects().find(p=>p.ID===id);
+     if(!project||!keys.length)return false;
+     const available=new Set(excerpt(project).map(s=>s.session));
+     return keys.every(k=>available.has(k));
+   }
+   async function open(scope,once=false,keys=null){
+     head.firstChild.textContent=once?'AI梳理工作':'自动分析设置';
+     lab.setAttribute('aria-label',head.firstChild.textContent);
      const projects=getProjects();
      if(!projects.length)return;
      document.body.append(lab);lab.showModal();content.textContent='读取可选模型…';
@@ -26,7 +34,7 @@
      if(!config.models.includes(model))model='';
      const options=[['','跟随 Codex 配置'],...config.models.map(x=>[x,x])];
      const defaults={ID:'@default',Name:'全局默认 · 未单独设置的项目',Revision:'',analysis:config.defaults?.agent?config.defaults:null};
-     const groups=[defaults,...projects];
+     const groups=keys?projects.filter(p=>p.ID===scope):once?projects:[defaults,...projects];
      let p=groups.find(x=>x.ID===scope)||projects.find(x=>excerpt(x).length)||projects[0];
      const choices=node('div','att-tools'),preview=node('div','judge-preview'),note=node('p','att-muted');
      note.setAttribute('role','status');
@@ -91,7 +99,10 @@
      const caption=node('strong','','单次判断 · 仅发送下方勾选的片段');
      const manual=node('details','judge-manual');
      manual.append(node('summary','','单次判断 · 手动选择片段'),caption,actions,preview);
-     content.replaceChildren(choices,auto,setting,tip,manual);
+     if(once){
+       send.textContent='确认发送并梳理';
+       content.replaceChildren(node('p','att-muted','选择项目，核对要发给AI的对话片段。结果仅供预览，不会修改工作或开启后台分析。调用模型可能产生费用。'),choices,actions,preview);
+     }else content.replaceChildren(choices,auto,setting,tip,manual);
      let inputs,rows;
      function count(){
        const n=inputs.filter(x=>x.checked).length;
@@ -100,7 +111,7 @@
        send.disabled=!n;
      }
      function fill(){
-       preview.replaceChildren();rows=excerpt(p);
+       preview.replaceChildren();rows=excerpt(p).filter(s=>!keys||keys.includes(s.session));
        const aliases=new Map();
        inputs=rows.map(s=>{
          if(!aliases.has(s.session))aliases.set(s.session,aliases.size+1);
@@ -259,7 +270,7 @@
      });
    }
    function tools(top,scope){
-     if(getProjects().length)top.append(button('自动识别',()=>open(scope||(!getProjects().some(p=>p.analysis&&!p.analysis.inherited)?'@default':'')),true));
+     if(getProjects().length)top.append(button('自动分析设置',()=>open(scope||(!getProjects().some(p=>p.analysis&&!p.analysis.inherited)?'@default':'')),true));
      if(!snapshot||snapshot.project.ID!==scope){
        const configured=getProjects().filter(p=>p.analysis&&(!scope||p.ID===scope));
        if(configured.length){
@@ -282,11 +293,11 @@
      }
      const banner=node('div','judge-info');
      const changed=JSON.stringify(excerpt(getProjects().find(p=>p.ID===scope)))!==JSON.stringify(excerpt(snapshot.project));
-     banner.append(node('span','',(changed?'有新对话，以下为上次判断 · ':'')+snapshot.model+' · '+snapshot.signals.length+' 段 · 本次推断，仅展示所选片段，未改写任务'),
+     banner.append(node('span','',(changed?'有新对话，以下为上次判断 · ':'')+snapshot.model+' · '+snapshot.signals.length+' 段 · 梳理预览 · 未修改原工作'),
        button('返回本地结果',()=>{snapshot=null;activate(scope)}));
      top.append(banner);
    }
-   return {tools,overlay,open,clear:()=>{snapshot=null}};
+   return {tools,overlay,open,eligible,clear:()=>{snapshot=null}};
  }
  window.OrbitJudge={attach};
 })();

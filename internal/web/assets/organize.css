@@ -30,3 +30,6 @@
 .judge-dialog .att-tools select{max-width:min(100%,220px)}
 .judge-dialog .judge-mode [hidden],.judge-dialog [hidden]{display:none!important}
 @media(max-width:660px){.lib-grid{grid-template-columns:1fr;grid-template-rows:60% 40%}.lib-side{border-top:2px solid var(--ink);border-left:0;gap:4px;padding:5px 10px}.lib-row{padding:5px}.lib-tools{padding:6px}.lib-tools select{max-width:46%}.lib-note{font-size:11px}}
+
+.lib-dialog .lib-tools[hidden]{display:none}
+.lib-side .att-muted{font-size:12px;line-height:1.55}

@@ -69,3 +69,17 @@
 .work-log{border-top:1px dashed var(--line-soft);margin-top:9px;padding-top:7px}
 .work-log>summary{font-weight:600}
 @container(max-width:690px){.work-spacer{display:none}.work-more[open]{width:100%}.work-more>.att-tools{position:static;width:100%}.judge-status{white-space:normal;max-width:100%}}
+
+.work-start{margin:clamp(16px,7vh,76px) auto;padding:clamp(18px,4vw,42px);max-width:590px;background:var(--paper);border:2px solid var(--ink);border-radius:16px;box-shadow:4px 5px var(--shadow)}
+.work-start h2{font-size:21px;margin:0}
+.work-start p{font-size:14px;line-height:1.7}
+.work-start .att-tools{margin:20px 0 14px}
+.work-start .btn.sm{padding:8px 14px}
+.att-dialog.work-handoff{height:auto;width:min(720px,94vw);max-height:92dvh;overflow:auto}
+.work-handoff .att-head{position:sticky;top:0;z-index:2}
+.work-handoff #dispatch{margin:0;border:none;box-shadow:none;background:var(--paper);padding:16px}
+.work-handoff #flow-material{min-height:160px;resize:vertical}
+.work-handoff .att-muted{margin:16px 16px 0;font-size:13px}
+.work-handoff #dispatch>:is(.ext-row:first-child,.flow-stages,#flow-instruction,#office-planner,#office-actions,#flow-log),.work-handoff .flow-source :is(select,button){display:none!important}
+.work-handoff #dispatch .office-muted:not([hidden]){display:flex!important}
+.work-handoff #dispatch .flow-grid{grid-template-columns:minmax(0,1fr)}

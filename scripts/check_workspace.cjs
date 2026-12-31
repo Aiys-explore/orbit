@@ -43,6 +43,16 @@ async function main(){
     const files=[[path.join(first,'AGENTS.md'),'请逐项标记数据出处。'],[path.join(first,'handoff','june.md'),'- [ ] 核对外币余额与月末汇率'],[path.join(second,'handoff.md'),'请按月归档。']]
     for(const [file,content] of files) fs.writeFileSync(file,content)
     await page.goto(base+'/?token='+info.token)
+    if(process.argv.includes('--attention')){
+      await loc('home-content').getByText('从已有对话开始').waitFor()
+      await page.screenshot({path:out+'.welcome.png'})
+      await loc('home-content').getByText('选择对话',{exact:true}).click()
+      const library=page.locator('.lib-dialog')
+      await library.getByText(/暂无对话/).waitFor()
+      assert(await library.getByText('交给AI接着做',{exact:true}).isDisabled())
+      await library.getByText('关闭',{exact:true}).click()
+      await library.waitFor({state:'detached'})
+    }
     await loc('chat-timeline').click()
     await loc('desk-begin').click()
     await loc('project-title').fill('远岚资本')

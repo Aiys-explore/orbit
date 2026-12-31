@@ -77,7 +77,7 @@
      return {w,due,weight,priority,dependents,urgent};
    }
    let base=[];
-   const judge=window.OrbitJudge?.attach({api:opts.api,button,node,select,stamp,root,getProjects:()=>projects,getBoard:()=>board.data(),activate:id=>{scope=id;selection='';mode='work';draw()}});
+   const judge=window.OrbitJudge?.attach({api:opts.api,button,node,select,stamp,root,getProjects:()=>projects,getBoard:()=>board.data(),activate:id=>{scope=id;selection='';mode='work';client='';if(home)layout='list';draw()}});
    const home=host.id==='home-content',describe=window.OrbitActions.describe;
    let filter=home?'now':'all',expanded=false;
    let layout=opts.layout||'list',archived=false,raw=[];
@@ -141,7 +141,11 @@
      d.append(node('strong','',w.title));
      const list=actions(w,a);
      if(activeKey(w,a))list.push(['查看工作记录',()=>showLog(w)]);
-     if(!w.archived)list.push(['请助手继续处理',()=>window.OrbitShell.dispatch(w,'single')]);
+     if(!w.archived)list.push(['交给AI接着做',()=>window.OrbitShell.continueWork(w)]);
+     if(!w.archived&&!finished(w)){
+       if(w.status!=='decision')list.push(['标为待我处理',()=>board.record(w,'转为待我处理','decision')]);
+       if(w.status!=='blocked')list.push(['标为等待中',()=>board.record(w,'转为等待中','blocked')]);
+     }
      list.push(['编辑',()=>board.edit(w)],['项目标签',()=>window.OrbitOrganize.tagPicker(['work:'+w.id],universe,board.data())]);
      if(!w.archived)list.push(['拆分',()=>board.edit(w,'split')],['合并',()=>board.edit(w,'merge')]);
      for(const [name,fn] of list)d.append(button(name,()=>{
@@ -158,22 +162,20 @@
    function stepActions(w,a){
     const list=actions(w,a);
     if(finished(w)||w.archived||w.status==='decision')return list;
-    const help=['请助手继续处理',()=>window.OrbitShell.dispatch(w,'single')];
+    const help=['交给AI接着做',()=>window.OrbitShell.continueWork(w)];
     if(w.status==='active')return [help,...list];
     return list.length?[list[0],help,...list.slice(1)]:[help,...list];
   }
   function nextStep(w,main){
      const a=describe(w),box=node('div','work-next');
      const label=w.status==='decision'?'需要你处理':w.status==='blocked'?'当前卡点':'下一步建议';
-     box.append(node('small','work-next-label',label),node('strong','',a.q),node('p','',a.how));
+     if(a.q==='推进「'+w.title+'」'){
+       box.append(node('strong','','接下来怎么做？'),node('p','','交给AI前，可以先查看和修改对话摘录。'));
+     }else box.append(node('small','work-next-label',label),node('strong','',a.q),node('p','',a.how));
      const buttons=node('div','att-tools');
      const items=stepActions(w,a);
      for(const [i,[name,fn]] of items.entries())if(i<3&&name!=='转到待整理')buttons.append(button(name,fn,i===0));
      box.append(buttons);
-     const quick=node('div','work-quick');
-     if(w.status!=='decision')quick.append(button('标为待我处理',()=>board.record(w,'转为待我处理','decision')));
-     if(w.status!=='blocked')quick.append(button('标为等待中',()=>board.record(w,'转为等待中','blocked')));
-     if(quick.childNodes.length)box.append(quick);
      const note=node('small','att-muted','仅在这里记录处理结果，发送或发布请在原应用完成。');
      if(['mail','reply','publish'].includes(a.kind))box.append(note);
      const last=w.events.filter(e=>e.clock).at(-1);
@@ -230,6 +232,21 @@
          (filter===key?bar:top).append(tab);
        }
      }
+     const importChats=()=>window.OrbitOrganize.open('',{
+       create:()=>opts.create(''),
+       analyze:(id,keys)=>judge.open(id,true,keys),
+       eligible:(id,keys)=>judge.eligible(id,keys)
+     });
+     const analyze=()=>judge.open(scope,true);
+     if(simple&&!jobs.length&&!scope&&!client&&opts.create){
+       const intro=node('section','work-start'),tools=node('div','att-tools');
+       intro.append(node('h2','','从已有对话开始'),node('p','','选择一段对话交给AI接着做，或把多段对话整理成工作清单。'));
+       tools.append(button('选择对话',importChats,true));
+       if(!projects.length)tools.append(button('新建项目',()=>opts.create('')));
+       else tools.append(button('AI梳理工作',analyze),button('手动新建工作',()=>opts.create(scope)));
+       intro.append(tools,node('small','att-muted',projects.length?'勾选对话后，点项目名称即可归入项目。':'整理工作清单前，请先建项目并关联文件夹。单次交接无需建项目。'));
+       root.replaceChildren(intro);return;
+     }
      if(home)bar.append(node('span','work-spacer'));
      if(hasParts){
        const toggle=button(segments?'返回工作台':'检查自动分类',()=>{segments=!segments;archived=false;selection='';mode='work';session='';if(segments&&layout==='board')layout='list';draw()},segments);
@@ -239,9 +256,12 @@
        if(segments&&k==='board')continue;
        const b=button(label,()=>{layout=k;draw()},layout===k);b.setAttribute('aria-pressed',String(layout===k));(k==='time'&&layout!==k?top:toolbar).append(b);
      }
-     if(!opts.projects)top.append(button('整理会话',()=>window.OrbitOrganize.open(scope)));
+     if(simple){
+       toolbar.append(button('导入对话',importChats));
+       if(projects.length)toolbar.append(button('AI梳理工作',analyze,true));
+     }else if(!opts.projects)top.append(button('整理会话',()=>window.OrbitOrganize.open(scope)));
      else top.append(button('项目会话',()=>window.OrbitOrganize.open(scope)));
-     if(opts.create&&!segments)toolbar.append(button('＋ 新建工作',()=>opts.create(scope)));
+     if(opts.create&&!segments)(simple?top:toolbar).append(button('＋ 新建工作',()=>opts.create(scope)));
      if(!opts.projects)toolbar.append(select('筛选项目',[['','全部项目'],...projects.map(p=>[p.ID,p.Name])],scope,v=>{scope=v;judge?.clear();selection='';mode='work';draw()}));
      if(clients.length)top.append(select('筛选巡检客户',[['','全部来源'],['*','邮箱巡检'],...clients.map(c=>[c,'#'+c])],client,v=>{client=v;selection='';mode='work';draw()}));
      if(layout!=='board')top.append(select('排序方式',[['auto','综合优先级'],['decision','等我决定优先'],['due','截止时间优先'],['weight','重要性优先']],order,v=>{order=v;try{localStorage.setItem('orbit.attention.order',v)}catch{}selection='';mode='work';draw()}));
@@ -251,9 +271,13 @@
      if(archived||jobs.some(w=>w.archived))top.append(button(archived?'返回工作':'已归档',()=>{archived=!archived;draw()}));
      if(!preview)board.tools(top);
      if(home){
-       if(preview||archived)bar.append(top);
+       if(preview&&!segments){
+         const info=top.querySelector('.judge-info');
+         if(info)bar.replaceChildren(info);
+         else bar.append(top);
+       }else if(preview||archived)bar.append(top);
        else{
-         for(const child of [...top.children])if(child.textContent==='撤销'||child.classList.contains('judge-info')||child.classList.contains('judge-status'))bar.append(child);
+         for(const child of [...top.children])if(child.textContent==='撤销'||child.classList.contains('judge-info')||child.classList.contains('judge-status')&&/失败|上限|已用完/.test(child.textContent))bar.append(child);
          if(client)bar.append(button('清除客户筛选',()=>{client='';draw()}));
          bar.append(more);
        }
@@ -302,9 +326,10 @@
      heading.append(node('h3','',w.title));
      const hand=select('交给 Agent',[['','交给 Agent…'],['single','逐步交接'],['audit','独立复核'],['split','并行处理']],'',v=>{hand.value='';if(v)window.OrbitShell.dispatch(w,v)});
      if(simple){
-       const menu=button('•••',e=>openMenu(w,e));menu.setAttribute('aria-label','更多工作操作');menu.title='更多操作，也可右键工作';
+       const menu=button('更多操作',e=>openMenu(w,e));menu.setAttribute('aria-label','更多工作操作');menu.title='更多操作，也可右键工作';
        heading.append(button('编辑',()=>board.edit(w)),menu);
-     }else if(!segments)heading.append(hand);
+     }else if(home&&preview&&!segments)heading.append(button('交给AI接着做',()=>window.OrbitShell.continueWork(w),true));
+     else if(!segments)heading.append(hand);
      if(!simple&&(segments||!preview))heading.append(button('项目标签',()=>window.OrbitOrganize.tagPicker(['work:'+w.id],universe,board.data())));
      main.append(heading);
      if(simple&&w.status!=='done')nextStep(w,main);

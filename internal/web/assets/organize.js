@@ -52,11 +52,11 @@
    foot.append(btn('清空',()=>{for(const [,el] of inputs)el.checked=el.indeterminate=false}),save);
    d.append(head,note,box,foot);document.body.append(d);d.onclose=()=>d.remove();d.showModal();
  }
- async function open(projectFilter=''){
+ async function open(projectFilter='',entry=null){
  if(typeof projectFilter!=='string')projectFilter='';
 
   const d=make('dialog','','lib-dialog'),head=make('div','','lib-head'),note=make('div','正在读取本机会话…','lib-note');
-  head.append(make('strong','整理会话'),btn('刷新',()=>window.syncOrbitSessions()),btn('关闭',()=>d.close()));d.append(head,note);
+  head.append(make('strong','选择对话'),btn('刷新',()=>window.syncOrbitSessions()),btn('关闭',()=>d.close()));d.append(head,note);
   d.onclose=()=>{receive=null;end();d.remove()};document.body.append(d);d.showModal();
   let lib;
   try{lib=await ctx.api('/api/session-library')}catch(e){note.textContent=e.message;return}
@@ -75,7 +75,7 @@
   find.type='search';find.placeholder='搜索项目或工作';find.setAttribute('aria-label',find.placeholder);
   all.type='checkbox';all.setAttribute('aria-label','全选筛选结果');caption.prepend(all);
   const settings=btn('历史导入',()=>{
-    panel.hidden=!panel.hidden;
+    panel.hidden=!panel.hidden;describe();
    });
   const panel=make('div','','lib-note');panel.hidden=true;
   panel.append(make('div','按项目读取 Codex、MiniMax 未归档会话。自动复核发送过滤后的标题、摘录和同项目工作名。待确认会话可补读目标摘要及对话，共最多 6 段。已纳入的会话可按时间补读最多 32 条短片段，用于分项预览。合计每日最多 12 批。'));
@@ -101,18 +101,64 @@
     panel.append(controls)
   }
   if(projectFilter)scope.value=projectFilter;
-  filter.append(search,agent,scope,settings);
+  filter.append(search,agent,scope);
+  if(projects.length)filter.append(settings);
   const pending=rows.filter(r=>r.Included&&r.Review&&!r.Project).length;
   if(pending)filter.append(btn('待确认 '+pending,()=>{scope.value='review';search.value='';agent.value='';list()}));body.append(result,side);
-  side.append(make('strong','拖到目标，或点选关联'),find,tree);
+  side.append(make('strong','勾选后，点项目或工作导入'),find,tree);
   let shown=[],anchor='',saving=false;
   const actions=[['include','纳入工作'],['exclude','仅提示'],['auto','恢复默认']].map(([v,t])=>btn(t,()=>save([...picked],null,null,v),v==='include'));
-  footer.append(caption,count,btn('项目标签',()=>{
+  const analyze=btn('AI梳理所选对话',()=>{
+    const id=rows.find(r=>picked.has(r.Key))?.Project;
+    if(!entry?.eligible(id,[...picked]))return;
+    d.close();entry.analyze(id,[...picked]);
+  });
+  const hint=make('small','','att-muted');
+  const resume=btn('交给AI接着做',async()=>{
+    if(saving||picked.size!==1)return;
+    const [key]=picked,r=rows.find(x=>x.Key===key);
+    if(!r)return;
+    saving=true;summary();
+    try{
+      const data=await ctx.api('/api/sessions/turns?sessionKey='+encodeURIComponent(key)).catch(e=>{
+        if(r.Native&&r.Goal)return {turns:[]};
+        throw e;
+      });
+      if(!d.open)return;
+      const events=(data.turns||[]).filter(t=>t.text&&['user','assistant'].includes(t.role)).slice(-6)
+        .map(t=>({kind:t.role,text:t.text,agent:r.Agent,at:t.at,session:key}));
+      if(!events.length&&!r.Goal){note.textContent='本机没有可交接的对话内容，请先刷新或打开原对话。';return}
+      d.close();window.OrbitShell.continueWork({title:r.Title,events,progress:events.length?'':r.Goal,project:names.get(r.Project)});
+    }catch(e){note.textContent=e.message}
+    finally{saving=false;summary()}
+  },true);
+  if(entry){
+    if(!projects.length){
+      side.replaceChildren(make('strong','整理成工作清单'),make('p','先建项目并关联对话所在的文件夹。单段交接可以直接进行。','att-muted'),btn('新建项目',()=>{d.close();entry.create()}));
+    }
+    side.append(hint);
+    footer.append(caption,count,resume);
+    if(projects.length)footer.append(analyze);
+  }else footer.append(caption,count);
+  const extra=make('div','','lib-tools');
+  extra.append(btn('项目标签',()=>{
     if(!picked.size){note.textContent='先勾选需要标记的会话。';return}
-    tagPicker([...picked].map(k=>'session:'+k),projects,{ProjectTags:lib.projectTags,Revision:lib.revision},()=>{d.close();open(scope.value)});
+    tagPicker([...picked].map(k=>'session:'+k),projects,{ProjectTags:lib.projectTags,Revision:lib.revision},()=>{d.close();open(scope.value,entry)});
   }),btn('清空',()=>{picked.clear();summary()}),...actions);
+  if(entry){
+    extra.hidden=true;
+    footer.append(btn('更多操作',()=>{extra.hidden=!extra.hidden}));
+  }else footer.append(...extra.children);
   d.append(panel,filter,body,footer);
-  function describe(){note.textContent=(lib.warning?lib.warning+' · ':'')+'原生历史 '+rows.filter(r=>r.Native).length+' 条 · 待确认 '+rows.filter(r=>r.Included&&r.Review&&!r.Project).length+' 条 · '+(lib.review?('自动复核'+(lib.review.enabled?'已开启':'已暂停')+' · '+(lib.review.learn?'记住手动调整':'暂停学习')+(lib.review.state?' · '+lib.review.state:'')):'可拖到右侧指定归属');
+  if(entry)d.append(extra);
+  function describe(){
+    if(entry&&panel.hidden){
+      note.textContent=(lib.warning?lib.warning+' · ':'')+(rows.length
+        ?projects.length?'选一段对话交给AI接着做，或勾选同一项目的对话让AI梳理。':'选一段对话即可交接，无需先建项目。'
+        :'暂无对话。请在已接入的助手中发一条消息，再点刷新。已有项目可通过「历史导入」读取对话。');
+      return;
+    }
+    note.textContent=(lib.warning?lib.warning+' · ':'')+'原生历史 '+rows.filter(r=>r.Native).length+' 条 · 待确认 '+rows.filter(r=>r.Included&&r.Review&&!r.Project).length+' 条 · '+(lib.review?('自动复核'+(lib.review.enabled?'已开启':'已暂停')+' · '+(lib.review.learn?'记住手动调整':'暂停学习')+(lib.review.state?' · '+lib.review.state:'')):'可拖到右侧指定归属');
   }
   describe();
   d.syncRows=async()=>{
@@ -133,8 +179,15 @@
    count.textContent='已选 '+picked.size+'  /  筛选 '+shown.length+'  /  共 '+rows.length;
    const n=shown.filter(r=>picked.has(r.Key)).length;
    all.checked=!!n&&n===shown.length;all.indeterminate=n>0&&n!==shown.length;
+   if(entry&&projects.length){
+     const chosen=rows.filter(r=>picked.has(r.Key)),id=chosen[0]?.Project;
+     analyze.disabled=saving||!id||!chosen.every(r=>r.Project===id)||!entry.eligible(id,[...picked]);
+     hint.textContent=analyze.disabled?'AI梳理仅支持同一项目最近24段可用片段。未关联的对话请先导入。':'下一步可核对所选对话的片段。';
+   }
+   resume.disabled=picked.size!==1||saving;
+   resume.title='只选一段对话，预览后再发送';
    for(const a of actions)a.disabled=!picked.size||saving;
-   for(const row of result.children){
+   for(const row of result.querySelectorAll('.lib-row')){
     const checked=picked.has(row.dataset.key);
     row.classList.toggle('picked',checked);row.querySelector('input').checked=checked;
    }
@@ -144,13 +197,14 @@
    shown=rows.filter(r=>(!agent.value||agent.value===r.Agent)&&(!v||v===r.Project||auto.get(r.Key)?.has(names.get(v))||lib.projectTags?.["session:"+r.Key]?.includes(v)||v==='reviewed'&&['Agent 复核','Agent 二次复核','本机空记录检查'].includes(r.Via)||v==='learned'&&r.Via?.startsWith('沿用')||v==='native'&&r.Native||v==='review'&&r.Included&&r.Review&&!r.Project||v==='free'&&!r.Project||v==='excluded'&&!r.Included||v==='included'&&r.Project&&r.Included||v==='pinned'&&r.Pinned)&&
     [r.Title,...(auto.get(r.Key)||[]),...(lib.projectTags?.["session:"+r.Key]||[]).map(id=>names.get(id)),r.Folder,r.Reason||"",r.Goal||"",r.Label,names.get(r.Project)||'',r.Agent].join(' ').toLowerCase().includes(q));
    result.replaceChildren();anchor='';
+   if(entry&&!shown.length)result.append(make('p',rows.length?'没有匹配的对话，请调整筛选条件。':'刷新后，可用对话会显示在这里。','lib-note'));
    for(const r of shown){
     const row=make('label','','lib-row'),check=make('input'),content=make('div'),tag=make('small','','lib-tag');
     const target=works.find(w=>w.id===r.Work);
     tag.textContent=!r.Included?'仅提示':r.Project?(names.get(r.Project)||'已失效项目')+(r.Work?' / '+(target?.title||r.Label):''):r.Review||'未关联';
     tag.title=tag.textContent;check.type='checkbox';check.setAttribute('aria-label',r.Title);
     const title=make('strong',r.Title);title.title=r.Title;
-    const info=make('small',[r.Agent,r.Native?'历史':'',r.Goal&&r.Goal!==r.Title?r.Goal:'',r.At?new Date(r.At).toLocaleDateString('zh-CN'):'',r.Folder].filter(Boolean).join(' · '),'att-muted');info.title=r.Folder;
+    const info=make('small',[r.Agent,r.Native?'历史':'',r.Goal&&r.Goal!==r.Title?r.Goal:'',r.At?new Date(r.At).toLocaleDateString('zh-CN'):'',entry?'':r.Folder].filter(Boolean).join(' · '),'att-muted');info.title=r.Folder;
     content.append(title,info);
     if(auto.has(r.Key)){const msg=make('small','巡检自动标签 · '+[...auto.get(r.Key)].map(n=>'#'+n).join(' '),'lib-tag');msg.style.maxWidth='100%';msg.title=msg.textContent;content.append(msg);if(!r.Project)tag.textContent='按事项关联'}
     const tags=(lib.projectTags?.['session:'+r.Key]||[]).map(id=>names.get(id)).filter(Boolean);
@@ -159,7 +213,7 @@
     row.dataset.key=r.Key;row.draggable=true;
     row.append(check,content,tag);
     if(r.Native||r.Agent==='minimax-code'||r.Agent==='codex'){
-     const jump=btn('打开',async e=>{
+     const jump=btn(entry?'打开原对话':'打开',async e=>{
       e.preventDefault();e.stopPropagation();
       try{const res=await ctx.api('/api/sessions/open',{method:'POST',body:{key:r.Key}});if(!res.ok||res.reason)note.textContent=res.reason||'未能打开原会话'}
       catch(err){note.textContent=err.message}
