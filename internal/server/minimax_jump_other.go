@@ -2,4 +2,4 @@
 
 package server
 
-func jumpMiniMax(string) bool { return false }
+func jumpMiniMax(miniJumpTarget) bool { return false }

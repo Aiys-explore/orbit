@@ -35,7 +35,7 @@ func IsCodexThreadURL(uri string) bool {
 }
 
 // SessionOpenResult describes the outcome of a session jump. Action is
-// "deep-link" when a Codex thread URL opened, or "foreground" when the
+// "sidebar" after a verified MiniMax selection, "deep-link" when a Codex thread URL opened, or "foreground" when the
 // Agent's window was raised as the primary or fallback action.
 type SessionOpenResult struct {
 	OK        bool   `json:"ok"`
@@ -130,10 +130,11 @@ func (s *Server) openSessionTarget(agent, sessionID, key string) SessionOpenResu
 	result := s.FocusApp(agent)
 	if result.OK {
 		if agent == "minimax-code" && s.MiniJump != nil {
-			res.Reason = "已前置 MiniMax，未确认切换。请在侧栏核对会话。"
+			res.Reason = "已前置 MiniMax，未确认切换。请核对会话标题和项目。"
 			if s.miniBusy.CompareAndSwap(false, true) {
 				defer s.miniBusy.Store(false)
-				if title := uniqueMiniTitle(sessionID, minimaxSessionTitles()); title != "" && s.MiniJump(title) {
+				target := miniTarget(sessionID)
+				if target.Title != "" && s.MiniJump(target) {
 					res.Action = "sidebar"
 					res.Reason = ""
 				}

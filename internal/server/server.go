@@ -54,7 +54,7 @@ type Server struct {
 	ACP              *acp.Manager
 	Version          string
 	OpenURL          func(string) error
-	MiniJump         func(string) bool
+	MiniJump         func(miniJumpTarget) bool
 	miniBusy         atomic.Bool
 	FocusApp         func(string) openapp.FocusResult
 	OpenPanel        func()
