@@ -72,7 +72,7 @@
 
 ### 方式一：下载发布版（推荐，无需安装 Go）
 
-前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.9 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
+前往 [Releases](https://github.com/Aiys-explore/orbit/releases/latest) 下载 `orbit-windows-amd64.zip` 压缩包（一次下载包含主程序 `orbit.exe`、一键卸载工具 `orbit-uninstall.exe` 与使用说明 `README.txt`），解压到任意目录后双击 `orbit.exe` 运行（或命令行 `.\orbit.exe`）。也可以单独下载 `orbit.exe` 或 `orbit-uninstall.exe`；0.2.10 的发布材料还包含 `orbit-magpie-windows-amd64.zip` 与 `SHA256SUMS.txt` 校验文件。
 
 - 系统要求：Windows 10 / 11 x64。
 - `orbit.exe` 未做代码签名，请先核对下载来源与 SHA-256，再决定是否运行。
@@ -84,7 +84,7 @@
 需要 Go 1.24 或更高版本（详见下方「构建」）：
 
 ```powershell
-go build -ldflags "-X orbit/internal/version.Version=0.2.9" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
+go build -ldflags "-X orbit/internal/version.Version=0.2.10" -o .orbit-build-c/local/orbit.exe ./cmd/orbit
 .\.orbit-build-c\local\orbit.exe
 ```
 
@@ -167,7 +167,7 @@ go build -ldflags "-X orbit/internal/version.Version=0.2.9" -o .orbit-build-c/lo
 - 会话详情：宽屏（>980px）选中会话后在右侧渲染标题栏（会话标题、标签与置顶提示、Agent、模型、状态胶囊、轮次与往来 / 审批徽标、正在执行的工具、「◆ 标记」与「进入 X 继续 ↗」跳转按钮）、分段页签「对话 / 交互记录 N / 审批 M」、信息条（文件夹、模型、会话 ID（仅标识，支持复制，当前版本不是可跳转链接）与「会话信息」展开最近活动 / 来源）和底部回复框（SSE 增量更新中保持焦点和草稿；回复框只保留输入框与「发送」按钮，按钮悬停提示「发送（Enter）」，不再显示固定的队列说明文案）。「对话」页按时间排序并按日期分隔，顶部预览最多 2 条待审批横条 +「还有 N 条，查看全部审批」：按 `turnsRev` 调用 `GET /api/sessions/turns` 拉取全文轮次（失败回退 `state.turns` 预览），用户气泡为纯文本（pre-wrap，不渲染 Markdown 与表格），Agent 气泡做完整 Markdown 渲染（1–4 级标题、段落、粗体、斜体、行内代码、带语言标签与复制的围栏代码块、有序 / 无序列表、引用、分隔线、GFM 管道表格、链接）；仅 `http` / `https` / `mailto` 链接生成 `target="_blank" rel="noopener noreferrer"`，其余按纯文本处理，图片不加载、只显示替代文字与「图片」标记，全程 DOM 拼装不启用原始 HTML；GFM 表格由表头行 + `:?-+:?` 对齐分隔行 + 数据行组成（表头与分隔行均含 `|` 且列数一致），支持左 / 中 / 右对齐、转义 `\|`、行内代码跨度中的竖线、单元格内行内 Markdown（粗斜体 / 行内码 / 白名单链接）、多余列忽略、缺列补空，表格放在 `.md-table-wrap` 横向滚动容器（`role="group"`、可聚焦、`overflow-x: auto`），不会撑破气泡或页面；超过 40 行的消息默认折叠为 28em 并带「展开全部（N 行）/ 收起」，被截断的轮次显示「…（已截断）」。运行时注入的通知（例如 `<background-task-finished>…</background-task-finished>` 后台任务完成消息）不记为用户轮次：采集层直接丢弃（不写轮次、不覆盖标题与最近消息、不写时间线），旧 `state.json` 启动加载时清理遗留轮次、最近消息、占位标题与时间线摘要，前端对旧快照兜底过滤；用户或回复正文中引用该标签的内容仍保留。该会话相关的 Agent 往来在对话页只留一行摘要（时间、方向、对方会话、状态与「查看」），点「查看」切到「交互记录」页签；未送达、已取消、排队、发送中、等待回复、等待审批等以系统分隔行呈现；没有轮次的会话用 `lastMessage` 或「正在执行 <工具>」生成兼容摘要。窄屏（≤980px）列表与详情互斥：初始只显示列表，点一行进入详情（详情头部显示「← 返回列表」），列表 / 交互记录 / 审批面板最高 58vh。没有任何会话时列表与详情都显示轻量空态（「还没有会话」），有会话但该会话没有记录时详情显示「这个会话还没有对话记录…」。
 - 完整对话与气泡宽度：会话详情页签右侧新增「展开完整对话」按钮（仅「对话」页签显示；加载中显示「加载中…」并禁用，展开后变为「收起完整对话」），通过只读接口 `GET /api/sessions/transcript?sessionKey=<key>&offset=<已加载条数>&limit=<1–50，默认 24>` 读取该会话在本机 Agent 记录中的完整对话并从最新端分页展示（`offset` 为从最新端已加载条数；响应含 `available` / `source` / `reason` / `total` / `items`（含全量索引 `i`、`role`、`text`、`at`）/ `hasMore` / `nextOffset`，不可用时 `items` 为空数组）。来源：ZCode 只读 `~/.zcode/cli/db/db.sqlite` 的 `message JOIN part`（仅 user / assistant 的 text part，跳过 synthetic 消息与非 text part），MiniMax Code 流式读取 `%USERPROFILE%\.minimax\v2\sessions\...\messages.jsonl`（仅 user / assistant 的 text，去掉 `<system-reminder>` 块），Codex 只读 `%USERPROFILE%\.codex\thread_history_*.sqlite` 的 `thread_items`（仅 `userMessage` / `agentMessage`，跳过 `# Response annotations:` / `# Selected text:` / `# agents.md instructions` / `<environment_context>` / `<permissions instructions>` / `<user_instructions>` / `<turn_aborted>` 等注入文本）；相邻 assistant 文本合并为一条、过滤运行时通知与片段、单会话上限保留最近 20000 条，服务端按会话缓存规范化结果 45 秒（不可用结果 10 秒，最多 64 个会话），翻页不重复查大库；仅 Windows 支持本机读取，Claude Code / DeepSeek Harness 返回不可用原因「X 暂不支持读取本地完整对话」，缺少会话 ID 或找不到本地记录返回对应原因。展开后顶部显示「完整对话 · 来自 <Agent> 本地记录 · 共 N 条」，有更早记录时显示「加载更早（还有 N 条）」，加载时按滚动高度差保持当前阅读位置，到最早显示「已到最早记录」；再次展开直接用前端缓存不重复请求，折叠恢复 Orbit 轮次与往来摘要；本地记录中的用户气泡仍为纯文本（pre-wrap），助手文本走完整 Markdown 安全渲染；不可用时 toast 原因并保留原对话流。详情页签说明文案与头部重复的「⇄ 往来 N」胶囊已移除（页签计数已表达）；对话气泡最大宽度提升到 96%（助手气泡铺满 96% 流宽，用户气泡右对齐按内容收缩；≤860px 96%、≤480px 98%）；「交互记录」页签去掉底部「交互记录只在本页显示；对话页只留一行摘要」的冗余说明。
 - 「交互记录」页签按该会话参与的每条 Agent 往来线程展示方向（→ 发出 / ← 收到）、状态胶囊、请求原文或失败 / 取消原因、最后回复、时间、消息 ID、「复制 ID」「导出文本」与「打开 ↗」（跳到对方会话）；孤儿回复按方向显示「发出 1 条回复 / 收到 1 条回复」。「审批」页签以横条展示该会话的待审批请求：可解决审批提供「允许一次 / 始终允许 / 拒绝 / 详情 ▾ / 看会话 ↗」，外部审批（如 MiniMax Code hook 模式）只读展示、注明需在 Agent 自己的界面中审批且没有决策按钮；最多显示 2 条横条加「还有 N 条，查看全部审批」，展开详情或窄屏时显示为完整卡片；全部处理完后显示空态，会话状态回到工作中 / 完成。
-- 在「我的工作」选择「导入对话」。选一段对话后，可点「交给AI接着做」，选定 Agent 后，Orbit 默认选中当前工作所属项目。输入对话标题关键词或会话 ID 即可筛选，用空格分隔多个关键词。点选对话后，核对目标与摘录并预览发送内容。找不到所属项目时，可以选「全部项目」或「未关联项目」。支持新任务的 Agent 还可选「新建任务」并填写工作目录。也可选择同一项目的多段对话，点「AI梳理所选对话」。单次梳理仅预览所选片段，不会开启后台分析。
+- 在「我的工作」选择「导入对话」。选一段对话后，可点「交给AI接着做」，选定 Agent 后，Orbit 默认选中当前工作所属项目。列表直接展示前 4 条可接手的对话，标有「本工作」的关联对话排在前面。关联对话和其他对话分别按最近更新时间倒序排列。输入对话标题关键词或会话 ID 即可筛选，用空格分隔多个关键词。点选对话后，核对目标与摘录并预览发送内容。找不到所属项目时，可以选「全部项目」或「未关联项目」。支持新任务的 Agent 还可选「新建任务」并填写工作目录。也可选择同一项目的多段对话，点「AI梳理所选对话」。单次梳理仅预览所选片段，不会开启后台分析。
 - Windows 上打开 MiniMax Code 对话时，Orbit 会查找唯一标题，必要时展开对应项目，或将标题填入 MiniMax 的对话搜索框。搜索时会核对项目，并在点击后核对侧栏和页面标题。若切换到其他应用、标题重复或搜索只命中正文，请手动确认对话。
 
 - 会话行右侧的 `↗` 按钮触发跳转（HUD 悬停面板中的会话行与胶囊里的 Agent 图标走同一套服务端跳转逻辑）：Codex 通过已注册的 `codex://threads/<uuid>` 协议打开对应线程，会话 ID 不是 UUID 或深链打开失败时回退为前置 Codex 窗口；ZCode 与 MiniMax Code 没有会话级深链，优先把对应应用窗口带到前台，若窗口已关闭到托盘/后台但进程仍在运行，则再次启动其可执行文件触发应用自身的单实例唤醒（ZCode 重新显示隐藏的主窗口，MiniMax Code 调用 `bringToFront` 恢复或重建主窗口），等待窗口出现后再前置；应用未运行时返回「未找到窗口（应用可能未运行）」；其他 Agent 在网页里不显示跳转按钮，从 HUD 触发时会尝试窗口前置并提示暂不支持（Claude Code 与 DeepSeek Harness 暂无窗口映射）。列表中的会话标题优先显示各 App 内的名称：Codex 读取 `%USERPROFILE%\.codex\session_index.jsonl`（或 `CODEX_HOME` 下同名文件）的 `thread_name`；ZCode 只读查询 `%USERPROFILE%\.zcode\v2\tasks-index.sqlite` 的 `tasks` 表（有 `title_overridden` 时用 `title`，否则用 `cli_title`）；MiniMax Code 只读查询 `%USERPROFILE%\.minimax\v2\sqlite\runtime-state.sqlite` 的 `local_runtime_sessions.title`。两个 SQLite 均通过 Windows 内置 `winsqlite3.dll` 以只读方式打开，不会修改数据库或 `-wal` / `-shm` 文件；取不到标题时回退 hook 标题或 UUID。每次点击的 agent / action / ok / reason 追加写入数据目录的 `actions.log`。
@@ -287,7 +287,7 @@ orbit version
 
 ```powershell
 go test ./... -count=1
-python -B scripts/package_release.py --tag v0.2.9
+python -B scripts/package_release.py --tag v0.2.10
 go run ./cmd/orbit-logo   # 可选：重新导出品牌 PNG / ICO / SVG
 ```
 
@@ -301,7 +301,7 @@ windres -i cmd/orbit/orbit.rc -I internal/brand -O coff -o cmd/orbit/rsrc_window
 
 ## 更新
 
-[升级与回退指南](distribution.md#升级和回退) · [版本说明](release-0.2.9.md)
+[升级与回退指南](distribution.md#升级和回退) · [版本说明](release-0.2.10.md)
 
 `orbit.exe update --check` 查询 GitHub Releases（默认只看稳定版，`--prerelease` 包含预发布）。`orbit.exe update` 下载新的 `orbit.exe`，用发布页的 `SHA256SUMS.txt` 校验 SHA-256，再把当前目录中的 `orbit.exe` 原地替换（先改名为 `orbit.exe.old`，下次启动时清理），因此 hooks 与 MCP 配置里的绝对路径保持不变。存在待审批、进行中的消息投递或运行中的任务时会拒绝升级，除非加上 `--force`。网络失败时只报告错误，不会改动当前程序。也可通过受令牌保护的 `GET /api/update` 与 `POST /api/update` 触发同样的检查与升级。
 
