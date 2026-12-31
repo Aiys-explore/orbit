@@ -92,3 +92,8 @@
 .work-handoff .handoff-options button{flex-shrink:0}
 .work-handoff .handoff-filters:has([hidden]) .field:first-child{grid-column:1/-1}
 @media(max-width:520px){.work-handoff .handoff-filters{grid-template-columns:minmax(0,1fr)}}
+
+.work-handoff .handoff-chats:not([hidden]){display:grid;min-width:0;gap:6px}
+.work-handoff #handoff-chat:not([size="1"]){padding:3px;height:auto;border-radius:12px}
+.work-handoff #handoff-chat:not([size="1"]) option{padding:5px 10px;overflow:hidden;text-overflow:ellipsis}
+.work-handoff #handoff-chat[size="2"]:has(option:last-child:nth-child(2)){height:42px}

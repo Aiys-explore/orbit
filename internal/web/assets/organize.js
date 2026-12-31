@@ -128,7 +128,7 @@
       const events=(data.turns||[]).filter(t=>t.text&&['user','assistant'].includes(t.role)).slice(-6)
         .map(t=>({kind:t.role,text:t.text,agent:r.Agent,at:t.at,session:key}));
       if(!events.length&&!r.Goal){note.textContent='本机没有可交接的对话内容，请先刷新或打开原对话。';return}
-      d.close();window.OrbitShell.continueWork({title:r.Title,events,progress:events.length?'':r.Goal,project:names.get(r.Project)});
+      d.close();window.OrbitShell.continueWork({title:r.Title,events,progress:events.length?'':r.Goal,projectId:r.Project,project:names.get(r.Project)});
     }catch(e){note.textContent=e.message}
     finally{saving=false;summary()}
   },true);

@@ -5473,7 +5473,7 @@
       update();
     }
     function options(node, rows, placeholder) {
-      const key = JSON.stringify(rows);
+      const key = JSON.stringify([placeholder,rows]);
       if (signatures.get(node) === key) return;
       const old = node.value;
       signatures.set(node,key);
@@ -5551,34 +5551,60 @@
     // Keep the existing dispatch target as the single source of delivery
     // eligibility. Project membership only filters this dialog's choices.
     let handoff=false, picker=null;
-    function handoffPicker(){
+    function handoffPicker(work){
       const agent=el('select',{id:'handoff-agent'}), project=el('select',{id:'handoff-project'});
-      const chat=el('select',{id:'handoff-chat'});
+      const search=el('input',{id:'handoff-search',type:'search',placeholder:'搜索对话标题或会话 ID',autocomplete:'off','aria-controls':'handoff-chat'});
+      const chat=el('select',{id:'handoff-chat','aria-label':'选择对话'});
+      const conversations=el('div',{class:'handoff-chats'},el('label',{class:'field'},'3　对话',search),chat);
       const field=(name,input)=>el('label',{class:'field'},name,input);
       const freshTask=el('button',{type:'button',class:'btn sm',hidden:true,text:'新建任务'});
       const note=el('small',{class:'att-muted',role:'status'});
       const box=el('div',{class:'handoff-picker'},
         el('div',{class:'handoff-filters'},field('1　接手的 Agent',agent),field('2　项目',project)),
-        field('3　对话',chat),el('div',{class:'handoff-options'},note,freshTask));
+        conversations,el('div',{class:'handoff-options'},note,freshTask));
       const original=target.closest('label');
       original.before(box);
       original.hidden=true;
-      let membership=null,failed=false;
+      let membership=null,failed=false,defaultPending=false,active=[];
       api('/api/session-library').then(lib=>{
         membership=new Map(lib.rows.map(row=>[row.Key,row.Project]));
       }).catch(()=>{failed=true}).finally(()=>{if(box.isConnected)refreshDispatch()});
       const clear=()=>{target.value='';update();feedback('')};
-      agent.onchange=()=>{project.value='';$('flow-dir').value='';clear();refreshDispatch()};
-      project.onchange=()=>{clear();refreshDispatch()};
+      const resetScope=()=>{search.value='';clear();refreshDispatch()};
+      agent.onchange=()=>{defaultPending=true;project.value='';$('flow-dir').value='';resetScope()};
+      project.onchange=()=>{defaultPending=false;resetScope()};
+      search.oninput=()=>{clear();filterChats()};
       chat.onchange=()=>{target.value=chat.value;update();feedback('')};
       freshTask.onclick=()=>{
-        if(fresh()){clear();refreshDispatch();return}
+        if(fresh()){defaultPending=true;resetScope();return}
+        search.value='';
         clear();
         target.value='new/'+agent.value;
         project.value=chat.value='';
         update();refreshDispatch();
         $('flow-dir').focus();
       };
+      const normalize=text=>text.normalize('NFKC').toLowerCase().trim();
+      function filterChats(){
+        const query=normalize(search.value), terms=query.split(/\s+/);
+        const matches=query?active.filter(s=>{
+          const text=normalize([sessionLabel(s),s.appTitle,s.sessionId,s.key].join(' '));
+          return terms.every(term=>text.includes(term));
+        }):active;
+        const placeholder=!project.value?'先选项目':!active.length?'暂无可接手的对话':!matches.length?'没有匹配的对话':'选择对话';
+        options(chat,matches.map(s=>[s.key,sessionLabel(s).slice(0,80)+' · '+(s.sessionId||s.key).slice(-6)]),placeholder);
+        const expanded=!!query&&matches.length>0;
+        chat.options[0].hidden=expanded;
+        chat.size=expanded?Math.min(4,Math.max(2,matches.length)):1;
+        chat.value=fresh()?'':target.value;
+        if(!fresh()&&target.value&&!chat.value)clear();
+        search.disabled=!active.length;
+        note.textContent=fresh()?'请在下方填写新任务的工作目录。':
+          query?(matches.length?'匹配 '+matches.length+' / '+active.length+' 条对话。':'请更换关键词或清空搜索。'):
+          failed?'项目读取失败，仍可按 Agent 选择对话。':
+          project.value&&!active.length?'当前项目暂无可接手的对话，可切换项目或 Agent。':
+          project.value?'可接手的对话共 '+active.length+' 条。':'仅列出可接收消息的对话。';
+      }
       function sync(rows){
         const agents=new Map(), sessions=[], names=window.OrbitShell.projectNames();
         for(const [key] of rows){
@@ -5598,21 +5624,24 @@
           if(!groups.has(key))groups.set(key,{label:id?names.get(id)||'未命名项目':'未关联项目',list:[]});
           groups.get(key).list.push(s);
         }
-        const available=membership&&subset.length;
-        const choices=available?[['all','全部项目 · '+subset.length],...[...groups].map(([key,g])=>[key,g.label+' · '+g.list.length])]:[];
-        if(failed&&subset.length)choices.push(['all','全部对话 · '+subset.length]);
-        options(project,choices,!agent.value?'先选 Agent':!membership&&!failed?'正在读取项目…':!subset.length?'暂无可接手的对话':'选择项目');
-        const active=project.value==='all'?subset:groups.get(project.value)?.list||[];
-        options(chat,active.map(s=>[s.key,sessionLabel(s).slice(0,80)+' · '+(s.sessionId||s.key).slice(-6)]),
-          !project.value?'先选项目':'选择对话');
         const create=fresh();
+        const current=work.projectId?'p/'+work.projectId:'';
+        if(agent.value&&membership&&current&&!groups.has(current)){
+          groups.set(current,{label:names.get(work.projectId)||work.project||'当前项目',list:[]});
+        }
+        const choices=membership&&groups.size?[['all','全部项目 · '+subset.length],...[...groups].map(([key,g])=>[key,g.label+' · '+g.list.length])]:[];
+        if(failed&&subset.length)choices.push(['all','全部对话 · '+subset.length]);
+        options(project,choices,!agent.value?'先选 Agent':!membership&&!failed?'正在读取项目…':!choices.length?'暂无可接手的对话':'选择项目');
+        // Apply the default once, after the library loads. Live updates keep manual choices.
+        if(defaultPending&&!create&&choices.length){
+          project.value=groups.has(current)?current:'all';
+          defaultPending=false;
+        }
+        active=project.value==='all'?subset:groups.get(project.value)?.list||[];
         freshTask.hidden=!rows.some(([key])=>key==='new/'+agent.value);
         freshTask.textContent=create?'改选已有对话':'新建任务';
-        project.closest('label').hidden=chat.closest('label').hidden=create;
-        chat.value=create?'':target.value;
-        if(!create&&target.value&&!chat.value)clear();
-        note.textContent=create?'请在下方填写新任务的工作目录。':failed?'项目读取失败，仍可按 Agent 选择对话。':
-          project.value?'可接手的对话共 '+active.length+' 条。':'仅列出可接收消息的对话。';
+        project.closest('label').hidden=conversations.hidden=create;
+        filterChats();
       }
       return {sync,remove(){box.remove();original.hidden=false}};
     }
@@ -5630,7 +5659,7 @@
       const marker=document.createComment('dispatch');
       panel.before(marker);
       handoff=true;
-      picker=handoffPicker();
+      picker=handoffPicker(w);
       dialog.append(el('div',{class:'att-head'},el('h2',{text:'交给AI接着做'}),close),
         el('p',{class:'att-muted',text:(lines.length?'已带入最近 '+lines.length+' 段对话摘录。':'没有可用对话摘录，请核对工作摘要。')+'本次请AI接着分析，不修改文件。预览后再发送，关闭会放弃本次编辑。'}),panel);
       document.body.append(dialog);

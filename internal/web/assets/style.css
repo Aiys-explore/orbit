@@ -808,12 +808,12 @@ pre.code {
 .link-btn:hover { color: var(--text-strong); }
 .link-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
-input[type="text"], input[type="password"] {
+input[type="text"], input[type="password"], #handoff-search {
   width: 100%; padding: 8px 14px;
   border: 2px solid var(--line-soft); border-radius: var(--r-pill);
   background: var(--input-bg); color: var(--text); font: inherit; font-size: 14px; outline: none;
 }
-input[type="text"]:focus, input[type="password"]:focus {
+input[type="text"]:focus, input[type="password"]:focus, #handoff-search:focus {
   border-color: var(--ink); box-shadow: 3px 3px 0 var(--shadow);
 }
 input::placeholder { color: var(--placeholder); }
