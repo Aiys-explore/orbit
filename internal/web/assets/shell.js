@@ -181,5 +181,5 @@
   const update=()=>{if(page==='tasks')title.textContent=$('project-space').hidden?'交给 Agent':'项目';rail()};
   new MutationObserver(update).observe($('project-space'),{attributes:true,attributeFilter:['hidden']});
  }
- window.OrbitShell={continueWork:w=>$('dispatch').continueWork(w),view,init,rowScope,policy,sessionPolicy,sync,projectChanged,dispatch,focus};
+ window.OrbitShell={projectNames:()=>new Map(projects.map(p=>[p.ID,p.Name])),continueWork:w=>$('dispatch').continueWork(w),view,init,rowScope,policy,sessionPolicy,sync,projectChanged,dispatch,focus};
 })();

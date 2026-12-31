@@ -75,7 +75,7 @@
 .work-start p{font-size:14px;line-height:1.7}
 .work-start .att-tools{margin:20px 0 14px}
 .work-start .btn.sm{padding:8px 14px}
-.att-dialog.work-handoff{height:auto;width:min(720px,94vw);max-height:92dvh;overflow:auto}
+.att-dialog.work-handoff{height:fit-content;width:min(720px,94vw);max-height:92dvh;overflow:auto}
 .work-handoff .att-head{position:sticky;top:0;z-index:2}
 .work-handoff #dispatch{margin:0;border:none;box-shadow:none;background:var(--paper);padding:16px}
 .work-handoff #flow-material{min-height:160px;resize:vertical}
@@ -83,3 +83,12 @@
 .work-handoff #dispatch>:is(.ext-row:first-child,.flow-stages,#flow-instruction,#office-planner,#office-actions,#flow-log),.work-handoff .flow-source :is(select,button){display:none!important}
 .work-handoff #dispatch .office-muted:not([hidden]){display:flex!important}
 .work-handoff #dispatch .flow-grid{grid-template-columns:minmax(0,1fr)}
+
+.work-handoff .handoff-picker{min-width:0;display:grid;gap:12px}
+.work-handoff .handoff-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.work-handoff .handoff-picker .field{min-width:0}
+.work-handoff .handoff-options{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.work-handoff .handoff-options .att-muted{margin:0;font-size:12px}
+.work-handoff .handoff-options button{flex-shrink:0}
+.work-handoff .handoff-filters:has([hidden]) .field:first-child{grid-column:1/-1}
+@media(max-width:520px){.work-handoff .handoff-filters{grid-template-columns:minmax(0,1fr)}}

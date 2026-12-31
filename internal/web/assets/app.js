@@ -1994,6 +1994,7 @@
     }
 
     if ($('view-tasks').classList.contains('is-active')) renderTasks();
+    else if (document.querySelector('.work-handoff[open]')) $('dispatch').refreshDispatch?.();
 
     const narrow = isNarrowLayout();
     const model = buildWorkbenchModel();
@@ -5526,6 +5527,7 @@
       }
       const old = target.value;
       options(target,rows,rows.length?'选择接手人':'暂无可用接手人');
+      picker?.sync(rows);
       if (old!==target.value || review && !fresh() && sessionByKey(old)?.updatedAt!==review.body.dispatchRevision) {
         update(); feedback('接手会话已变化，请重新预览。');
       } else if (!target.value) update();
@@ -5546,7 +5548,74 @@
         $('flow-log').replaceChildren(...log.map(receipt));
       }
     }
-    let handoff=false;
+    // Keep the existing dispatch target as the single source of delivery
+    // eligibility. Project membership only filters this dialog's choices.
+    let handoff=false, picker=null;
+    function handoffPicker(){
+      const agent=el('select',{id:'handoff-agent'}), project=el('select',{id:'handoff-project'});
+      const chat=el('select',{id:'handoff-chat'});
+      const field=(name,input)=>el('label',{class:'field'},name,input);
+      const freshTask=el('button',{type:'button',class:'btn sm',hidden:true,text:'新建任务'});
+      const note=el('small',{class:'att-muted',role:'status'});
+      const box=el('div',{class:'handoff-picker'},
+        el('div',{class:'handoff-filters'},field('1　接手的 Agent',agent),field('2　项目',project)),
+        field('3　对话',chat),el('div',{class:'handoff-options'},note,freshTask));
+      const original=target.closest('label');
+      original.before(box);
+      original.hidden=true;
+      let membership=null,failed=false;
+      api('/api/session-library').then(lib=>{
+        membership=new Map(lib.rows.map(row=>[row.Key,row.Project]));
+      }).catch(()=>{failed=true}).finally(()=>{if(box.isConnected)refreshDispatch()});
+      const clear=()=>{target.value='';update();feedback('')};
+      agent.onchange=()=>{project.value='';$('flow-dir').value='';clear();refreshDispatch()};
+      project.onchange=()=>{clear();refreshDispatch()};
+      chat.onchange=()=>{target.value=chat.value;update();feedback('')};
+      freshTask.onclick=()=>{
+        if(fresh()){clear();refreshDispatch();return}
+        clear();
+        target.value='new/'+agent.value;
+        project.value=chat.value='';
+        update();refreshDispatch();
+        $('flow-dir').focus();
+      };
+      function sync(rows){
+        const agents=new Map(), sessions=[], names=window.OrbitShell.projectNames();
+        for(const [key] of rows){
+          const create=key.startsWith('new/');
+          const s=create?null:sessionByKey(key);
+          const id=create?key.slice(4):s?.agent;
+          if(!id)continue;
+          agents.set(id,agentName(id));
+          if(s)sessions.push(s);
+        }
+        options(agent,[...agents],agents.size?'选择 Agent':'暂无可接手的 Agent');
+        const subset=sessions.filter(s=>s.agent===agent.value);
+        const groups=new Map();
+        for(const s of subset){
+          const id=membership?.get(s.key);
+          const key=id?'p/'+id:'unassigned';
+          if(!groups.has(key))groups.set(key,{label:id?names.get(id)||'未命名项目':'未关联项目',list:[]});
+          groups.get(key).list.push(s);
+        }
+        const available=membership&&subset.length;
+        const choices=available?[['all','全部项目 · '+subset.length],...[...groups].map(([key,g])=>[key,g.label+' · '+g.list.length])]:[];
+        if(failed&&subset.length)choices.push(['all','全部对话 · '+subset.length]);
+        options(project,choices,!agent.value?'先选 Agent':!membership&&!failed?'正在读取项目…':!subset.length?'暂无可接手的对话':'选择项目');
+        const active=project.value==='all'?subset:groups.get(project.value)?.list||[];
+        options(chat,active.map(s=>[s.key,sessionLabel(s).slice(0,80)+' · '+(s.sessionId||s.key).slice(-6)]),
+          !project.value?'先选项目':'选择对话');
+        const create=fresh();
+        freshTask.hidden=!rows.some(([key])=>key==='new/'+agent.value);
+        freshTask.textContent=create?'改选已有对话':'新建任务';
+        project.closest('label').hidden=chat.closest('label').hidden=create;
+        chat.value=create?'':target.value;
+        if(!create&&target.value&&!chat.value)clear();
+        note.textContent=create?'请在下方填写新任务的工作目录。':failed?'项目读取失败，仍可按 Agent 选择对话。':
+          project.value?'可接手的对话共 '+active.length+' 条。':'仅列出可接收消息的对话。';
+      }
+      return {sync,remove(){box.remove();original.hidden=false}};
+    }
     panel.continueWork=w=>{
       if(sending||handoff)return;
       const fields=[$('flow-goal'),$('flow-material'),$('flow-dir'),target];
@@ -5561,6 +5630,7 @@
       const marker=document.createComment('dispatch');
       panel.before(marker);
       handoff=true;
+      picker=handoffPicker();
       dialog.append(el('div',{class:'att-head'},el('h2',{text:'交给AI接着做'}),close),
         el('p',{class:'att-muted',text:(lines.length?'已带入最近 '+lines.length+' 段对话摘录。':'没有可用对话摘录，请核对工作摘要。')+'本次请AI接着分析，不修改文件。预览后再发送，关闭会放弃本次编辑。'}),panel);
       document.body.append(dialog);
@@ -5570,9 +5640,11 @@
       feedback('');refreshDispatch();update();
       dialog.oncancel=e=>{if(sending)e.preventDefault()};
       dialog.onclose=()=>{
+        picker.remove();picker=null;
         marker.replaceWith(panel);handoff=false;
         $('flow-preview').textContent=previewLabel;
         $('flow-send').textContent=sendLabel;
+        refreshDispatch();
         fields.forEach((field,i)=>field.value=before[i]);
         feedback('');update();dialog.remove();
       };
