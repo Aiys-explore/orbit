@@ -5552,6 +5552,10 @@
     // eligibility. Project membership only filters this dialog's choices.
     let handoff=false, picker=null;
     function handoffPicker(work){
+      const linked=new Set(work.sessions||[]);
+      const updated=s=>s.updatedAt||s.lastEventAt||0;
+      const byRelevance=(a,b)=>Number(linked.has(b.key))-Number(linked.has(a.key))||
+        updated(b)-updated(a)||a.key.localeCompare(b.key);
       const agent=el('select',{id:'handoff-agent'}), project=el('select',{id:'handoff-project'});
       const search=el('input',{id:'handoff-search',type:'search',placeholder:'搜索对话标题或会话 ID',autocomplete:'off','aria-controls':'handoff-chat'});
       const chat=el('select',{id:'handoff-chat','aria-label':'选择对话'});
@@ -5592,8 +5596,8 @@
           return terms.every(term=>text.includes(term));
         }):active;
         const placeholder=!project.value?'先选项目':!active.length?'暂无可接手的对话':!matches.length?'没有匹配的对话':'选择对话';
-        options(chat,matches.map(s=>[s.key,sessionLabel(s).slice(0,80)+' · '+(s.sessionId||s.key).slice(-6)]),placeholder);
-        const expanded=!!query&&matches.length>0;
+        options(chat,matches.map(s=>[s.key,(linked.has(s.key)?'本工作 · ':'')+sessionLabel(s).slice(0,80)+' · '+(s.sessionId||s.key).slice(-6)]),placeholder);
+        const expanded=matches.length>0;
         chat.options[0].hidden=expanded;
         chat.size=expanded?Math.min(4,Math.max(2,matches.length)):1;
         chat.value=fresh()?'':target.value;
@@ -5637,7 +5641,7 @@
           project.value=groups.has(current)?current:'all';
           defaultPending=false;
         }
-        active=project.value==='all'?subset:groups.get(project.value)?.list||[];
+        active=(project.value==='all'?subset:groups.get(project.value)?.list||[]).sort(byRelevance);
         freshTask.hidden=!rows.some(([key])=>key==='new/'+agent.value);
         freshTask.textContent=create?'改选已有对话':'新建任务';
         project.closest('label').hidden=conversations.hidden=create;
