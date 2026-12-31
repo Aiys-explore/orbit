@@ -62,6 +62,6 @@ Orbit 服务只监听 `127.0.0.1`，默认将数据保存在 `%LOCALAPPDATA%\Orb
 
 **调用模型前请核对材料范围。** 启用自动分析或确认发送记忆提炼材料后，所选 Agent 可能把对话片段和摘要发送给模型服务商并消耗额度。重要结论请回看原文。
 
-[安装、升级与回退](docs/distribution.md) · [命令行与构建](docs/guide.md#命令行) · [验证范围](docs/verification.md) · [版本说明](docs/release-0.2.10.md)
+[安装、升级与回退](docs/distribution.md) · [命令行与构建](docs/guide.md#命令行) · [验证范围](docs/verification.md) · [版本说明](docs/release-0.2.11.md)
 
 © 2026 Aiys Explore · 代码采用 [MIT 许可](LICENSE)。品牌、Logo 与原创角色美术[单独保留权利](BRANDING.md)。第三方素材保留各自许可。
